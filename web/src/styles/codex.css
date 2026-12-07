@@ -405,10 +405,15 @@
 
 /* ---- Avatars ---- */
 
-:root[data-ui-style="preview"] .lcd-tile {
+:root[data-ui-style="preview"] .lcd-tile,
+:root[data-ui-style="preview"] .lcd-member-tile .lcd-tile {
   border-color: var(--lcd-rule);
-  border-radius: 999px;
+  border-radius: 999px !important;
   overflow: hidden;
+}
+
+:root[data-ui-style="preview"] .lcd-member-tile .lcd-tile * {
+  border-radius: 0 !important;
 }
 
 :root[data-ui-style="preview"] [data-lcd-scope] :is([data-lcd-dock-button], [data-lcd-dock-add]) {

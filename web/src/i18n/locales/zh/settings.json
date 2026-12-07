@@ -1,5 +1,8 @@
 {
-  "saveFeedback": { "saved": "设置已保存。", "failed": "未能保存设置。你的修改仍然保留，请重试。" },
+  "saveFeedback": {
+    "saved": "设置已保存。",
+    "failed": "未能保存设置。你的修改仍然保留，请重试。"
+  },
   "title": "设置",
   "closeAriaLabel": "关闭设置",
   "quickReplies": {
@@ -285,7 +288,7 @@
     "productNameTitle": "产品名称",
     "productNameHint": "点「保存名称」后应用到侧边栏、登录页和浏览器标签，不会修改 Connect 中的实例名称。",
     "productNameLabel": "名称",
-    "productNamePlaceholder": "CCCC",
+    "productNamePlaceholder": "直播",
     "saveName": "保存名称",
     "saved": "品牌设置已保存。",
     "saveFailed": "保存品牌设置失败。",
@@ -452,14 +455,33 @@
     "failedSlashVisibility": "更新 / 命令显示状态失败。",
     "sectionNavigation": "能力分区",
     "sections": {
-      "recommended": { "label": "推荐", "hint": "按成员干的活分组" },
-      "library": { "label": "能力库", "hint": "全部能力" },
-      "sources": { "label": "来源", "hint": "能力的出处" }
+      "recommended": {
+        "label": "推荐",
+        "hint": "按成员干的活分组"
+      },
+      "library": {
+        "label": "能力库",
+        "hint": "全部能力"
+      },
+      "sources": {
+        "label": "来源",
+        "hint": "能力的出处"
+      }
     },
-    "typeOptions": { "all": "全部", "skill": "Skills", "mcp": "MCP", "pack": "Packs" },
+    "typeOptions": {
+      "all": "全部",
+      "skill": "Skills",
+      "mcp": "MCP",
+      "pack": "Packs"
+    },
     "filters": "筛选",
-    "attention": { "title": "要先设置", "open": "查看设置" },
-    "library": { "backToList": "返回列表" },
+    "attention": {
+      "title": "要先设置",
+      "open": "查看设置"
+    },
+    "library": {
+      "backToList": "返回列表"
+    },
     "stateOptions": {
       "all": "全部状态",
       "enabled": "已启用",
@@ -468,7 +490,12 @@
       "blocked": "已阻止",
       "needs_setup": "要先设置"
     },
-    "stats": { "skills": "Skills", "mcp": "MCP", "packs": "Packs", "enabled": "已启用" },
+    "stats": {
+      "skills": "Skills",
+      "mcp": "MCP",
+      "packs": "Packs",
+      "enabled": "已启用"
+    },
     "sidebarSummary": "{{capabilities}} 个能力 · {{sources}} 个来源",
     "loading": "加载中...",
     "emptyDash": "-",
@@ -543,7 +570,11 @@
     "remove": {
       "busy": "处理中",
       "failed": "移除能力失败。",
-      "label": { "delete": "删除", "remove": "移除", "uninstall": "卸载" },
+      "label": {
+        "delete": "删除",
+        "remove": "移除",
+        "uninstall": "卸载"
+      },
       "title": {
         "delete": "删除这个 Skill",
         "remove": "移除这个 Skill 的当前工作组引用",
@@ -590,7 +621,10 @@
       "stillEnabled": "{{name}} 仍然启用。这期间它的状态可能有变化，请重试。",
       "conflict": "能力准备期间设置已变更。请查看当前状态后重新启用。"
     },
-    "confirm": { "cancel": "取消", "confirm": "确认" },
+    "confirm": {
+      "cancel": "取消",
+      "confirm": "确认"
+    },
     "showSystem": "系统项",
     "update": {
       "changed": "有新的推荐版本（地址或包版本变了）。",
@@ -632,7 +666,10 @@
       "backToList": "返回列表",
       "badge": "推荐",
       "badgeHint": "随这一版 CCCC 发布的推荐",
-      "binding": { "group": "已为本工作组启用", "member": "有成员已启用" },
+      "binding": {
+        "group": "已为本工作组启用",
+        "member": "有成员已启用"
+      },
       "dot": {
         "group": "已为本工作组启用",
         "member": "有成员自己启用了",
@@ -1575,7 +1612,10 @@
       "protected": "登录已生效",
       "protectedHint": "已配置 {{count}} 个远程登录访问令牌；通过本机地址直接访问仍免登录。"
     },
-    "cards": { "reachability": "当前可达性", "accessControl": "Web 登录" },
+    "cards": {
+      "reachability": "当前可达性",
+      "accessControl": "Web 登录"
+    },
     "accessControlTitle": "访问令牌",
     "accessControlDescription": "管理 Web 登录使用的管理员或工作组受限凭据。",
     "userIdLabel": "用户标识",
@@ -1674,7 +1714,11 @@
     "presetLanTitle": "私有网络",
     "presetLanHint": "绑定到 0.0.0.0，重启后 localhost 和私有网络里的其它设备都能访问。",
     "providerLabel": "远程接入方式",
-    "providers": { "off": "关闭", "manual": "直接绑定 / 代理", "tailscale": "Tailscale" },
+    "providers": {
+      "off": "关闭",
+      "manual": "直接绑定 / 代理",
+      "tailscale": "Tailscale"
+    },
     "remoteMethodLanHint": "为这条私有网络访问路径选择接入方式，可以用直接绑定，也可以用 Tailscale。",
     "privateMethodTailscaleTitle": "当前使用 Tailscale",
     "privateMethodTailscaleHint": "这条私有访问路径会通过 tailnet 到达 Web，而不是依赖普通局域网直连。高级设置里仍然保留 Tailscale 的启动/停止控制和原始绑定诊断。",
@@ -2113,8 +2157,16 @@
     "taskId": "任务 ID",
     "workspaceId": "工作区 ID",
     "requestId": "请求 ID",
-    "destination": { "prompt": "目标：输入框", "ask": "目标：提问记录", "document": "目标：文档" },
-    "openTarget": { "prompt": "返回输入框", "ask": "查看提问", "document": "打开文档" },
+    "destination": {
+      "prompt": "目标：输入框",
+      "ask": "目标：提问记录",
+      "document": "目标：文档"
+    },
+    "openTarget": {
+      "prompt": "返回输入框",
+      "ask": "查看提问",
+      "document": "打开文档"
+    },
     "outcome": {
       "syncFailed": "结果同步失败。",
       "noChange": "无需修改。",

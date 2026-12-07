@@ -1,0 +1,1897 @@
+/* Bridged Codex light/dark tokens for preview style (ported from cccc lcd.css). */
+:root[data-ui-style="preview"] {
+  --lcd-bg: #ffffff;
+  --lcd-sidebar: #f8f8f7;
+  --lcd-panel: #f6f6f6;
+  --lcd-panel-2: #efefef;
+  --lcd-raised: #ffffff;
+  --lcd-plate: #ffffff;
+  --lcd-plate-ink: #1a1c1f;
+  --lcd-ink: #1a1c1f;
+  --lcd-ink-strong: #0d0d0d;
+  --lcd-dim: rgba(26, 28, 31, 0.695);
+  --lcd-muted: rgba(26, 28, 31, 0.495);
+  --lcd-rule: rgba(26, 28, 31, 0.078);
+  --lcd-rule-strong: rgba(26, 28, 31, 0.117);
+  --lcd-sep: rgba(26, 28, 31, 0.049);
+  --lcd-wait: #c2410c;
+  --lcd-on-wait: #ffffff;
+  --lcd-danger: #c0362c;
+  --lcd-link: #0b72d9;
+  --lcd-accent: #339cff;
+  --lcd-accent-strong: #1f8bf5;
+  --lcd-on-accent: #ffffff;
+  --lcd-accent-soft: rgba(51, 156, 255, 0.12);
+  --lcd-focus: #339cff;
+  --lcd-bubble: #e8f3fe;
+  --lcd-bubble-ink: #0c274a;
+  --lcd-composer: rgba(255, 255, 255, 0.96);
+  --lcd-sel-bg: rgba(26, 28, 31, 0.054);
+  --lcd-sel-fg: #1a1c1f;
+  --lcd-sel-soft: rgba(26, 28, 31, 0.054);
+  --lcd-code-bg: #f3f3f4;
+  --lcd-overlay: rgba(0, 0, 0, 0.28);
+  --lcd-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --lcd-shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 4px 16px rgba(0, 0, 0, 0.05);
+  --lcd-shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
+  --lcd-font-cjk:
+    "Noto Sans Mono CJK SC", "Noto Sans CJK SC", "PingFang SC", "Hiragino Sans", "Microsoft YaHei",
+    "Yu Gothic", "Meiryo", monospace;
+  --lcd-font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Helvetica Neue", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --lcd-font-code:
+    ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace;
+  --lcd-font-body: var(--lcd-font-sans);
+  --lcd-font-brand: var(--lcd-font-sans);
+}
+
+:root[data-ui-style="preview"].dark {
+  --lcd-bg: #212121;
+  --lcd-sidebar: #181818;
+  --lcd-panel: #262626;
+  --lcd-panel-2: #2d2d2d;
+  --lcd-raised: #2a2a2a;
+  --lcd-plate: #e6e6e6;
+  --lcd-ink: #ececec;
+  --lcd-ink-strong: #ffffff;
+  --lcd-dim: #c2c2c2;
+  --lcd-muted: #9b9b9b;
+  --lcd-rule: #333333;
+  --lcd-rule-strong: #4a4a4a;
+  --lcd-sep: #2f2f2f;
+  --lcd-wait: #f2ae4c;
+  --lcd-on-wait: #212121;
+  --lcd-danger: #ff8f84;
+  --lcd-link: #7cb4ff;
+  --lcd-accent: #3d8bff;
+  --lcd-accent-strong: #5a9cff;
+  --lcd-on-accent: #ffffff;
+  --lcd-accent-soft: #1f2f47;
+  --lcd-focus: #3d8bff;
+  --lcd-composer: #2a2a2a;
+  --lcd-bubble: #2f3b4d;
+  --lcd-bubble-ink: #f2f2f2;
+  --lcd-sel-bg: #343434;
+  --lcd-sel-fg: #ececec;
+  --lcd-sel-soft: #2c2c2c;
+  --lcd-code-bg: #2a2a2a;
+  --lcd-overlay: rgba(0, 0, 0, 0.55);
+  --lcd-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --lcd-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 4px 16px rgba(0, 0, 0, 0.25);
+  --lcd-shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+/* Codex look.
+
+   The LCD rules (lcd*.css) still provide the structure and data-* hooks; this layer,
+   imported after them, replaces the LCD treatment where it differs from the Codex
+   desktop look: soft grey selection instead of reverse video, borderless icon keys,
+   rounded corners and cards, a quiet chat ledger with your messages in a bubble, and
+   a floating composer with a round send key in the accent colour.
+
+   Colours still come from the --lcd-* tokens in lcd.css; selectors repeat the LCD
+   prefix so their specificity matches the rules they override. */
+
+/* ---- Type ---- */
+
+:root[data-ui-style="preview"] [data-lcd-scope] {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-brand-name] {
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.5rem;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-group-title] {
+  font-family: var(--lcd-font-sans);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.5rem;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] :is(code, kbd, samp, pre) {
+  font-family: var(--lcd-font-code);
+}
+
+/* ---- Scrollbars ---- */
+
+:root[data-ui-style="preview"] [data-lcd-scope] ::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+}
+
+/* ---- Header ---- */
+
+/* Header tools are plain icon keys: no frame at rest, a soft tone under the pointer. */
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is(
+    [data-group-view-switch],
+    [data-group-work-shortcuts],
+    [data-group-side-panel-controls-host]
+  ) {
+  gap: 2px;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is([data-group-view-switch], [data-group-work-shortcuts], [data-group-side-panel-controls-host])
+  > button
+  + button {
+  margin-left: 0;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is([data-group-work-shortcuts], [data-group-side-panel-controls-host])
+  > button,
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is([data-app-settings-trigger], [data-group-view-toggle]) {
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  color: var(--lcd-dim);
+}
+
+/* The view switch is a segmented control: a grey track, the current view a white pill. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-group-view-switch] {
+  padding: 2px;
+  border-radius: var(--radius-lg);
+  background: var(--lcd-panel-2);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-group-view-switch] > button {
+  height: calc(2rem - 4px);
+  padding: 0 1.5ch;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--lcd-dim);
+  font-weight: 500;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-group-view-switch] > button[aria-pressed="true"] {
+  background: var(--lcd-raised);
+  color: var(--lcd-ink);
+  box-shadow:
+    var(--lcd-shadow-sm),
+    0 0 0 1px var(--lcd-rule);
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-group-view-switch]
+  > button[aria-pressed="false"]:hover {
+  background: transparent;
+  color: var(--lcd-ink);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-group-run-controls] > span {
+  border-color: var(--lcd-rule);
+  border-radius: var(--radius-md);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-group-run-controls][aria-expanded="true"] > span {
+  background: var(--lcd-sel-bg);
+  color: var(--lcd-ink);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-group-run-controls][aria-expanded="true"] > svg {
+  color: var(--lcd-ink);
+}
+
+@media (hover: hover) {
+  :root[data-ui-style="preview"]
+    [data-lcd-scope]
+    :is([data-group-work-shortcuts], [data-group-side-panel-controls-host])
+    > button:hover:not(:disabled),
+  :root[data-ui-style="preview"]
+    [data-lcd-scope]
+    :is([data-app-settings-trigger], [data-group-view-toggle]):hover,
+  :root[data-ui-style="preview"] [data-lcd-scope] [data-group-run-controls]:hover > span {
+    background: var(--lcd-sel-soft);
+    color: var(--lcd-ink);
+  }
+
+  :root[data-ui-style="preview"] [data-lcd-scope] [data-group-run-controls]:hover > svg {
+    color: var(--lcd-ink);
+  }
+}
+
+/* ---- Keys and fields ---- */
+
+/* Secondary keys: a light outline at rest, a soft tone under the pointer. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-lcd-key] {
+  border: 1px solid var(--lcd-rule);
+  border-radius: var(--radius-md);
+  background: var(--lcd-raised);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-lcd-key]:hover:not(:disabled) {
+  border-color: var(--lcd-rule-strong);
+  background: var(--lcd-sel-soft);
+  color: var(--lcd-ink);
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-resource-bar]
+  [data-lcd-key][aria-pressed="true"] {
+  border-color: var(--lcd-rule);
+  background: var(--lcd-sel-bg);
+  color: var(--lcd-ink);
+}
+
+/* Primary keys stay filled in ink, as Codex's own primary buttons are, with round
+   corners. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-lcd-primary] {
+  border-radius: var(--radius-md);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-lcd-field] {
+  border-radius: var(--radius-md);
+}
+
+/* Fields take borderFocus, the accent, while focused; checkboxes and radios tick in it. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-lcd-field]:focus,
+:root[data-ui-style="preview"] [data-lcd-scope] .glass-input:focus {
+  border-color: var(--lcd-focus);
+}
+
+:root[data-ui-style="preview"]
+  :is([role="dialog"][data-lcd-scope], [data-lcd-scope] [role="dialog"])
+  :is(input[type="checkbox"], input[type="radio"]) {
+  accent-color: var(--lcd-accent);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] :is(input, select, textarea):focus-visible {
+  outline: none;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] ::selection {
+  background: color-mix(in srgb, var(--lcd-accent) 24%, transparent);
+  color: inherit;
+}
+
+/* ---- Sidebar ---- */
+
+:root[data-ui-style="preview"] [data-lcd-scope] :is(.glass-group-item, .glass-group-item-active) {
+  border-color: transparent;
+  border-radius: var(--radius-md);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] .glass-group-item-active {
+  border-color: transparent;
+  background: var(--lcd-sel-bg);
+  color: var(--lcd-ink);
+  font-weight: 500;
+}
+
+/* Group rows replace the run-state shape (▶ ■ —) with a dot slot before the name: every
+   row keeps the same 7px slot so names line up, and only a running Group fills it with a
+   blue dot. The symbol keeps its label for screen readers; a broken connection (× or
+   dots, no shape) keeps its own mark. */
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is(.glass-group-item, .glass-group-item-active)
+  .lcd-group-symbol[data-lcd-shape] {
+  width: 7px;
+  height: 7px;
+  margin-inline: 0 1px;
+  border-radius: 999px;
+  background: transparent;
+}
+
+/* The dot (or a broken connection's mark) lines up with the name, not the two-line row. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-group-row-main] > .lcd-group-symbol {
+  margin-top: calc(0.125rem + 0.625rem - 3.5px);
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-group-row-main]
+  > .lcd-group-symbol:not([data-lcd-shape]) {
+  margin-top: 0.25rem;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is(.glass-group-item, .glass-group-item-active)
+  .lcd-group-symbol[data-lcd-shape]::before {
+  content: none;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is(.glass-group-item, .glass-group-item-active)
+  .lcd-group-symbol[data-lcd-shape="run"] {
+  background: var(--lcd-accent);
+  box-shadow: 0 0 0 3px var(--lcd-accent-soft);
+}
+
+/* ---- Quick jump (⌘K) ---- */
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-quick-jump-entry] {
+  border-color: var(--lcd-rule);
+  background: var(--lcd-raised);
+}
+
+@media (hover: hover) {
+  :root[data-ui-style="preview"] [data-lcd-scope] [data-quick-jump-entry]:hover {
+    border-color: var(--lcd-rule-strong);
+    color: var(--lcd-dim);
+  }
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-quick-jump-entry] kbd {
+  border: 1px solid var(--lcd-rule-strong);
+  font-family: var(--lcd-font-sans);
+}
+
+/* The sidebar's latest line sits close under the Group name. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-group-latest] {
+  margin-top: 1px;
+}
+
+/* ---- Date dividers between days in a conversation ---- */
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-day-divider] {
+  color: var(--lcd-muted);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-day-divider] > span[aria-hidden] {
+  background: var(--lcd-sep);
+}
+
+/* Waiting-on-you counts are small pills. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-pending-state] {
+  border-radius: 999px;
+}
+
+/* ---- Menus and popovers ---- */
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is([data-group-menu], [data-lcd-menu], [role="menu"], [role="listbox"]) {
+  border-radius: var(--radius-xl);
+  box-shadow: var(--lcd-shadow-lg);
+}
+
+:root[data-ui-style="preview"] .lcd-members-popover {
+  border-radius: var(--radius-xl);
+  box-shadow: var(--lcd-shadow-lg);
+}
+
+:root[data-ui-style="preview"]
+  :is([data-lcd-scope], [data-lcd-scope] *):is([data-group-menu], [data-lcd-menu])
+  :is([role^="menuitem"], [role="option"], button) {
+  border-radius: var(--radius-sm);
+}
+
+:root[data-ui-style="preview"]
+  :is([data-lcd-scope], [data-lcd-scope] *):is([data-group-menu], [data-lcd-menu])
+  [data-lcd-tag] {
+  border-radius: var(--radius-xs);
+}
+
+/* ---- Dialogs ---- */
+
+:root[data-ui-style="preview"] [data-lcd-scope] [role="dialog"] {
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--lcd-shadow-lg);
+}
+
+/* ---- Avatars ---- */
+
+:root[data-ui-style="preview"] .lcd-tile {
+  border-color: var(--lcd-rule);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] :is([data-lcd-dock-button], [data-lcd-dock-add]) {
+  border-radius: 999px;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-lcd-dock-add] > span {
+  border-radius: 999px;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-dock-badge] {
+  border-color: var(--lcd-rule-strong);
+  border-radius: 999px;
+}
+
+/* ---- Messages ---- */
+
+/* No ledger line between speakers; space alone separates messages, as in Codex. */
+:root[data-ui-style="preview"] .lcd-row:not([data-lcd-same-sender])::after {
+  content: none;
+}
+
+:root[data-ui-style="preview"] .lcd-row {
+  line-height: 1.65;
+}
+
+:root[data-ui-style="preview"] .lcd-row-name {
+  font-weight: 600;
+}
+
+/* Your own messages: a tinted bubble on the right. The head (recipient and time) stays
+   small above it; your name is implied by the side. */
+:root[data-ui-style="preview"] .lcd-row[data-lcd-user] .lcd-row-name {
+  padding: 0;
+  background: transparent;
+  color: var(--lcd-muted);
+  font-weight: 500;
+}
+
+:root[data-ui-style="preview"] .lcd-row[data-lcd-user] .lcd-row-body {
+  padding: 0.5rem 0.875rem;
+  border-radius: 18px;
+  background: var(--lcd-bubble);
+  color: var(--lcd-bubble-ink);
+}
+
+:root[data-ui-style="preview"] .lcd-row[data-lcd-user] .lcd-row-head {
+  margin-bottom: 0.25rem;
+}
+
+/* Agents' messages: a framed card under the author, so long replies read as one block
+   instead of loose text on the page. The page is white, so the card takes a soft grey
+   fill and a clearly visible edge rather than relying on a hairline alone. */
+:root[data-ui-style="preview"] .lcd-row:not([data-lcd-user]) .lcd-row-body {
+  margin: 0.25rem 0 0.5rem calc(1.25rem + 0.75ch);
+  padding: 0.75rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--lcd-ink) 16%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--lcd-ink) 3.5%, var(--lcd-bg));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--lcd-ink) 6%, transparent);
+}
+
+@media (max-width: 767px) and (pointer: coarse) {
+  :root[data-ui-style="preview"] .lcd-row:not([data-lcd-user]) .lcd-row-body {
+    margin-left: 0;
+  }
+}
+
+/* Message actions: quiet text keys without dividers. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-message-actions-inline] > button {
+  border-radius: var(--radius-sm);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-message-actions-inline] > button + button {
+  border-left: 0;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-message-actions-inline] > button:hover {
+  background: var(--lcd-sel-soft);
+  color: var(--lcd-ink);
+}
+
+:root[data-ui-style="preview"] .lcd-row [data-message-actions-inline] > [data-show-in-chat] + button {
+  border-left: 0;
+}
+
+/* A question waiting on you: a rounded card in the waiting colour instead of the
+   double frame. */
+:root[data-ui-style="preview"] [data-lcd-scope] form[data-pending-reply] {
+  padding: 1rem 1.25rem 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--lcd-wait) 45%, var(--lcd-rule));
+  border-radius: var(--radius-xl);
+  background: var(--lcd-raised);
+  box-shadow: var(--lcd-shadow);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] form[data-pending-reply][data-pending-reply-quiet] {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:root[data-ui-style="preview"] .lcd-ask-title {
+  font-family: var(--lcd-font-sans);
+  font-weight: 600;
+}
+
+/* Code blocks: rounded panels. */
+:root[data-ui-style="preview"] [data-lcd-scope] .markdown-body pre {
+  border-radius: var(--radius-lg);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] .markdown-body :not(pre) > code {
+  border-radius: var(--radius-xs);
+}
+
+/* ---- Composer ---- */
+
+/* A floating card: rounded, lightly outlined, with a soft shadow. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-composer-surface] {
+  border: 1px solid var(--lcd-rule);
+  border-radius: 24px;
+  background: var(--lcd-composer);
+  box-shadow: var(--lcd-shadow);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-composer-surface]:focus-within {
+  border-color: var(--lcd-rule-strong);
+}
+
+/* Composer tools are borderless icon keys. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-composer-attach] {
+  border: 1px solid transparent;
+  border-radius: 999px;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-composer-action-bar]
+  button:not([data-composer-send-primary]) {
+  border-radius: var(--radius-md);
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is([data-composer-recipient-row], [data-relay-recipient-row])
+  button {
+  border-radius: 999px;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is([data-composer-recipient-row], [data-relay-recipient-row])
+  button[aria-pressed="true"] {
+  background: var(--lcd-accent-soft);
+  color: var(--lcd-accent-strong);
+}
+
+/* Send: the accent colour, rounded. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-composer-send-control] {
+  border-radius: 999px;
+  background: transparent;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-composer-send-primary] {
+  border-color: var(--lcd-accent);
+  border-radius: 999px;
+  background: var(--lcd-accent);
+  color: var(--lcd-on-accent);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-composer-send-primary]:hover:not(:disabled) {
+  border-color: var(--lcd-accent-strong);
+  background: var(--lcd-accent-strong);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-composer-send-primary]:disabled {
+  border-color: var(--lcd-panel-2);
+  background: var(--lcd-panel-2);
+  color: var(--lcd-muted);
+  opacity: 1;
+}
+
+/* The hint's caret is a thin line, not a block. */
+:root[data-ui-style="preview"] [data-composer-caret] {
+  width: 1px;
+  margin-left: 1px;
+}
+
+/* ---- Pills and small marks ---- */
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-recipient-badge] {
+  border-radius: 999px;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] :is([data-scroll-latest], [data-scroll-latest-count]) {
+  border-radius: 999px;
+  box-shadow: var(--lcd-shadow);
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is([data-terminal-unread], [data-terminal-unread-count]) {
+  border-radius: 999px;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-switch-track]::after {
+  border-radius: 999px;
+}
+
+/* The voice and prompt tools sit in the composer as plain keys, without a frame or
+   dividers between them. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-voice-assistant-row-control] {
+  border-color: transparent;
+  background: transparent;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-voice-assistant-row-control]
+  :is(button, span, div) {
+  border-color: transparent;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-voice-assistant-row-control]
+  button:hover:not(:disabled) {
+  background: var(--lcd-sel-soft);
+}
+
+/* Send options: a quiet chevron beside the send key. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-composer-send-options] {
+  margin-left: 2px;
+  border-color: transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--lcd-dim);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-composer-send-options]:hover:not(:disabled) {
+  background: var(--lcd-sel-soft);
+  color: var(--lcd-ink);
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-composer-action-bar]
+  [data-voice-assistant-row-control] {
+  gap: 2px;
+  border-color: transparent;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-voice-assistant-row-control]
+  :is(.voice-desktop-controls > button, .voice-mobile-only > button) {
+  border-left-color: transparent;
+  border-radius: var(--radius-md);
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-voice-assistant-row-control]
+  > button[aria-pressed="true"] {
+  border-radius: 999px;
+  background: var(--lcd-accent);
+  color: var(--lcd-on-accent);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-voice-assistant-row-control][data-recording] {
+  border-color: transparent;
+  border-radius: 999px;
+  background: var(--lcd-accent-soft);
+}
+
+/* ---- Member strip ---- */
+
+:root[data-ui-style="preview"] .lcd-member-more::before,
+:root[data-ui-style="preview"] .lcd-member-add::before {
+  border-color: var(--lcd-rule);
+  border-radius: 999px;
+}
+
+:root[data-ui-style="preview"] .lcd-member-add::before {
+  border-style: solid;
+  background: var(--lcd-panel);
+}
+
+/* Hover: a soft round halo around the tile instead of a square shade, and the tile's
+   edge stays light rather than turning ink. */
+:root[data-ui-style="preview"] .lcd-member:not([data-listed]):hover {
+  background: none;
+}
+
+:root[data-ui-style="preview"] .lcd-member:not([data-listed]):hover .lcd-tile {
+  box-shadow: 0 0 0 3px var(--lcd-sel-bg);
+}
+
+:root[data-ui-style="preview"]
+  .lcd-member:not([data-listed]):is([data-tone="idle"], [data-tone="stopped"]):hover
+  .lcd-tile {
+  border-color: var(--lcd-rule-strong);
+}
+
+:root[data-ui-style="preview"] .lcd-member-more:hover,
+:root[data-ui-style="preview"] .lcd-member-add:hover {
+  background: none;
+}
+
+:root[data-ui-style="preview"] .lcd-member-more:hover::before,
+:root[data-ui-style="preview"] .lcd-member-add:hover::before {
+  background: var(--lcd-sel-bg);
+}
+
+/* The open member: a short accent bar under the tile. */
+:root[data-ui-style="preview"] .lcd-member[data-active]:not([data-listed])::after {
+  right: 0.75rem;
+  left: 0.75rem;
+  border-radius: 999px;
+  background: var(--lcd-accent);
+}
+
+/* Busy: a thin round spinner around the tile instead of the square ring of dots.
+   Still form (motion off): the full ring in the accent. */
+:root[data-ui-style="preview"] .lcd-member-ring {
+  inset: -0.25rem;
+  border: 2px solid var(--lcd-accent);
+  border-radius: 999px;
+  background: none;
+}
+
+:root[data-ui-style="preview"] .lcd-member-ring[data-ring="moving"] {
+  border-color: color-mix(in srgb, var(--lcd-accent) 20%, transparent);
+  border-top-color: var(--lcd-accent);
+  animation: codex-ring-spin 1s linear infinite;
+}
+
+:root[data-ui-style="preview"] .lcd-member-ring i,
+:root[data-ui-style="preview"] .lcd-member-ring[data-ring="moving"] i {
+  display: none;
+}
+
+:root[data-ui-style="preview"][data-lcd-motion="off"] .lcd-member-ring[data-ring] {
+  border-color: var(--lcd-accent);
+  animation: none;
+}
+
+@keyframes codex-ring-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Needs attention: one ring in the waiting colour, round like the tile. */
+:root[data-ui-style="preview"]
+  :is(.lcd-member, [data-lcd-dock-button])[data-tone="attention"]
+  .lcd-tile {
+  outline-offset: 2px;
+}
+
+/* ---- Focus ---- */
+
+/* A soft accent ring instead of the dashed outline. */
+:root[data-ui-style="preview"] [data-lcd-scope] :focus-visible {
+  outline: 2px solid var(--lcd-focus);
+  outline-offset: 2px;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  input[role="switch"]:focus-visible
+  + [data-switch-track] {
+  outline: 2px solid var(--lcd-focus);
+  outline-offset: 2px;
+}
+
+:root[data-ui-style="preview"] .lcd-row.lcd-row-highlighted::before {
+  outline: 2px solid color-mix(in srgb, var(--lcd-accent) 45%, transparent);
+  outline-offset: 4px;
+  border-radius: var(--radius-lg);
+}
+
+/* ---- Segmented switches ---- */
+
+/* Every switch is a grey track whose current key is a raised white pill. */
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is(
+    [data-settings-scope-switch],
+    [data-segmented-choice],
+    [data-search-kind],
+    [data-voice-pane-switch],
+    [data-workspace-mode-switch],
+    [data-connect-mode-switch],
+    [data-browser-view-switch],
+    [data-voice-panel-views],
+    [data-voice-document-views],
+    [data-presentation-snapshot-tabs],
+    [data-presentation-preview-mode],
+    [data-presentation-slot-switch],
+    [data-web-model-delivery]
+  ) {
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-lg);
+  background: var(--lcd-panel-2);
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is(
+    [data-settings-scope-switch] > button,
+    [data-segmented-choice] > [role="radio"],
+    [data-search-kind] > button,
+    [data-voice-pane-switch] > button,
+    [data-workspace-mode-switch] > button,
+    [data-connect-mode-switch] > button,
+    [data-browser-view-switch] > button,
+    [data-voice-panel-views] > button,
+    [data-voice-document-views] > button,
+    [data-presentation-snapshot-tabs] > button,
+    [data-presentation-preview-mode] > button,
+    [data-presentation-slot-switch] > button,
+    [data-web-model-delivery] > label > input + span
+  ) {
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--lcd-dim);
+  font-weight: 500;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is(
+    [data-settings-scope-switch] > button + button,
+    [data-segmented-choice] > [role="radio"] + [role="radio"],
+    [data-search-kind] > button + button,
+    [data-voice-pane-switch] > button + button,
+    [data-workspace-mode-switch] > button + button,
+    [data-connect-mode-switch] > button + button,
+    [data-browser-view-switch] > button + button,
+    [data-voice-panel-views] > button + button,
+    [data-voice-document-views] > button + button,
+    [data-presentation-snapshot-tabs] > button + button,
+    [data-presentation-preview-mode] > button + button,
+    [data-presentation-slot-switch] > button + button,
+    [data-web-model-delivery] > label + label
+  ) {
+  margin-left: 0;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-segmented-choice="wrap"] {
+  padding: 2px;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-segmented-choice="wrap"] > [role="radio"] {
+  margin: 0;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  :is(
+    [data-settings-scope-switch] > button[aria-pressed="true"],
+    [data-segmented-choice] > [role="radio"][aria-checked="true"],
+    [data-search-kind] > button[aria-pressed="true"],
+    [data-voice-pane-switch] > button[aria-pressed="true"],
+    [data-workspace-mode-switch] > button[aria-pressed="true"],
+    [data-connect-mode-switch] > button[aria-pressed="true"],
+    [data-browser-view-switch] > button[aria-pressed="true"],
+    [data-voice-panel-views] > button[aria-pressed="true"],
+    [data-voice-document-views] > button[aria-pressed="true"],
+    [data-presentation-snapshot-tabs] > button[aria-pressed="true"],
+    [data-presentation-preview-mode] > button[aria-pressed="true"],
+    [data-presentation-slot-switch] > button[aria-pressed="true"],
+    [data-web-model-delivery] > label > input:checked + span
+  ) {
+  background: var(--lcd-raised);
+  color: var(--lcd-ink);
+  box-shadow:
+    var(--lcd-shadow-sm),
+    0 0 0 1px var(--lcd-rule);
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-connect-mode-switch]
+  > button[aria-pressed="true"]
+  * {
+  color: inherit;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-connect-mode-switch] {
+  padding: 2px;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-connect-mode-switch] > button {
+  margin: 0;
+}
+
+/* Phone header keys (sidebar and Group menu) are borderless icon keys too. */
+:root[data-ui-style="preview"] [data-lcd-scope] :is([data-sidebar-toggle], [data-group-header-menu]) {
+  border-color: transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+}
+
+@media (hover: hover) {
+  :root[data-ui-style="preview"]
+    [data-lcd-scope]
+    :is([data-sidebar-toggle], [data-group-header-menu]):hover:not(:disabled) {
+    background: var(--lcd-sel-soft);
+  }
+}
+
+/* ---- Overview ---- */
+
+/* Cards and stats: white panels with a light edge and a soft shadow. */
+:root[data-ui-style="preview"] [data-lcd-scope] :is([data-overview-card], [data-overview-stat]) {
+  border: 1px solid var(--lcd-rule);
+  border-radius: var(--radius-xl);
+  background: var(--lcd-raised);
+  box-shadow: var(--lcd-shadow);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-card-head] {
+  border-bottom: 1px solid var(--lcd-sep);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-list] > li + li {
+  border-top: 1px solid var(--lcd-sep);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-stat-value] {
+  color: var(--lcd-ink);
+  letter-spacing: -0.02em;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-overview-stat][data-alert]
+  [data-overview-stat-value] {
+  color: var(--lcd-wait);
+}
+
+/* "Needs you" counts and tags take the waiting colour, softly. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-count],
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-tag] {
+  background: color-mix(in srgb, var(--lcd-wait) 10%, transparent);
+  color: var(--lcd-wait);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-tag] {
+  padding: 0 0.375rem;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+/* Answer keys: outlined; the recommended one in the accent. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-option] {
+  border-color: var(--lcd-rule-strong);
+  color: var(--lcd-ink);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-option][data-recommended] {
+  border-color: var(--lcd-accent);
+  background: var(--lcd-accent-soft);
+  color: var(--lcd-link);
+}
+
+@media (hover: hover) {
+  :root[data-ui-style="preview"] [data-lcd-scope] [data-overview-option]:hover:not(:disabled),
+  :root[data-ui-style="preview"]
+    [data-lcd-scope]
+    :is([data-overview-project], [data-overview-agent]):hover {
+    background: var(--lcd-sel-soft);
+  }
+}
+
+/* Project state: a blue dot with a halo while working, red when stuck, grey when idle,
+   hollow when stopped. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-dot] {
+  background: var(--lcd-muted);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-dot="working"] {
+  background: var(--lcd-accent);
+  box-shadow: 0 0 0 3px var(--lcd-accent-soft);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-dot="stuck"] {
+  background: var(--lcd-danger);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-dot="stopped"] {
+  border: 1.5px solid var(--lcd-rule-strong);
+  background: transparent;
+}
+
+/* Agent avatars sit in a ring: the accent while working, light otherwise. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ring] {
+  border: 2px solid var(--lcd-rule);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ring="working"] {
+  border-color: var(--lcd-accent);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ring="stuck"] {
+  border-color: var(--lcd-danger);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ring="stopped"] {
+  opacity: 0.55;
+}
+
+/* ---- Ask a Group's agent from the overview ---- */
+
+:root[data-ui-style="preview"] [data-lcd-scope] :is([data-overview-ask], [data-overview-answer]) {
+  border: 1px solid var(--lcd-rule);
+  border-radius: 18px;
+  background: var(--lcd-raised);
+  box-shadow: var(--lcd-shadow);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask]:focus-within {
+  border-color: var(--lcd-rule-strong);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask-mark] {
+  background: var(--lcd-accent-soft);
+  color: var(--lcd-link);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask-input] {
+  border: 0;
+  box-shadow: none;
+  color: var(--lcd-ink);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask-input]::placeholder {
+  color: var(--lcd-muted);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask-group] {
+  border-color: var(--lcd-rule-strong);
+  background: var(--lcd-raised);
+  color: var(--lcd-dim);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask-send]:not(:disabled) {
+  border-color: var(--lcd-accent);
+  background: var(--lcd-accent);
+  color: var(--lcd-on-accent);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask-chip] {
+  border-color: var(--lcd-rule-strong);
+  color: var(--lcd-dim);
+}
+
+@media (hover: hover) {
+  :root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask-chip]:hover:not(:disabled) {
+    background: var(--lcd-sel-soft);
+    color: var(--lcd-ink);
+  }
+}
+
+/* A folded answer fades out at the bottom. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-answer-fade] {
+  background: linear-gradient(to bottom, transparent, var(--lcd-raised));
+}
+
+/* The one-line status strip: open questions take the waiting colour. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-strip] > span + span::before {
+  content: "·";
+  margin-right: 1rem;
+  color: var(--lcd-rule-strong);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-strip-needs="alert"] {
+  color: var(--lcd-wait);
+  font-weight: 600;
+}
+
+/* ---- Claude quota ---- */
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-quota-track] {
+  background: var(--lcd-panel-2);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-quota-window] [data-quota-track] > span {
+  background: var(--lcd-accent);
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-quota-window][data-tone="mid"]
+  [data-quota-track]
+  > span {
+  background: #e8a33a;
+}
+
+:root[data-ui-style="preview"]
+  [data-lcd-scope]
+  [data-quota-window][data-tone="hot"]
+  [data-quota-track]
+  > span {
+  background: var(--lcd-danger);
+}
+
+/* Stale data is greyed so an old number is not read as current. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-quota-account][data-stale] [data-quota-window] {
+  opacity: 0.5;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-quota-chip] {
+  border-color: var(--lcd-rule);
+  color: var(--lcd-dim);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-quota-chip] b {
+  color: var(--lcd-ink);
+  font-weight: 600;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-quota-chip] b[data-tone="mid"] {
+  color: #b7791f;
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-quota-chip] b[data-tone="hot"] {
+  color: var(--lcd-danger);
+}
+
+/* The chip is not a separate strip item: no leading dot. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-strip] > [data-quota-chip]::before {
+  content: none;
+}
+
+/* ---- Task board ---- */
+
+/* Filter chips: outlined; the current one filled in ink. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-board-chip] {
+  border: 1px solid var(--lcd-rule-strong);
+  color: var(--lcd-dim);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-board-chip][aria-pressed="true"] {
+  border-color: var(--lcd-ink);
+  background: var(--lcd-ink);
+  color: var(--lcd-bg);
+}
+
+@media (hover: hover) {
+  :root[data-ui-style="preview"] [data-lcd-scope] [data-board-chip][aria-pressed="false"]:hover {
+    background: var(--lcd-sel-soft);
+    color: var(--lcd-ink);
+  }
+}
+
+/* Columns: a grey lane; cards: white with a light edge. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-board-column] {
+  background: var(--lcd-panel);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-board-column="stuck"] [data-board-column-count] {
+  color: var(--lcd-danger);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-board-task] {
+  border: 1px solid var(--lcd-rule);
+  background: var(--lcd-raised);
+  box-shadow: var(--lcd-shadow-sm);
+}
+
+@media (hover: hover) {
+  :root[data-ui-style="preview"] [data-lcd-scope] [data-board-task]:hover {
+    border-color: var(--lcd-rule-strong);
+  }
+}
+
+/* A stuck card's edge and reason in the danger tone; a possibly stale card in the waiting
+   tone. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-board-task="stuck"] {
+  border-color: color-mix(in srgb, var(--lcd-danger) 35%, var(--lcd-rule));
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-board-reason] {
+  color: var(--lcd-danger);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-board-group] {
+  background: var(--lcd-panel-2);
+  color: var(--lcd-dim);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-board-tag="stale"],
+:root[data-ui-style="preview"] [data-lcd-scope] [data-board-notice] {
+  background: color-mix(in srgb, var(--lcd-wait) 10%, transparent);
+  color: var(--lcd-wait);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-board-bar] {
+  background: var(--lcd-panel-2);
+}
+
+:root[data-ui-style="preview"] [data-lcd-scope] [data-board-bar] > span {
+  background: var(--lcd-accent);
+}
+
+/* Sidebar sections on the overview: a filter row and a heading per section. */
+[data-overview-section-chip] {
+  border: 1px solid var(--lcd-rule);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  background: transparent;
+}
+[data-overview-section-chip]:hover {
+  color: var(--color-text-primary);
+}
+[data-overview-section-chip][aria-pressed="true"] {
+  border-color: var(--color-text-primary);
+  background: var(--color-text-primary);
+  color: var(--color-bg-primary, #fff);
+}
+[data-overview-segment] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+  border-top: 1px solid var(--lcd-rule);
+}
+[data-overview-segment] span {
+  font-weight: 400;
+}
+
+/* Needs on the overview: two lines each, a dark "take it" key, a quiet secondary key,
+   and a red tag for decisions that stay with the user. */
+:root[data-ui-style="preview"] [data-need-action] {
+  border-radius: 8px;
+  padding: 3px 10px;
+  font-size: 12.5px;
+  white-space: nowrap;
+  border: 1px solid var(--lcd-rule-strong);
+  color: var(--color-text-secondary);
+  background: transparent;
+}
+:root[data-ui-style="preview"] [data-need-action]:hover:not(:disabled) {
+  color: var(--color-text-primary);
+}
+:root[data-ui-style="preview"] [data-need-action="take"] {
+  border-color: var(--color-text-primary);
+  background: var(--color-text-primary);
+  color: var(--color-bg-primary, #fff);
+}
+:root[data-ui-style="preview"] [data-need-action="take"]:hover:not(:disabled) {
+  color: var(--color-bg-primary, #fff);
+  opacity: 0.88;
+}
+:root[data-ui-style="preview"] [data-need-action]:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+:root[data-ui-style="preview"] [data-need-tag="personal"] {
+  border: 1px solid color-mix(in srgb, var(--lcd-danger) 40%, transparent);
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--lcd-danger);
+}
+:root[data-ui-style="preview"] [data-need-rec] b {
+  color: var(--lcd-accent);
+  font-weight: 600;
+}
+
+/* Unattended mode on the overview: a small switch in the status line, and Chet's
+   decisions tagged in the accent colour. */
+:root[data-ui-style="preview"] [data-unattended-track] {
+  position: relative;
+  display: inline-block;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--lcd-rule-strong);
+  transition: background 0.15s;
+}
+:root[data-ui-style="preview"] [data-unattended-knob] {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s;
+}
+:root[data-ui-style="preview"] [data-unattended="on"] [data-unattended-track] {
+  background: var(--lcd-accent);
+}
+:root[data-ui-style="preview"] [data-unattended="on"] [data-unattended-knob] {
+  transform: translateX(12px);
+}
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-strip] > [data-unattended]::before,
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-strip] [data-unattended] *::before {
+  content: none;
+}
+:root[data-ui-style="preview"] [data-chet-act-tag] {
+  border: 1px solid color-mix(in srgb, var(--lcd-accent) 40%, transparent);
+  border-radius: 999px;
+  padding: 0 7px;
+  font-size: 11px;
+  color: var(--lcd-accent);
+}
+:root[data-ui-style="preview"] [data-chet-act-change] {
+  color: var(--lcd-accent);
+}
+
+/* A Group's to-do rail beside the chat: small cards on a quiet column, the count in the
+   waiting colour, and a slim tab when folded. */
+:root[data-ui-style="preview"] [data-todo-rail],
+:root[data-ui-style="preview"] [data-todo-rail-tab] {
+  border-color: var(--lcd-rule);
+  background: color-mix(in srgb, var(--lcd-ink) 2%, var(--lcd-bg));
+}
+:root[data-ui-style="preview"] [data-todo-rail-tab] {
+  color: var(--color-text-secondary);
+}
+:root[data-ui-style="preview"] [data-todo-rail-tab]:hover {
+  color: var(--color-text-primary);
+}
+:root[data-ui-style="preview"] [data-todo-count] {
+  min-width: 18px;
+  border-radius: 999px;
+  padding: 0 6px;
+  background: var(--lcd-danger);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+:root[data-ui-style="preview"] [data-todo-card] {
+  border: 1px solid var(--lcd-rule-strong);
+  background: var(--lcd-bg);
+}
+:root[data-ui-style="preview"] [data-todo-card][data-todo-personal] {
+  border-color: color-mix(in srgb, var(--lcd-danger) 35%, var(--lcd-rule));
+}
+:root[data-ui-style="preview"] [data-todo-tag] {
+  flex-shrink: 0;
+  border: 1px solid var(--lcd-rule-strong);
+  border-radius: 999px;
+  padding: 0 6px;
+  color: var(--color-text-secondary);
+}
+:root[data-ui-style="preview"] [data-todo-stray] {
+  border: 1px dashed color-mix(in srgb, var(--lcd-wait, #e8a33a) 60%, var(--lcd-rule));
+  color: var(--color-text-secondary);
+}
+:root[data-ui-style="preview"] [data-todo-stray]:hover {
+  color: var(--color-text-primary);
+}
+
+/* Option labels can be whole sentences: let them wrap inside the card instead of pushing it
+   wider than the rail. */
+:root[data-ui-style="preview"] [data-todo-rail] [data-todo-card] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root[data-ui-style="preview"] [data-todo-rail] [data-todo-card] [data-need-action] {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.45;
+  padding-block: 4px;
+}
+
+/* Recently handled to-dos: a status pill per line, so "did it happen" is visible at a glance. */
+:root[data-ui-style="preview"] [data-todo-recent-item] {
+  border: 1px solid var(--lcd-rule);
+  background: var(--lcd-bg);
+}
+:root[data-ui-style="preview"] [data-todo-status] {
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 11px;
+  border: 1px solid currentColor;
+}
+:root[data-ui-style="preview"] [data-todo-status="running"],
+:root[data-ui-style="preview"] [data-todo-status="reverting"] {
+  color: #b7791f;
+}
+:root[data-ui-style="preview"] [data-todo-status="done"] {
+  color: #2f855a;
+}
+:root[data-ui-style="preview"] [data-todo-status="failed"] {
+  color: var(--lcd-danger);
+}
+:root[data-ui-style="preview"] [data-todo-status="reverted"] {
+  color: var(--color-text-tertiary);
+}
+
+/* The overview's single call for attention: a quiet pill that appears only while something
+   waits on the user. */
+:root[data-ui-style="preview"] [data-overview-needs-hint] {
+  border: 1px solid color-mix(in srgb, var(--lcd-danger) 45%, var(--lcd-rule));
+  background: color-mix(in srgb, var(--lcd-danger) 8%, var(--lcd-bg));
+  color: var(--color-text-primary);
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 13px;
+}
+:root[data-ui-style="preview"] [data-overview-needs-hint]:hover {
+  background: color-mix(in srgb, var(--lcd-danger) 14%, var(--lcd-bg));
+}
+
+/* The ask box is the overview's main surface: a roomy composer with a clear edge, its target
+   and send key on one quiet row underneath the text. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask] {
+  border-radius: 20px;
+  border-color: var(--lcd-rule-strong);
+  padding: 16px 18px 12px;
+}
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask]:focus-within {
+  border-color: color-mix(in srgb, var(--lcd-accent) 55%, var(--lcd-rule-strong));
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--lcd-accent) 12%, transparent),
+    var(--lcd-shadow);
+}
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask-chip] {
+  background: var(--lcd-raised);
+}
+
+/* ---- Overview home: greeting, ask box, three tiles ---- */
+
+/* A soft blue-violet glow behind the greeting, fading out before the tiles. */
+:root[data-ui-style="preview"] [data-overview-glow] {
+  background: radial-gradient(
+    ellipse 640px 300px at 50% 0%,
+    color-mix(in srgb, var(--lcd-accent) 16%, transparent),
+    color-mix(in srgb, #9a6bff 7%, transparent) 50%,
+    transparent 80%
+  );
+}
+:root[data-ui-style="preview"] [data-overview-greeting] {
+  color: var(--lcd-ink-strong);
+  letter-spacing: -0.01em;
+}
+:root[data-ui-style="preview"] [data-overview-pulse] {
+  color: var(--lcd-dim);
+}
+:root[data-ui-style="preview"]
+  [data-overview-pulse]
+  > span[aria-hidden="true"]:not([data-overview-pulse-dot]) {
+  color: var(--lcd-muted);
+}
+:root[data-ui-style="preview"] [data-overview-pulse-dot] {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--lcd-muted);
+}
+:root[data-ui-style="preview"] [data-overview-pulse-dot="busy"] {
+  background: #3ecf8e;
+  box-shadow: 0 0 0 4px rgba(62, 207, 142, 0.16);
+}
+:root[data-ui-style="preview"] [data-overview-calm] {
+  color: #2fa56f;
+}
+:root.dark[data-ui-style="preview"] [data-overview-calm] {
+  color: #6fdca8;
+}
+:root[data-ui-style="preview"] [data-overview-pulse] [data-overview-needs-hint] {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--lcd-danger);
+  font-weight: 600;
+}
+:root[data-ui-style="preview"] [data-overview-pulse] [data-overview-needs-hint]:hover {
+  background: none;
+  text-decoration: underline;
+}
+
+/* The ask box: a gradient edge and a soft halo, so it reads as the page's one entry point. */
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask] {
+  border: 1px solid transparent;
+  border-radius: 24px;
+  padding: 16px 18px 14px;
+  background:
+    linear-gradient(var(--lcd-raised), var(--lcd-raised)) padding-box,
+    linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--lcd-accent) 70%, transparent),
+        color-mix(in srgb, #9a6bff 45%, transparent) 50%,
+        var(--lcd-rule)
+      )
+      border-box;
+  box-shadow:
+    0 0 0 6px color-mix(in srgb, var(--lcd-accent) 6%, transparent),
+    0 20px 50px -24px rgba(0, 0, 0, 0.45);
+}
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask]:focus-within {
+  border-color: transparent;
+  box-shadow:
+    0 0 0 6px color-mix(in srgb, var(--lcd-accent) 13%, transparent),
+    0 20px 50px -24px rgba(0, 0, 0, 0.45);
+}
+:root[data-ui-style="preview"] [data-overview-ask-to] {
+  color: var(--lcd-muted);
+}
+:root[data-ui-style="preview"] :is([data-overview-ask-group], [data-overview-ask-groups-more]) {
+  background: var(--lcd-panel-2);
+  color: var(--lcd-dim);
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+:root[data-ui-style="preview"] :is([data-overview-ask-group], [data-overview-ask-groups-more]):hover {
+  color: var(--lcd-ink);
+}
+:root[data-ui-style="preview"] [data-overview-ask-groups-more] {
+  color: var(--lcd-muted);
+}
+:root[data-ui-style="preview"] [data-overview-ask-group][data-selected] {
+  background: color-mix(in srgb, var(--lcd-accent) 18%, transparent);
+  color: var(--lcd-ink-strong);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lcd-accent) 60%, transparent);
+}
+:root[data-ui-style="preview"] [data-overview-ask-input]::placeholder {
+  color: var(--lcd-muted);
+}
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask-chip] {
+  border-color: var(--lcd-rule-strong);
+  background: transparent;
+  color: var(--lcd-dim);
+}
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask-chip]:hover:not(:disabled) {
+  background: var(--lcd-panel-2);
+  color: var(--lcd-ink);
+}
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask-send] {
+  border: 0;
+  background: linear-gradient(135deg, var(--lcd-accent), #8b6dff);
+  color: #fff;
+  box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--lcd-accent) 70%, transparent);
+}
+:root[data-ui-style="preview"] [data-lcd-scope] [data-overview-ask-send]:disabled {
+  opacity: 0.45;
+  box-shadow: none;
+}
+
+/* Tiles: quiet cards under the ask box. */
+:root[data-ui-style="preview"] [data-overview-tile] {
+  border: 1px solid var(--lcd-rule);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--lcd-raised) 70%, var(--lcd-bg));
+  color: var(--lcd-ink);
+}
+:root[data-ui-style="preview"] [data-overview-tile-title],
+:root[data-ui-style="preview"] [data-overview-tile-aside],
+:root[data-ui-style="preview"] [data-overview-tile-empty],
+:root[data-ui-style="preview"]
+  :is(
+    [data-quota-reset],
+    [data-overview-agent-meta],
+    [data-unattended-desc],
+    [data-overview-avatars-more]
+  ) {
+  color: var(--lcd-muted);
+}
+:root[data-ui-style="preview"] [data-overview-tile-title] {
+  color: var(--lcd-dim);
+}
+
+/* Quota rings: blue while fine, amber from 60%, red from 85%. */
+:root[data-ui-style="preview"] [data-quota-ring-track] {
+  stroke: var(--lcd-panel-2);
+}
+:root[data-ui-style="preview"] [data-quota-ring-fill] {
+  stroke: var(--lcd-accent);
+  transition: stroke-dasharray 0.4s ease;
+}
+:root[data-ui-style="preview"] [data-quota-ring][data-tone="mid"] [data-quota-ring-fill] {
+  stroke: #e6a23c;
+}
+:root[data-ui-style="preview"] [data-quota-ring][data-tone="hot"] [data-quota-ring-fill] {
+  stroke: var(--lcd-danger);
+}
+:root[data-ui-style="preview"] [data-quota-center] {
+  fill: var(--lcd-ink-strong);
+  font-size: 17px;
+  font-weight: 600;
+}
+:root[data-ui-style="preview"] [data-quota-label] {
+  color: var(--lcd-dim);
+}
+:root[data-ui-style="preview"] [data-quota-used] {
+  margin-right: 6px;
+  color: var(--lcd-ink-strong);
+  font-size: 15px;
+  font-weight: 600;
+}
+:root[data-ui-style="preview"] [data-quota-key] {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 2px;
+  background: var(--lcd-accent);
+}
+:root[data-ui-style="preview"] [data-quota-window][data-tone="mid"] [data-quota-key] {
+  background: #e6a23c;
+}
+:root[data-ui-style="preview"] [data-quota-window][data-tone="hot"] [data-quota-key] {
+  background: var(--lcd-danger);
+}
+:root[data-ui-style="preview"] [data-overview-tile] [data-quota-account][data-stale] {
+  opacity: 0.5;
+}
+
+/* Agent list & quiet strip: restrained monochrome surfaces with tiny semantic dots. */
+:root[data-ui-style="preview"] [data-overview-agent-list] [data-overview-agent] {
+  border: 1px solid transparent;
+  background: transparent;
+}
+:root[data-ui-style="preview"] [data-overview-agent-list] [data-overview-agent]:hover {
+  border-color: var(--lcd-rule);
+  background: var(--lcd-panel-2);
+}
+:root[data-ui-style="preview"] [data-overview-agent-now] {
+  color: var(--lcd-ink-strong);
+}
+:root[data-ui-style="preview"] [data-overview-agent-detail] {
+  color: var(--lcd-dim);
+}
+:root[data-ui-style="preview"] [data-overview-agent-dot] {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lcd-muted);
+}
+:root[data-ui-style="preview"] [data-overview-agent-dot="working"] {
+  background: #3ecf8e;
+  box-shadow: 0 0 0 3px rgba(62, 207, 142, 0.16);
+}
+:root[data-ui-style="preview"] [data-overview-agent-dot="waiting"] {
+  background: var(--lcd-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--lcd-accent) 18%, transparent);
+}
+:root[data-ui-style="preview"] [data-overview-agent-dot="stuck"] {
+  background: #e6a23c;
+  box-shadow: 0 0 0 3px rgba(230, 162, 60, 0.18);
+}
+:root[data-ui-style="preview"] [data-overview-agent-dot="stopped"] {
+  background: transparent;
+  border: 1.5px solid var(--lcd-rule-strong);
+}
+:root[data-ui-style="preview"] [data-overview-agent-none] {
+  color: var(--lcd-dim);
+}
+:root[data-ui-style="preview"] [data-overview-runtime-tag] {
+  background: var(--lcd-panel-2);
+  color: var(--lcd-muted);
+  border: 1px solid var(--lcd-rule);
+}
+:root[data-ui-style="preview"] [data-overview-runtime-tag="primary"] {
+  background: color-mix(in srgb, var(--lcd-accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--lcd-accent) 32%, transparent);
+  color: var(--lcd-ink);
+}
+:root[data-ui-style="preview"] [data-overview-quiet-list] {
+  border-top: 1px solid var(--lcd-sep);
+}
+:root[data-ui-style="preview"] [data-overview-quiet] {
+  border: 1px solid var(--lcd-rule);
+  background: transparent;
+  color: var(--lcd-muted);
+}
+:root[data-ui-style="preview"] [data-overview-quiet]:hover {
+  border-color: var(--lcd-rule-strong);
+  background: var(--lcd-panel-2);
+  color: var(--lcd-ink);
+}
+
+/* Control tile: runtime bar + inline unattended switch. */
+:root[data-ui-style="preview"] [data-overview-runtime-bar] {
+  background: var(--lcd-panel-2);
+  gap: 2px;
+}
+:root[data-ui-style="preview"] [data-overview-runtime-seg="primary"] {
+  background: linear-gradient(90deg, var(--lcd-accent), #8b6dff);
+}
+:root[data-ui-style="preview"] [data-overview-runtime-seg="secondary"] {
+  background: var(--lcd-rule-strong);
+}
+:root[data-ui-style="preview"] [data-overview-runtime-pill] {
+  border: 1px solid var(--lcd-rule);
+  background: var(--lcd-panel-2);
+  color: var(--lcd-dim);
+}
+:root[data-ui-style="preview"] [data-overview-runtime-pill="primary"] {
+  border-color: color-mix(in srgb, var(--lcd-accent) 38%, transparent);
+  background: color-mix(in srgb, var(--lcd-accent) 13%, transparent);
+  color: var(--lcd-ink-strong);
+}
+:root[data-ui-style="preview"] [data-overview-runtime-dot] {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lcd-muted);
+}
+:root[data-ui-style="preview"] [data-overview-runtime-pill="primary"] [data-overview-runtime-dot] {
+  background: var(--lcd-accent);
+}
+:root[data-ui-style="preview"] [data-overview-control-divider] {
+  border-top: 1px solid var(--lcd-sep);
+}
+:root[data-ui-style="preview"] [data-agy-quota][data-stale] {
+  opacity: 0.55;
+}
+:root[data-ui-style="preview"] [data-agy-bucket-name] {
+  color: var(--lcd-dim);
+}
+:root[data-ui-style="preview"] [data-agy-bucket-pct] {
+  color: var(--lcd-ink-strong);
+}
+:root[data-ui-style="preview"] [data-agy-bucket][data-tone="mid"] [data-agy-bucket-pct] {
+  color: #e6a23c;
+}
+:root[data-ui-style="preview"] [data-agy-bucket][data-tone="hot"] [data-agy-bucket-pct] {
+  color: var(--lcd-danger);
+}
+:root[data-ui-style="preview"] [data-agy-quota-track] {
+  background: var(--lcd-panel-2);
+}
+:root[data-ui-style="preview"] [data-agy-quota-fill] {
+  background: linear-gradient(90deg, var(--lcd-accent), #8b6dff);
+  transition: width 0.35s ease;
+}
+:root[data-ui-style="preview"] [data-agy-bucket][data-tone="mid"] [data-agy-quota-fill] {
+  background: #e6a23c;
+}
+:root[data-ui-style="preview"] [data-agy-bucket][data-tone="hot"] [data-agy-quota-fill] {
+  background: var(--lcd-danger);
+}
+
+/* Soft accent resend button inside the no-reply card (replaces harsh solid white). */
+:root[data-ui-style="preview"] [data-overview-ask-resend] {
+  border: 1px solid color-mix(in srgb, var(--lcd-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--lcd-accent) 16%, transparent);
+  color: var(--lcd-ink-strong);
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+:root[data-ui-style="preview"] [data-overview-ask-resend]:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--lcd-accent) 70%, transparent);
+  background: color-mix(in srgb, var(--lcd-accent) 24%, transparent);
+}
+:root[data-ui-style="preview"] [data-overview-ask-resend]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* The control tile's unattended switch sits compactly inline with its title. */
+:root[data-ui-style="preview"] [data-overview-tile] [data-unattended-track] {
+  width: 40px;
+  height: 22px;
+}
+:root[data-ui-style="preview"] [data-overview-tile] [data-unattended-knob] {
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+}
+:root[data-ui-style="preview"] [data-overview-tile] [data-unattended="on"] [data-unattended-knob] {
+  transform: translateX(18px);
+}
+:root[data-ui-style="preview"] [data-unattended-state] {
+  color: var(--lcd-ink);
+}
+
+/* Task detail centered modal: clean two-column context, collapsed history, chat bubbles. */
+:root[data-ui-style="preview"] [data-task-drawer] {
+  border: 1px solid var(--lcd-rule-strong);
+  background: var(--lcd-bg);
+  color: var(--lcd-ink);
+  box-shadow: 0 28px 70px -20px rgba(0, 0, 0, 0.72);
+}
+:root[data-ui-style="preview"] [data-task-drawer-header] {
+  border-bottom: 1px solid var(--lcd-sep);
+  background: var(--lcd-raised);
+}
+:root[data-ui-style="preview"] [data-task-drawer-footer] {
+  border-top: 1px solid var(--lcd-sep);
+  background: var(--lcd-raised);
+}
+:root[data-ui-style="preview"] [data-task-modal-right] {
+  background: color-mix(in srgb, var(--lcd-raised) 38%, var(--lcd-bg));
+}
+@media (min-width: 768px) {
+  :root[data-ui-style="preview"] [data-task-modal-right] {
+    border-left: 1px solid var(--lcd-sep);
+  }
+}
+:root[data-ui-style="preview"] [data-task-spotlight] {
+  border: 1px solid color-mix(in srgb, var(--lcd-accent) 36%, var(--lcd-rule));
+  background: color-mix(in srgb, var(--lcd-accent) 10%, var(--lcd-raised));
+  color: var(--lcd-ink);
+}
+:root[data-ui-style="preview"] [data-task-done-fold="bordered"] {
+  border-top: 1px solid var(--lcd-sep);
+}
+:root[data-ui-style="preview"] [data-task-chat-bubble="agent"] {
+  border: 1px solid var(--lcd-rule);
+  background: var(--lcd-raised);
+}
+:root[data-ui-style="preview"] [data-task-chat-bubble="user"] {
+  border: 1px solid color-mix(in srgb, var(--lcd-accent) 32%, var(--lcd-rule));
+  background: color-mix(in srgb, var(--lcd-accent) 10%, var(--lcd-raised));
+}
+:root[data-ui-style="preview"] [data-task-drawer-card] {
+  border: 1px solid var(--lcd-rule);
+  background: color-mix(in srgb, var(--lcd-raised) 70%, var(--lcd-bg));
+  color: var(--lcd-ink);
+}
+:root[data-ui-style="preview"] [data-task-drawer-status] {
+  background: var(--lcd-panel-2);
+  color: var(--lcd-dim);
+}
+:root[data-ui-style="preview"] [data-task-drawer-status="active"] {
+  background: color-mix(in srgb, var(--lcd-accent) 16%, transparent);
+  color: var(--lcd-ink-strong);
+}
+:root[data-ui-style="preview"] [data-task-drawer-status="stuck"] {
+  background: color-mix(in srgb, var(--lcd-danger) 14%, transparent);
+  color: var(--lcd-danger);
+}
+:root[data-ui-style="preview"] [data-task-drawer-status="done"] {
+  background: rgba(62, 207, 142, 0.14);
+  color: #3ecf8e;
+}
+:root[data-ui-style="preview"] [data-task-step="done"] {
+  color: var(--lcd-muted);
+  text-decoration: line-through;
+}
+:root[data-ui-style="preview"] [data-task-step="in_progress"] {
+  color: var(--lcd-ink-strong);
+  font-weight: 500;
+}
+:root[data-ui-style="preview"] [data-task-step-icon="done"] {
+  color: #3ecf8e;
+  text-decoration: none;
+}
+:root[data-ui-style="preview"] [data-task-step-icon="in_progress"] {
+  color: var(--lcd-accent);
+}
+:root[data-ui-style="preview"] [data-task-step-icon="pending"] {
+  color: var(--lcd-muted);
+}
+:root[data-ui-style="preview"] [data-task-drawer-input] {
+  border: 1px solid var(--lcd-rule-strong);
+  background: var(--lcd-bg);
+  color: var(--lcd-ink-strong);
+}
+:root[data-ui-style="preview"] [data-task-drawer-input]:focus {
+  border-color: color-mix(in srgb, var(--lcd-accent) 60%, var(--lcd-rule-strong));
+}
+:root[data-ui-style="preview"] [data-task-drawer-input]::placeholder {
+  color: var(--lcd-muted);
+}
+:root[data-ui-style="preview"] [data-task-drawer-send] {
+  border: 0;
+  background: linear-gradient(135deg, var(--lcd-accent), #8b6dff);
+  color: #fff;
+}
+:root[data-ui-style="preview"] [data-task-drawer-send]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

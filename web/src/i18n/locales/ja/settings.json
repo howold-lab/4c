@@ -288,7 +288,7 @@
     "productNameTitle": "製品名",
     "productNameHint": "「名前を保存」を押すと、サイドバー、ログイン画面、ブラウザーのタブに反映されます。Connect のインスタンス名は変更しません。",
     "productNameLabel": "名前",
-    "productNamePlaceholder": "CCCC",
+    "productNamePlaceholder": "直播",
     "saveName": "名前を保存",
     "saved": "ブランド設定を保存しました。",
     "saveFailed": "ブランド設定の保存に失敗しました。",
@@ -455,14 +455,33 @@
     "failedSlashVisibility": "スラッシュコマンドの表示状態を更新できませんでした。",
     "sectionNavigation": "Capability セクション",
     "sections": {
-      "recommended": { "label": "おすすめ", "hint": "メンバーの作業ごとに分類" },
-      "library": { "label": "ライブラリ", "hint": "すべての capability" },
-      "sources": { "label": "Sources", "hint": "機能の出所" }
+      "recommended": {
+        "label": "おすすめ",
+        "hint": "メンバーの作業ごとに分類"
+      },
+      "library": {
+        "label": "ライブラリ",
+        "hint": "すべての capability"
+      },
+      "sources": {
+        "label": "Sources",
+        "hint": "機能の出所"
+      }
     },
-    "typeOptions": { "all": "すべて", "skill": "Skills", "mcp": "MCP", "pack": "Packs" },
+    "typeOptions": {
+      "all": "すべて",
+      "skill": "Skills",
+      "mcp": "MCP",
+      "pack": "Packs"
+    },
     "filters": "フィルター",
-    "attention": { "title": "設定が必要", "open": "設定を確認" },
-    "library": { "backToList": "一覧に戻る" },
+    "attention": {
+      "title": "設定が必要",
+      "open": "設定を確認"
+    },
+    "library": {
+      "backToList": "一覧に戻る"
+    },
     "stateOptions": {
       "all": "すべての状態",
       "enabled": "有効",
@@ -471,7 +490,12 @@
       "blocked": "ブロック",
       "needs_setup": "設定が必要"
     },
-    "stats": { "skills": "Skills", "mcp": "MCP", "packs": "Packs", "enabled": "有効" },
+    "stats": {
+      "skills": "Skills",
+      "mcp": "MCP",
+      "packs": "Packs",
+      "enabled": "有効"
+    },
     "sidebarSummary": "{{capabilities}} 件の capability · {{sources}} 件の source",
     "loading": "読み込み中...",
     "emptyDash": "-",
@@ -546,7 +570,11 @@
     "remove": {
       "busy": "処理中",
       "failed": "Capability の削除に失敗しました。",
-      "label": { "delete": "削除", "remove": "除去", "uninstall": "アンインストール" },
+      "label": {
+        "delete": "削除",
+        "remove": "除去",
+        "uninstall": "アンインストール"
+      },
       "title": {
         "delete": "この Skill を削除",
         "remove": "この Skill を現在のグループから除去",
@@ -593,7 +621,10 @@
       "stillEnabled": "{{name}} はまだ有効です。処理中に状態が変わった可能性があります。再試行してください。",
       "conflict": "準備中に設定が変わりました。現在の状態を確認してから再度有効にしてください。"
     },
-    "confirm": { "cancel": "キャンセル", "confirm": "確認" },
+    "confirm": {
+      "cancel": "キャンセル",
+      "confirm": "確認"
+    },
     "showSystem": "システム",
     "update": {
       "changed": "新しいおすすめ版があります（アドレスかパッケージのバージョンが変わりました）。",
@@ -635,7 +666,10 @@
       "backToList": "一覧に戻る",
       "badge": "おすすめ",
       "badgeHint": "この版の CCCC に同梱のおすすめ",
-      "binding": { "group": "このグループで有効", "member": "有効化したメンバーあり" },
+      "binding": {
+        "group": "このグループで有効",
+        "member": "有効化したメンバーあり"
+      },
       "dot": {
         "group": "このグループで有効",
         "member": "メンバーが自分で有効化",
@@ -1578,7 +1612,10 @@
       "protected": "ログイン有効",
       "protectedHint": "リモートログイン用のアクセストークンを {{count}} 個設定済みです。localhost への直接アクセスは引き続きログイン不要です。"
     },
-    "cards": { "reachability": "現在の到達性", "accessControl": "Web ログイン" },
+    "cards": {
+      "reachability": "現在の到達性",
+      "accessControl": "Web ログイン"
+    },
     "accessControlTitle": "アクセストークン",
     "accessControlDescription": "Web サインイン用の管理者資格情報とグループ限定資格情報を管理します。",
     "userIdLabel": "ユーザーラベル",
@@ -1677,7 +1714,11 @@
     "presetLanTitle": "プライベートネットワーク",
     "presetLanHint": "0.0.0.0 にバインドし、再起動後は localhost とプライベートネットワーク上の他端末から到達できるようにします。",
     "providerLabel": "リモート接続方式",
-    "providers": { "off": "オフ", "manual": "直接バインド / プロキシ", "tailscale": "Tailscale" },
+    "providers": {
+      "off": "オフ",
+      "manual": "直接バインド / プロキシ",
+      "tailscale": "Tailscale"
+    },
     "remoteMethodLanHint": "このプライベート経路で Web に届く方法を選びます。直接バインドか Tailscale を使えます。",
     "privateMethodTailscaleTitle": "Tailscale を使用します",
     "privateMethodTailscaleHint": "このプライベート経路は、通常の LAN 直通ではなく tailnet 経由で Web に届きます。詳細設定には Tailscale の開始 / 停止操作と生のバインド診断が残っています。",

@@ -1,7 +1,13 @@
+import { useOverviewStore } from "../../stores/useOverviewStore";
+import { OverviewPage } from "../../features/overview/OverviewPage";
+import { TaskOverviewPage } from "../../features/overview/TaskOverviewPage";
+import { useGroupActivityFeed } from "../../stores/useGroupActivityStore";
+import { QuickJump } from "../../features/overview/QuickJump";
 import { requestWorkspaceNavigation } from "../../stores/workspaceNavigation";
 import { canOpenExistingSessions } from "../../features/connect/existingSessionsAccess";
 import { WorkspaceNavigationDialog } from "../workspace/WorkspaceNavigationDialog";
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
+import { useSidebarSectionsStore } from "../../stores/useSidebarSectionsStore";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { AppHeader } from "../layout/AppHeader";
 import { GroupConnectionsControl } from "../../features/connect/GroupConnectionsControl";
@@ -237,7 +243,10 @@ export function AppShell({
   const pendingInboxOpen = useUIStore((state) => state.pendingInboxOpen);
   const visiblePending = useVisiblePendingSummary();
   const inboxShown = pendingInboxOpen && !!visiblePending && !remoteWorkspace && !connectEmbedded;
-  const workspaceReplaced = Boolean(remoteWorkspace) || inboxShown;
+  const overviewOpen =
+    useOverviewStore((state) => state.open) && !remoteWorkspace && !connectEmbedded;
+  const overviewView = useOverviewStore((state) => state.view);
+  const workspaceReplaced = Boolean(remoteWorkspace) || inboxShown || overviewOpen;
   // Messages arriving behind the list are not seen, so they still count as unread.
   useChatObscuringView(inboxShown);
   useEffect(() => {
@@ -246,6 +255,7 @@ export function AppShell({
   }, [inboxShown, pendingInboxOpen]);
   const openPendingInbox = useCallback(() => {
     requestWorkspaceNavigation(() => {
+      useOverviewStore.getState().hide();
       connect?.selectLocal();
       useUIStore.getState().setPendingInboxOpen(true);
       onCloseSidebar();
@@ -254,6 +264,47 @@ export function AppShell({
   const openGroupFromInbox = useCallback(
     (groupId: string) => requestWorkspaceNavigation(() => onSelectGroup(groupId)),
     [onSelectGroup],
+  );
+  const openGroupFromOverview = (groupId: string) => {
+    useOverviewStore.getState().hide();
+    if (groupId === selectedGroupId) onSelectGroup(groupId);
+    else requestWorkspaceNavigation(() => onSelectGroup(groupId));
+  };
+  const openTaskFromOverview = (groupId: string, taskId: string) => {
+    useOverviewStore.getState().hide();
+    const open = () => useModalStore.getState().openContextTask(taskId);
+    if (groupId === selectedGroupId) open();
+    else
+      requestWorkspaceNavigation(() => {
+        onSelectGroup(groupId);
+        open();
+      });
+  };
+  const archivedSet = new Set(archivedGroupIds);
+  const workingGroups = orderedGroups.filter((group) => !archivedSet.has(group.group_id));
+  useGroupActivityFeed(workingGroups, !remoteWorkspace && !connectEmbedded);
+  // The sidebar's sections are shared by every device; read them once for this page.
+  const sectionsLoaded = useSidebarSectionsStore((state) => state.loaded);
+  useEffect(() => {
+    if (!sectionsLoaded && !remoteWorkspace && !connectEmbedded)
+      void useSidebarSectionsStore.getState().load();
+  }, [connectEmbedded, remoteWorkspace, sectionsLoaded]);
+  const openPendingReplies = useCallback(
+    (groupId: string) => {
+      requestWorkspaceNavigation(() => {
+        useOverviewStore.getState().hide();
+        onSelectGroup(groupId);
+        useGroupStore.getState().closeChatWindow(groupId);
+        const ui = useUIStore.getState();
+        ui.setChatSenderFilter(groupId, []);
+        ui.setChatFilter(groupId, "pending_user");
+        ui.setGroupWorkView(groupId, "messages");
+        ui.setChatMobileSurface(groupId, "messages");
+        ui.setActiveTab("chat");
+        onCloseSidebar();
+      });
+    },
+    [onSelectGroup, onCloseSidebar],
   );
   const openGroupAutomation = useCallback(
     (groupId: string) => {
@@ -282,64 +333,105 @@ export function AppShell({
   const hostStatusEnabled = hostStatusAllowed && (!isSmallScreen || sidebarOpen);
 
   return (
-    <div
-      className={`relative h-full min-h-0 ${connectEmbedded ? "" : "md:grid md:[grid-template-columns:var(--sidebar-width)_minmax(0,1fr)]"}`}
-      style={shellStyle}
-    >
-      {!connectEmbedded ? (
-        <GroupSidebar
-          connect={connect}
-          orderedGroups={orderedGroups}
-          archivedGroupIds={archivedGroupIds}
-          selectedGroupId={workspaceReplaced ? "" : selectedGroupId}
-          isOpen={sidebarOpen}
-          isCollapsed={sidebarCollapsed}
-          sidebarWidth={sidebarWidth}
-          isDark={isDark}
-          readOnly={webReadOnly}
-          codexVoice={canUseVoice ? codexVoice : undefined}
-          footer={<HostStatusLine enabled={hostStatusEnabled} />}
-          onSelectGroup={(groupId) => {
-            if (!workspaceReplaced && groupId === selectedGroupId) onSelectGroup(groupId);
-            else requestWorkspaceNavigation(() => onSelectGroup(groupId));
-          }}
-          onWarmGroup={onWarmGroup}
-          onCreateGroup={onCreateGroup}
-          onClose={onCloseSidebar}
-          onToggleCollapse={onToggleSidebar}
-          onResizeWidth={onResizeSidebar}
-          onReorderSection={onReorderGroupsInSection}
-          onArchiveGroup={onArchiveGroup}
-          onRestoreGroup={onRestoreGroup}
-          onControlGroup={webReadOnly ? undefined : onControlGroup}
-          onDeleteGroup={webReadOnly || !canAccessAccount ? undefined : onDeleteGroup}
-          onOpenGroupConnections={
-            !webReadOnly && canAccessAccount ? setGroupConnections : undefined
-          }
-          onOpenGroupAutomation={webReadOnly ? undefined : openGroupAutomation}
-          pendingInbox={
-            onOpenMessage ? { active: inboxShown, onOpen: openPendingInbox } : undefined
-          }
-        />
-      ) : null}
-
-      <main
-        data-group-shell
-        inert={(!connectEmbedded && isSmallScreen && sidebarOpen) || undefined}
-        className="absolute inset-0 flex h-full min-h-0 flex-col overflow-hidden md:relative md:inset-auto bg-transparent md:bg-[var(--color-chat-bg)]"
+    <PendingReplyNavigationContext.Provider value={openPendingReplies}>
+      <QuickJump
+        groups={orderedGroups}
+        enabled={!remoteWorkspace && !connectEmbedded}
+        onOpenGroup={openGroupFromOverview}
+        onOpenOverview={(view) => useOverviewStore.getState().show(view)}
+      />
+      <div
+        className={`relative h-full min-h-0 ${connectEmbedded ? "" : "md:grid md:[grid-template-columns:var(--sidebar-width)_minmax(0,1fr)]"}`}
+        style={shellStyle}
       >
-        {remoteWorkspace ||
-          (inboxShown && onOpenMessage ? (
-            <PendingInbox
-              orderedGroups={orderedGroups}
-              archivedGroupIds={archivedGroupIds}
-              isDark={isDark}
-              groupLabelById={groupLabelById}
-              onOpenSidebar={onOpenSidebar}
-              onOpenGroup={openGroupFromInbox}
-              onOpenMessage={onOpenMessage}
-            />
-          ) : (
+        {!connectEmbedded ? (
+          <GroupSidebar
+            connect={connect}
+            orderedGroups={orderedGroups}
+            archivedGroupIds={archivedGroupIds}
+            selectedGroupId={workspaceReplaced ? "" : selectedGroupId}
+            overviewView={overviewOpen ? overviewView : null}
+            onOpenOverview={
+              remoteWorkspace || connectEmbedded
+                ? undefined
+                : (view) => {
+                    useUIStore.getState().setPendingInboxOpen(false);
+                    useOverviewStore.getState().show(view);
+                  }
+            }
+            isOpen={sidebarOpen}
+            isCollapsed={sidebarCollapsed}
+            sidebarWidth={sidebarWidth}
+            isDark={isDark}
+            readOnly={webReadOnly}
+            codexVoice={canUseVoice ? codexVoice : undefined}
+            footer={<HostStatusLine enabled={hostStatusEnabled} />}
+            onSelectGroup={(groupId) => {
+              useOverviewStore.getState().hide();
+              if (!workspaceReplaced && groupId === selectedGroupId) onSelectGroup(groupId);
+              else requestWorkspaceNavigation(() => onSelectGroup(groupId));
+            }}
+            onWarmGroup={onWarmGroup}
+            onCreateGroup={onCreateGroup}
+            onClose={onCloseSidebar}
+            onToggleCollapse={onToggleSidebar}
+            onResizeWidth={onResizeSidebar}
+            onReorderSection={onReorderGroupsInSection}
+            onArchiveGroup={onArchiveGroup}
+            onRestoreGroup={onRestoreGroup}
+            onControlGroup={webReadOnly ? undefined : onControlGroup}
+            onDeleteGroup={webReadOnly || !canAccessAccount ? undefined : onDeleteGroup}
+            onOpenGroupConnections={
+              !webReadOnly && canAccessAccount ? setGroupConnections : undefined
+            }
+            onOpenGroupAutomation={webReadOnly ? undefined : openGroupAutomation}
+            pendingInbox={
+              onOpenMessage ? { active: inboxShown, onOpen: openPendingInbox } : undefined
+            }
+          />
+        ) : null}
+
+        <main
+          data-group-shell
+          inert={(!connectEmbedded && isSmallScreen && sidebarOpen) || undefined}
+          className="absolute inset-0 flex h-full min-h-0 flex-col overflow-hidden md:relative md:inset-auto bg-transparent md:bg-[var(--color-chat-bg)]"
+        >
+          {overviewOpen ? (
+            <div className="absolute inset-0 z-30 flex min-h-0 flex-col" data-overview-layer>
+              <ErrorBoundary>
+                {overviewView === "tasks" ? (
+                  <TaskOverviewPage
+                    groups={workingGroups}
+                    readOnly={webReadOnly}
+                    onOpenGroup={openGroupFromOverview}
+                    onOpenTask={openTaskFromOverview}
+                    onOpenSidebar={onOpenSidebar}
+                  />
+                ) : (
+                  <OverviewPage
+                    groups={workingGroups}
+                    readOnly={webReadOnly}
+                    onOpenGroup={openGroupFromOverview}
+                    onOpenPending={openPendingReplies}
+                    onOpenSidebar={onOpenSidebar}
+                    onOpenTasks={() => useOverviewStore.getState().show("tasks")}
+                  />
+                )}
+              </ErrorBoundary>
+            </div>
+          ) : null}
+          {remoteWorkspace ||
+            (inboxShown && onOpenMessage ? (
+              <PendingInbox
+                orderedGroups={orderedGroups}
+                archivedGroupIds={archivedGroupIds}
+                isDark={isDark}
+                groupLabelById={groupLabelById}
+                onOpenSidebar={onOpenSidebar}
+                onOpenGroup={openGroupFromInbox}
+                onOpenMessage={onOpenMessage}
+              />
+            ) : (
             <>
               <AppHeader
                 mobileReadingHidden={isSmallScreen && mobileReadingHidden}
@@ -376,7 +468,8 @@ export function AppShell({
                 ref={contentRef}
                 className={`relative flex min-h-0 flex-1 flex-col overflow-hidden transition-opacity duration-150 ${
                   isTransitioning ? "opacity-0" : "opacity-100"
-                }`}
+                } ${overviewOpen ? "invisible" : ""}`}
+                inert={overviewOpen ? true : undefined}
                 onTouchStart={onTouchStart}
                 onTouchEnd={onTouchEnd}
               >
@@ -494,5 +587,6 @@ export function AppShell({
         onOpenSource={onOpenVoiceSource}
       />
     </div>
+    </PendingReplyNavigationContext.Provider>
   );
 }

@@ -288,7 +288,7 @@
     "productNameTitle": "Product Name",
     "productNameHint": "Use Save name to apply the name to the sidebar, sign-in screen and browser tab. This does not rename the instance in Connect.",
     "productNameLabel": "Name",
-    "productNamePlaceholder": "CCCC",
+    "productNamePlaceholder": "直播",
     "saveName": "Save name",
     "saved": "Branding saved.",
     "saveFailed": "Failed to save branding.",
@@ -455,14 +455,33 @@
     "failedSlashVisibility": "Failed to update slash command visibility.",
     "sectionNavigation": "Capability sections",
     "sections": {
-      "recommended": { "label": "Recommended", "hint": "Grouped by the work members do" },
-      "library": { "label": "Library", "hint": "All capabilities" },
-      "sources": { "label": "Sources", "hint": "Capability origins" }
+      "recommended": {
+        "label": "Recommended",
+        "hint": "Grouped by the work members do"
+      },
+      "library": {
+        "label": "Library",
+        "hint": "All capabilities"
+      },
+      "sources": {
+        "label": "Sources",
+        "hint": "Capability origins"
+      }
     },
-    "typeOptions": { "all": "All", "skill": "Skills", "mcp": "MCP", "pack": "Packs" },
+    "typeOptions": {
+      "all": "All",
+      "skill": "Skills",
+      "mcp": "MCP",
+      "pack": "Packs"
+    },
     "filters": "Filters",
-    "attention": { "title": "Needs setup", "open": "Review setup" },
-    "library": { "backToList": "Back to list" },
+    "attention": {
+      "title": "Needs setup",
+      "open": "Review setup"
+    },
+    "library": {
+      "backToList": "Back to list"
+    },
     "stateOptions": {
       "all": "All states",
       "enabled": "Enabled",
@@ -471,7 +490,12 @@
       "blocked": "Blocked",
       "needs_setup": "Needs setup"
     },
-    "stats": { "skills": "Skills", "mcp": "MCP", "packs": "Packs", "enabled": "Enabled" },
+    "stats": {
+      "skills": "Skills",
+      "mcp": "MCP",
+      "packs": "Packs",
+      "enabled": "Enabled"
+    },
     "sidebarSummary": "{{capabilities}} capabilities · {{sources}} sources",
     "loading": "Loading...",
     "emptyDash": "-",
@@ -546,7 +570,11 @@
     "remove": {
       "busy": "Working",
       "failed": "Failed to remove capability.",
-      "label": { "delete": "Delete", "remove": "Remove", "uninstall": "Uninstall" },
+      "label": {
+        "delete": "Delete",
+        "remove": "Remove",
+        "uninstall": "Uninstall"
+      },
       "title": {
         "delete": "Delete this skill",
         "remove": "Remove this skill from the current group",
@@ -593,7 +621,10 @@
       "stillEnabled": "{{name}} is still enabled. Its state may have changed in the meantime; try again.",
       "conflict": "Settings changed while this capability was being prepared. Review its current state before enabling it again."
     },
-    "confirm": { "cancel": "Cancel", "confirm": "Confirm" },
+    "confirm": {
+      "cancel": "Cancel",
+      "confirm": "Confirm"
+    },
     "showSystem": "System",
     "update": {
       "changed": "A newer recommended version is available (its address or package version changed).",
@@ -635,7 +666,10 @@
       "backToList": "Back to list",
       "badge": "Recommended",
       "badgeHint": "Recommended with this version of CCCC",
-      "binding": { "group": "Enabled for this group", "member": "Enabled by a member" },
+      "binding": {
+        "group": "Enabled for this group",
+        "member": "Enabled by a member"
+      },
       "dot": {
         "group": "Enabled for this group",
         "member": "A member enabled it",
@@ -1578,7 +1612,10 @@
       "protected": "Login active",
       "protectedHint": "{{count}} Access Token configured for remote sign-in. Direct localhost access remains passwordless."
     },
-    "cards": { "reachability": "Current reachability", "accessControl": "Web Login" },
+    "cards": {
+      "reachability": "Current reachability",
+      "accessControl": "Web Login"
+    },
     "accessControlTitle": "Access Tokens",
     "accessControlDescription": "Manage administrator and group-scoped credentials for Web sign-in.",
     "userIdLabel": "User label",
@@ -1677,7 +1714,11 @@
     "presetLanTitle": "Private network",
     "presetLanHint": "Bind Web to 0.0.0.0 so localhost and other devices on your private network can reach it after restart.",
     "providerLabel": "Remote method",
-    "providers": { "off": "Off", "manual": "Direct bind / proxy", "tailscale": "Tailscale" },
+    "providers": {
+      "off": "Off",
+      "manual": "Direct bind / proxy",
+      "tailscale": "Tailscale"
+    },
     "remoteMethodLanHint": "Choose how this private-network route reaches Web: direct binding or Tailscale.",
     "privateMethodTailscaleTitle": "Tailscale selected",
     "privateMethodTailscaleHint": "This private route will use your tailnet instead of plain LAN reachability. Advanced still contains the Tailscale start/stop controls and raw binding diagnostics.",
@@ -2072,7 +2113,11 @@
       "cancelled": "Cancelled",
       "unconfirmed": "Outcome unconfirmed"
     },
-    "kinds": { "document": "Document", "ask": "Ask", "prompt": "Refinement" },
+    "kinds": {
+      "document": "Document",
+      "ask": "Ask",
+      "prompt": "Refinement"
+    },
     "handoffProposal": "Proposed message to {{target}}",
     "confirmHandoff": "Forward this proposal to {{target}} in this group?\n\n{{text}}",
     "forwarded": "Forwarded",

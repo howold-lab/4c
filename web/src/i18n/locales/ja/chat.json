@@ -221,7 +221,9 @@
     "renderFailed": "この図をレンダリングできませんでした。代わりにソースを表示します。",
     "tooLarge": "この図は安全にレンダリングするには大きすぎます。代わりにソースを表示します。"
   },
-  "table": { "scrollRegion": "横方向にスクロールできる表" },
+  "table": {
+    "scrollRegion": "横方向にスクロールできる表"
+  },
   "webModelDelivery": {
     "submitting": "Web モデル に配信中",
     "submitted": "Web モデル に配信済み",
@@ -1281,5 +1283,11 @@
     "error": "このタスクのメッセージを読み込めませんでした。",
     "truncated": "最近のメッセージのみ表示しています。",
     "contextIncomplete": "以前の文脈の一部は読み込まれていません。"
-  }
+  },
+  "mediaViewer": {
+    "openInPanel": "サイドパネルで開く",
+    "close": "プレビューを閉じる"
+  },
+  "dayToday": "今日",
+  "dayYesterday": "昨日"
 }

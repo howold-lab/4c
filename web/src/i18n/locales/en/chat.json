@@ -225,7 +225,9 @@
     "renderFailed": "Could not render this diagram. Showing its source instead.",
     "tooLarge": "This diagram is too large to render safely. Showing its source instead."
   },
-  "table": { "scrollRegion": "Scrollable table" },
+  "table": {
+    "scrollRegion": "Scrollable table"
+  },
   "webModelDelivery": {
     "submitting": "Delivering to Web Model",
     "submitted": "Delivered to Web Model",
@@ -1281,5 +1283,11 @@
     "error": "Couldn't load this task's messages.",
     "truncated": "Only the most recent messages are shown.",
     "contextIncomplete": "Some earlier context is not loaded."
-  }
+  },
+  "mediaViewer": {
+    "openInPanel": "Open in side panel",
+    "close": "Close preview"
+  },
+  "dayToday": "Today",
+  "dayYesterday": "Yesterday"
 }

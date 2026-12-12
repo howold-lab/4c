@@ -294,10 +294,9 @@ export function AppShell({
       requestWorkspaceNavigation(() => {
         useOverviewStore.getState().hide();
         onSelectGroup(groupId);
-        useGroupStore.getState().closeChatWindow(groupId);
         const ui = useUIStore.getState();
         ui.setChatSenderFilter(groupId, []);
-        ui.setChatFilter(groupId, "pending_user");
+        ui.setChatFilter(groupId, "all");
         ui.setGroupWorkView(groupId, "messages");
         ui.setChatMobileSurface(groupId, "messages");
         ui.setActiveTab("chat");
@@ -333,7 +332,7 @@ export function AppShell({
   const hostStatusEnabled = hostStatusAllowed && (!isSmallScreen || sidebarOpen);
 
   return (
-    <PendingReplyNavigationContext.Provider value={openPendingReplies}>
+    <>
       <QuickJump
         groups={orderedGroups}
         enabled={!remoteWorkspace && !connectEmbedded}
@@ -587,6 +586,6 @@ export function AppShell({
         onOpenSource={onOpenVoiceSource}
       />
     </div>
-    </PendingReplyNavigationContext.Provider>
+    </>
   );
 }

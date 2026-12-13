@@ -11,7 +11,7 @@ import type { BoardTask } from "./useTaskOverviewData";
 function taskKeywords(taskId: string, title: string, activeStep: string): string[] {
   const raw = `${taskId} ${title} ${activeStep}`;
   const tokens = raw
-    .split(/[\s\-_/:：,，。、「」『』（）()【】\[\]·|]+/)
+    .split(/[\s\-_/:：,，。、「」『』（）()【】[\]·|]+/)
     .map((s) => s.trim().toLowerCase())
     .filter((s) => s.length >= 2);
   return [...new Set(tokens)];

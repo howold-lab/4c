@@ -126,7 +126,7 @@ export function OverviewPage({
           data-overview-glow
           aria-hidden="true"
         />
-        <div className="relative mx-auto grid w-full max-w-[960px] content-start gap-4 pb-8 pt-6 sm:pt-8">
+        <div className="relative mx-auto grid w-full max-w-[clamp(960px,85%,1440px)] content-start gap-4 pb-8 pt-6 sm:pt-8">
           <div className="px-1">
             <p className="text-[28px] font-semibold leading-tight" data-overview-greeting>
               {t(`overview.greeting.${greetingKey(new Date().getHours())}`)}

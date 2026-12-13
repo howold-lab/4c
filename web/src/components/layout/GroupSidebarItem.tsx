@@ -1,4 +1,3 @@
-import { GroupActorStatusBars } from "./GroupActorStatusBars";
 import { useTranslation } from "react-i18next";
 import {
   formatSidebarGroupTooltip,
@@ -15,6 +14,7 @@ import { classNames } from "../../utils/classNames";
 import { GroupItemMenuTrigger } from "./GroupItemMenuTrigger";
 import { useGroupMenu, type GroupMenuActionItem } from "./useGroupMenu";
 import { GroupLatestAge, GroupLatestLine } from "./GroupLatestLine";
+import { GroupStatusIndicator } from "./GroupStatusIndicator";
 import { GroupPendingIndicator } from "../../features/pendingReplies/PendingIndicator";
 import { usePendingGroupLabel } from "../../features/pendingReplies/usePendingGroupLabel";
 
@@ -141,28 +141,29 @@ export function GroupSidebarItem({
           onMouseEnter={onWarm}
           onFocus={onWarm}
         >
-          <div className="flex min-w-0 flex-1 flex-col items-start justify-center" data-group-row-main>
-            <span className="flex w-full min-w-0 items-baseline gap-2">
-              <span
-                data-sidebar-group-name=""
-                className={classNames(
-                  // One weight for every row, as in the sortable list, so choosing a Group does
-                  // not shift its name.
-                  groupSidebarNameClass,
-                  "min-w-0 flex-1",
-                  isActive
-                    ? "text-[rgb(35,36,37)] dark:text-white"
-                    : "text-[var(--color-text-secondary)] group-hover/item:text-[var(--color-text-primary)]",
-                )}
-                title={rowTitle}
-              >
-                {groupTitle}
+          <div className="flex min-w-0 flex-1 items-start gap-2" data-group-row-main>
+            <GroupStatusIndicator status={status} />
+            <span className="flex min-w-0 flex-1 flex-col py-0.5">
+              <span className="flex w-full min-w-0 items-baseline gap-2">
+                <span
+                  data-sidebar-group-name=""
+                  className={classNames(
+                    // One weight for every row, as in the sortable list, so choosing a Group does
+                    // not shift its name.
+                    groupSidebarNameClass,
+                    "min-w-0 flex-1",
+                    isActive
+                      ? "text-[rgb(35,36,37)] dark:text-white"
+                      : "text-[var(--color-text-primary)]",
+                  )}
+                  title={rowTitle}
+                >
+                  {groupTitle}
+                </span>
+                {isArchived ? null : <GroupLatestAge groupId={gid} />}
               </span>
-              {isArchived ? null : <GroupLatestAge groupId={gid} />}
+              {isArchived ? null : <GroupLatestLine groupId={gid} />}
             </span>
-            {isArchived ? null : <GroupLatestLine groupId={gid} />}
-            {/* One bar per member, as before the status line replaced them. */}
-            <GroupActorStatusBars groupId={gid} className="mt-0.5" />
           </div>
           <span data-group-pending-slot="" className="ml-2 shrink-0 empty:hidden">
             <GroupPendingIndicator groupId={gid} />

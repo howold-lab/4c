@@ -30,6 +30,7 @@ import type { GroupMenuActionItem } from "./useGroupMenu";
 import type { OverviewView } from "../../stores/useOverviewStore";
 import { useQuickJumpStore } from "../../stores/useQuickJumpStore";
 import { GroupSidebarSectionHeader } from "./GroupSidebarSectionHeader";
+import { LocalSessionsButton } from "../../features/localSessions/LocalSessionsButton";
 import { SidebarBrandName } from "./SidebarBrandName";
 import { GroupSidebarItem } from "./GroupSidebarItem";
 import { GroupSidebarSortableList } from "./GroupSidebarSortableList";
@@ -60,6 +61,7 @@ import { PendingIndicatorText } from "../../features/pendingReplies/PendingIndic
 import { useModalA11y } from "../../hooks/useModalA11y";
 
 export interface GroupSidebarProps {
+  canAccessLocalSessions?: boolean;
   connect?: ConnectWorkbench;
   orderedGroups: GroupMeta[];
   archivedGroupIds: string[];
@@ -97,6 +99,7 @@ export interface GroupSidebarProps {
 }
 
 export function GroupSidebar({
+  canAccessLocalSessions,
   connect,
   orderedGroups,
   archivedGroupIds,
@@ -384,6 +387,21 @@ export function GroupSidebar({
       </button>
     );
   };
+
+  // Connect sessions stays beside the Group list, as in the cccc fork; it opens the
+  // session picker aimed at the selected Group.
+  const localSessionsEntry = (collapsed: boolean) =>
+    !readOnly && canAccessLocalSessions ? (
+      <LocalSessionsButton
+        initialTargetGroupId={selectedGroupId || undefined}
+        collapsed={collapsed}
+        isDark={isDark}
+        onSelectGroup={(groupId) => {
+          onSelectGroup(groupId);
+          if (window.matchMedia("(max-width: 767px)").matches) onClose();
+        }}
+      />
+    ) : null;
 
   const renderGroupList = useCallback(
     (groups: GroupMeta[], section: "working" | "archived") => {
@@ -722,6 +740,7 @@ export function GroupSidebar({
             )}
             {overviewEntry(true, "overview")}
             {overviewEntry(true, "tasks")}
+            {localSessionsEntry(true)}
           </div>
         )}
 
@@ -777,7 +796,7 @@ export function GroupSidebar({
         {!isCollapsed && split.pinned.map(pinnedEntry)}
 
         {/* Group list */}
-        {!isCollapsed && <GroupSidebarSectionHeader />}
+        {!isCollapsed && <GroupSidebarSectionHeader action={localSessionsEntry(false)} />}
         <div className={groupSidebarScrollClass(isCollapsed)}>
           {isCollapsed
             ? renderGroupList(collapsedGroups, "working")

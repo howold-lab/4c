@@ -436,7 +436,9 @@
     "removedInSettings_one": "{{count}} 件のセッションは接続が解除されています。「設定 → このインスタンス → セッション接続」で復元できます。",
     "removedInSettings_other": "{{count}} 件のセッションは接続が解除されています。「設定 → このインスタンス → セッション接続」で復元できます。",
     "unavailableSelected": "利用できない選択項目",
-    "resumeGroupAccess": "このグループへのアクセスを再開"
+    "resumeGroupAccess": "このグループへのアクセスを再開",
+    "connect": "セッションを接続",
+    "connectShort": "セッション接続"
   },
   "sessionNodes": {
     "upgradeRequired": "コンピューターをペアリングするにはバックエンドを更新してください。",

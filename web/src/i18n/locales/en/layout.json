@@ -436,7 +436,9 @@
     "removedInSettings_one": "{{count}} session has its access removed. Restore it in Settings → This instance → Session access.",
     "removedInSettings_other": "{{count}} sessions have their access removed. Restore them in Settings → This instance → Session access.",
     "unavailableSelected": "Unavailable selections",
-    "resumeGroupAccess": "Resume access to this Group"
+    "resumeGroupAccess": "Resume access to this Group",
+    "connect": "Connect sessions",
+    "connectShort": "Connect sessions"
   },
   "sessionNodes": {
     "upgradeRequired": "Update the backend to pair computers.",

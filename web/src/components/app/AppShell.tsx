@@ -253,14 +253,6 @@ export function AppShell({
     // Ends the visit when the list cannot show: a remote Group, no access, indicators off.
     if (pendingInboxOpen && !inboxShown) useUIStore.getState().setPendingInboxOpen(false);
   }, [inboxShown, pendingInboxOpen]);
-  const openPendingInbox = useCallback(() => {
-    requestWorkspaceNavigation(() => {
-      useOverviewStore.getState().hide();
-      connect?.selectLocal();
-      useUIStore.getState().setPendingInboxOpen(true);
-      onCloseSidebar();
-    });
-  }, [connect, onCloseSidebar]);
   const openGroupFromInbox = useCallback(
     (groupId: string) => requestWorkspaceNavigation(() => onSelectGroup(groupId)),
     [onSelectGroup],
@@ -384,9 +376,6 @@ export function AppShell({
               !webReadOnly && canAccessAccount ? setGroupConnections : undefined
             }
             onOpenGroupAutomation={webReadOnly ? undefined : openGroupAutomation}
-            pendingInbox={
-              onOpenMessage ? { active: inboxShown, onOpen: openPendingInbox } : undefined
-            }
           />
         ) : null}
 

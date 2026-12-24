@@ -29,6 +29,7 @@ import { getMessageInsight } from "../utils/messagePerspective";
 import { getDelegationDisplayText, isDelegationSourceOutbound } from "./messageBubbleDelegation";
 import { MessagePathContext, messagePathTarget } from "./messageBubble/messagePathContext";
 import { MessageHeadActions, MessageRowFooter } from "./messageBubble/MessageRowActions";
+import { WorkRhythmBar } from "./messageBubble/WorkRhythmBar";
 import {
   sendQuickReply,
   type QuickReplySource,
@@ -792,6 +793,48 @@ export const MessageBubble = memo(
     // user's messages are neither "you" nor set on the reader's side; spectators see
     // the role in their own language.
     const fromReader = isUserMessage && !readOnly;
+    const senderActorId = !isUserMessage && !ev._streaming ? String(ev.by || "").trim() : "";
+    const actorPreviewSessions = useGroupStore((state) =>
+      senderActorId && groupId
+        ? state.chatByGroup[groupId]?.previewSessionsByActorId?.[senderActorId]
+        : undefined,
+    );
+    const rhythmActivities = useMemo(() => {
+      if (isUserMessage || ev._streaming) return [];
+      if (Array.isArray(msgData?.activities) && msgData.activities.length > 0) {
+        return msgData.activities.filter(Boolean);
+      }
+      if (!Array.isArray(actorPreviewSessions) || actorPreviewSessions.length === 0) {
+        return [];
+      }
+      const replyId = String(replyToEventId || "").trim();
+      if (replyId) {
+        const exact = actorPreviewSessions.find(
+          (session) =>
+            String(session.pendingEventId || "").trim() === replyId &&
+            Array.isArray(session.activities) &&
+            session.activities.length > 0,
+        );
+        if (exact) return exact.activities;
+      }
+      const msgMs = Date.parse(String(ev.ts || ""));
+      if (!Number.isFinite(msgMs)) return [];
+      let best: { activities: (typeof actorPreviewSessions)[number]["activities"]; delta: number } | null =
+        null;
+      for (const session of actorPreviewSessions) {
+        if (!Array.isArray(session.activities) || session.activities.length === 0) continue;
+        const sesMs = Date.parse(String(session.updatedAt || ""));
+        if (!Number.isFinite(sesMs)) continue;
+        const diff = sesMs - msgMs;
+        if (diff >= -180_000 && diff <= 20_000) {
+          const delta = Math.abs(diff);
+          if (!best || delta < best.delta) {
+            best = { activities: session.activities, delta };
+          }
+        }
+      }
+      return best?.activities ?? [];
+    }, [actorPreviewSessions, ev._streaming, ev.ts, isUserMessage, msgData?.activities, replyToEventId]);
     const lcdAuthorName = fromReader
       ? t("messageAuthorYou")
       : isUserMessage
@@ -799,6 +842,9 @@ export const MessageBubble = memo(
         : senderDisplayName;
     const bubbleContent = (
       <>
+        {rhythmActivities.length > 0 ? (
+          <WorkRhythmBar activities={rhythmActivities} messageTs={String(ev.ts || "")} />
+        ) : null}
         <MessageBubbleBody
           event={ev}
           messageContent={

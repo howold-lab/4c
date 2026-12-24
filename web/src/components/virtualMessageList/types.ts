@@ -1,4 +1,4 @@
-import type { MutableRefObject } from "react";
+import type { MutableRefObject, ReactNode } from "react";
 import type { ChatScrollSnapshot } from "../../stores/useUIStore";
 import type {
   Actor,
@@ -85,6 +85,8 @@ export interface VirtualMessageListProps {
   emptyMessage?: string;
   /** 将主时间线中连续的 Agent 内部协作消息折叠为轻量可展开横条。 */
   collapseInternalChatter?: boolean;
+  /** Optional live turn block rendered directly below the message rows inside the scroll log. */
+  liveTurnFooter?: ReactNode;
   /** False means no request started; started requests continue to report state through props. */
   onLoadMore?: () => void | false | Promise<void | false>;
 }

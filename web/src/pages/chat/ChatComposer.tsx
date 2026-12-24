@@ -156,6 +156,9 @@ export interface ChatComposerProps {
   sendInFlight: boolean;
   uploadInFlight?: boolean;
   onStopUploadWaiting?: () => void;
+  canStopActiveTurn?: boolean;
+  stoppingActiveTurn?: boolean;
+  onStopActiveTurn?: () => void;
   recentMessages?: LedgerEvent[];
   suggestionSourceMessages?: LedgerEvent[];
 
@@ -229,6 +232,9 @@ export function ChatComposer({
   sendInFlight,
   uploadInFlight,
   onStopUploadWaiting,
+  canStopActiveTurn,
+  stoppingActiveTurn,
+  onStopActiveTurn,
   recentMessages = [],
   suggestionSourceMessages,
   replyTarget,
@@ -1470,6 +1476,9 @@ export function ChatComposer({
                 onSend={onSendMessage}
                 busy={busy === "send" || sendInFlight}
                 onStopUploadWaiting={uploadInFlight ? onStopUploadWaiting : undefined}
+                canStopActiveTurn={canStopActiveTurn}
+                stoppingActiveTurn={stoppingActiveTurn}
+                onStopActiveTurn={onStopActiveTurn}
                 canSend={canSend}
                 title={sendButtonTitle}
               />

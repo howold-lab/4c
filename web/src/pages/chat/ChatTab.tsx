@@ -57,6 +57,9 @@ import {
 } from "./GroupWorkArea";
 import { WorkViewComposerSlot } from "./WorkViewComposerSlot";
 import { RuntimeDock } from "./RuntimeDock";
+import { InlineLiveTurn } from "./InlineLiveTurn";
+import { buildInlineLiveTurnModel } from "./inlineLiveTurnModel";
+import { cancelHeadlessTurn } from "../../services/api/headlessControl";
 import { pinnedEmptyKey } from "../../hooks/chat/chatMessageFilters";
 import { useChatTab } from "../../hooks/useChatTab";
 import { useTranslation } from "react-i18next";
@@ -622,6 +625,59 @@ export function ChatTab({
     events: liveWorkEvents,
     bucket: liveWorkBucket,
   });
+  const [liveTurnRecheckTick, setLiveTurnRecheckTick] = useState(0);
+  const inlineLiveModel = useMemo(() => {
+    void liveTurnRecheckTick;
+    return buildInlineLiveTurnModel({
+      actors,
+      liveWorkCards,
+      messages: chatMessages,
+    });
+  }, [actors, liveWorkCards, chatMessages, liveTurnRecheckTick]);
+  useEffect(() => {
+    if (inlineLiveModel.activeCount <= 0) return;
+    const timer = window.setTimeout(() => setLiveTurnRecheckTick((n) => n + 1), 62_000);
+    return () => window.clearTimeout(timer);
+  }, [inlineLiveModel.activeCount, chatMessages.length]);
+  const [stoppingActorIds, setStoppingActorIds] = useState<ReadonlySet<string>>(() => new Set());
+  const cancellableActorIds = useMemo(
+    () => inlineLiveModel.turns.filter((turn) => turn.canCancel).map((turn) => turn.actorId),
+    [inlineLiveModel.turns],
+  );
+  const handleStopActor = useCallback(
+    async (actorId: string) => {
+      if (!selectedGroupId || !actorId) return;
+      setStoppingActorIds((prev) => {
+        const next = new Set(prev);
+        next.add(actorId);
+        return next;
+      });
+      try {
+        const res = await cancelHeadlessTurn(selectedGroupId, actorId);
+        if (!res.ok) {
+          useUIStore.getState().showError(res.message || t("stopActiveTurnFailed", { defaultValue: "停止执行失败" }));
+        }
+      } catch (err) {
+        useUIStore.getState().showError(
+          err instanceof Error && err.message
+            ? err.message
+            : t("stopActiveTurnFailed", { defaultValue: "停止执行失败" }),
+        );
+      } finally {
+        setStoppingActorIds((prev) => {
+          if (!prev.has(actorId)) return prev;
+          const next = new Set(prev);
+          next.delete(actorId);
+          return next;
+        });
+      }
+    },
+    [selectedGroupId, t],
+  );
+  const handleStopActiveTurn = useCallback(() => {
+    if (cancellableActorIds.length === 0) return;
+    void Promise.all(cancellableActorIds.map((actorId) => handleStopActor(actorId)));
+  }, [cancellableActorIds, handleStopActor]);
 
   // A request for the side-by-side viewer, which is now a resource tab (see below).
   const panelPresentationRequest =
@@ -2027,6 +2083,20 @@ export function ChatTab({
                                     ? t(pinnedEmpty)
                                     : undefined
                               }
+                              liveTurnFooter={
+                                !chatWindowProps &&
+                                !hasChatFilter &&
+                                selectedGroupId &&
+                                inlineLiveModel.activeCount > 0 ? (
+                                  <InlineLiveTurn
+                                    groupId={selectedGroupId}
+                                    model={inlineLiveModel}
+                                    isDark={isDark}
+                                    readOnly={readOnly}
+                                    onOpenRuntimeActor={jumpToRuntimeActor}
+                                  />
+                                ) : undefined
+                              }
                               onLoadMore={loadMoreHistory}
                             />
                           </MessagePathContext.Provider>
@@ -2184,6 +2254,15 @@ export function ChatTab({
                         sendInFlight={sendInFlight}
                         uploadInFlight={uploadInFlight}
                         onStopUploadWaiting={stopUploadWaiting}
+                        canStopActiveTurn={cancellableActorIds.length > 0}
+                        stoppingActiveTurn={cancellableActorIds.some((id) =>
+                          stoppingActorIds.has(id),
+                        )}
+                        onStopActiveTurn={
+                          !readOnly && cancellableActorIds.length > 0
+                            ? handleStopActiveTurn
+                            : undefined
+                        }
                         recentMessages={chatMessages}
                         suggestionSourceMessages={suggestionSourceMessages}
                         replyTarget={replyTarget}

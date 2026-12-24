@@ -21,6 +21,7 @@ use crate::ops::actor_delivery::{self, DeliveryFence, ShutdownReason};
 use crate::ops::{actor_profile_runtime, actor_runtime, runtime_delivery};
 
 mod completion;
+mod handoff_builder;
 #[cfg(all(test, unix))]
 mod tests;
 

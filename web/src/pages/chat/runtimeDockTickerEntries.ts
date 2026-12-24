@@ -13,6 +13,9 @@ export type RuntimeDockTickerEntry = {
   completed?: boolean;
 };
 
+const INTERNAL_CCCC_TOOL_RE =
+  /cccc_message_(?:reply|send)|cccc_inbox_read|cccc_bootstrap|cccc_agent_state/i;
+
 /** Preview history is for inspection. Only observed live events may become bubbles. */
 export function buildRuntimeDockTickerEntries(
   items: RuntimeDockItem[],
@@ -32,6 +35,12 @@ export function buildRuntimeDockTickerEntries(
       const isActivity = type.startsWith("headless.activity.");
       if (!isMessage && !isActivity) continue;
       let text = String(isMessage ? data.text || "" : data.summary || "").trim();
+      if (
+        isActivity &&
+        INTERNAL_CCCC_TOOL_RE.test(`${String(data.tool_name || "")} ${text}`)
+      ) {
+        continue;
+      }
       if (isMessage && !text) {
         const card = item.liveWorkCard;
         const blocks = [

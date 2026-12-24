@@ -1,27 +1,30 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { apiJson } from "../../services/api/base";
-import type { AcpPermission } from "../../services/api/codexVoice";
+import {
+  fetchHeadlessControlState,
+  sendHeadlessControl,
+  type HeadlessControlState,
+} from "../../services/api/headlessControl";
 import { Button } from "../ui/button";
 import { AcpPermissionList } from "./AcpPermissionList";
 
-type ControlState = { generation: string; permissions: AcpPermission[]; working: boolean };
 export function ActorAcpControls({
   groupId,
   actorId,
   visible,
   readOnly,
+  permissionsOnly = false,
 }: {
   groupId: string;
   actorId: string;
   visible: boolean;
   readOnly?: boolean;
+  permissionsOnly?: boolean;
 }) {
   const { t } = useTranslation("actors");
-  const [state, setState] = useState<ControlState | null>(null);
+  const [state, setState] = useState<HeadlessControlState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const url = `/api/v1/groups/${encodeURIComponent(groupId)}/actors/${encodeURIComponent(actorId)}/headless/control`;
   useEffect(() => {
     setState(null);
     setError("");
@@ -31,9 +34,7 @@ export function ActorAcpControls({
     const abort = new AbortController();
     const poll = async () => {
       try {
-        const response = await apiJson<{ state: ControlState | null }>(url, {
-          signal: abort.signal,
-        });
+        const response = await fetchHeadlessControlState(groupId, actorId, abort.signal);
         if (alive && response.ok) setState(response.result.state);
       } catch {
         /* Unmount aborts the read; writes report their own failures. */
@@ -46,16 +47,18 @@ export function ActorAcpControls({
       clearTimeout(timer);
       abort.abort();
     };
-  }, [url, visible, readOnly]);
-  async function control(command: Record<string, unknown>) {
+  }, [groupId, actorId, visible, readOnly]);
+  async function control(
+    command:
+      | { action: "cancel" }
+      | { action: "permission"; request_id: string; allow: boolean }
+      | { action: "interaction"; request_id: string; response: unknown },
+  ) {
     if (!state || busy) return;
     setBusy(true);
     setError("");
     try {
-      const response = await apiJson(url, {
-        method: "POST",
-        body: JSON.stringify({ ...command, generation: state.generation }),
-      });
+      const response = await sendHeadlessControl(groupId, actorId, state.generation, command);
       if (!response.ok) setError(response.error.message);
     } catch {
       setError(t("acpControls.error"));
@@ -63,9 +66,16 @@ export function ActorAcpControls({
       setBusy(false);
     }
   }
-  if (readOnly || !state || (!state.working && !state.permissions.length && !error)) return null;
+  const showCancel = !permissionsOnly && state?.working;
+  if (readOnly || !state || (!showCancel && !state.permissions.length && !error)) return null;
   return (
-    <div className="min-h-0 space-y-2 overflow-y-auto border-t border-[var(--glass-border-subtle)] p-3">
+    <div
+      className={
+        permissionsOnly
+          ? "min-h-0 space-y-2 py-1"
+          : "min-h-0 space-y-2 overflow-y-auto border-t border-[var(--glass-border-subtle)] p-3"
+      }
+    >
       <AcpPermissionList
         key={state.generation}
         permissions={state.permissions}
@@ -75,7 +85,7 @@ export function ActorAcpControls({
         disabled={busy}
         onRespond={(request_id, allow) => void control({ action: "permission", request_id, allow })}
       />
-      {state.working && (
+      {showCancel && (
         <Button
           size="sm"
           variant="secondary"

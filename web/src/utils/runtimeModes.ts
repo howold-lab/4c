@@ -1,12 +1,16 @@
-import type { RuntimeMode } from "../types";
+import { isRetiredRuntime, supportsAcpMode, type RuntimeMode } from "../types";
 
-/** Qoder and Mistral Vibe use a mode-specific command line, and new members start in ACP mode. */
+/** Qoder and Mistral Vibe use a mode-specific command line. */
 export function commandChangesWithMode(runtime: string): boolean {
   return runtime === "qoder" || runtime === "vibe";
 }
 
+/**
+ * Active ACP-capable runtimes default to structured ACP mode so new members stream live
+ * progress directly into the chat instead of a silent PTY box, while keeping TUI selectable.
+ */
 export function initialRuntimeMode(runtime: string): RuntimeMode {
-  return commandChangesWithMode(runtime) ? "acp" : "default";
+  return supportsAcpMode(runtime) && !isRetiredRuntime(runtime) ? "acp" : "default";
 }
 
 /**

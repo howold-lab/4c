@@ -141,6 +141,7 @@ const VirtualMessageListInner = function VirtualMessageListInner({
   isFilteredEmpty = false,
   emptyMessage,
   collapseInternalChatter = false,
+  liveTurnFooter,
   onLoadMore,
   resetKey,
 }: VirtualMessageListInnerProps) {
@@ -1775,7 +1776,7 @@ const VirtualMessageListInner = function VirtualMessageListInner({
               virtualItems={virtualizer.getVirtualItems()}
               totalVirtualSize={virtualizer.getTotalSize()}
               nonVirtualTopMargin={nonVirtualTopMargin}
-              nonVirtualBottomInset={bottomInset}
+              nonVirtualBottomInset={liveTurnFooter ? 0 : bottomInset}
               contentRef={contentRef}
               messageTextById={messageTextById}
               actorById={actorById}
@@ -1806,6 +1807,12 @@ const VirtualMessageListInner = function VirtualMessageListInner({
               }
               measureElement={measureElement}
             />
+            {liveTurnFooter ? (
+              <>
+                {liveTurnFooter}
+                {bottomInset > 0 && <div aria-hidden="true" style={{ height: bottomInset }} />}
+              </>
+            ) : null}
             {onLoadNewerContext && (
               <div className="chat-reading-width flex justify-center py-3">
                 <button

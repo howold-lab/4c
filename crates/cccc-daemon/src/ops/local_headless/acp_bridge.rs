@@ -142,8 +142,9 @@ pub(super) fn maybe_publish_reply(
         ("by".into(), json!(actor_id)),
         ("text".into(), json!(text)),
         ("to".into(), json!(to)),
+        ("message_mode".into(), json!("send")),
         ("client_id".into(), json!(client_id)),
-        ("format".into(), json!("markdown")),
+        ("format".into(), json!("plain")),
     ]);
     if let Some(parent) = reply_to {
         args.insert("reply_to".into(), json!(parent));
@@ -154,12 +155,13 @@ pub(super) fn maybe_publish_reply(
         args,
     };
     if let Err(error) = super::super::messaging::send_local_session(home, &request) {
-        tracing::debug!(
+        tracing::warn!(
             %group_id,
             %actor_id,
             %turn_id,
+            code = %error.code,
             error = %error.message,
-            "ACP outbound auto-bridge skipped"
+            "ACP outbound auto-bridge failed"
         );
     }
 }
@@ -226,5 +228,68 @@ mod tests {
             ActorRuntime::Antigravity,
         );
         assert_eq!(target, None);
+    }
+
+    #[test]
+    fn publishes_bridged_reply_into_real_group_ledger_and_dedupes() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = HomeLayout::from_path(temp.path()).expect("home");
+        let store = GroupStore::new(home.clone()).expect("store");
+        let mut group = store.create("acp-bridge-test", "").expect("group");
+        let mut actor = cccc_contracts::Actor::new("acp-demo-1");
+        actor.runtime = ActorRuntime::AcpPlugin;
+        actor.runtime_mode = cccc_contracts::RuntimeMode::Acp;
+        actor.acp_plugin_id = "local-acp-demo".into();
+        cccc_core::actors::add(&mut group, actor).expect("add actor");
+        store.save(&group).expect("save group");
+
+        let ledger_path = store.ledger_path(&group.group_id).expect("ledger");
+        let mut user_msg = Event::new("chat.message", &group.group_id);
+        user_msg.by = "user".into();
+        user_msg.data.insert("text".into(), json!("hello plugin"));
+        user_msg.data.insert("to".into(), json!(["@foreman"]));
+        cccc_core::ledger::append(&ledger_path, &user_msg).expect("append user");
+
+        maybe_publish_reply(
+            &home,
+            &group.group_id,
+            "acp-demo-1",
+            ActorRuntime::AcpPlugin,
+            "gen-1",
+            "turn-1",
+            None,
+            &user_msg.ts,
+            "你好，这是纯 ACP 自动桥接回复。",
+        );
+
+        let events = cccc_core::ledger::tail(&ledger_path, 20).expect("tail");
+        let replies: Vec<_> = events
+            .iter()
+            .filter(|ev| ev.kind == "chat.message" && ev.by == "acp-demo-1")
+            .collect();
+        assert_eq!(replies.len(), 1, "expected 1 bridged reply, got: {events:?}");
+        assert_eq!(
+            replies[0].data["text"].as_str(),
+            Some("你好，这是纯 ACP 自动桥接回复。")
+        );
+
+        // Calling a second time must be idempotent / skipped.
+        maybe_publish_reply(
+            &home,
+            &group.group_id,
+            "acp-demo-1",
+            ActorRuntime::AcpPlugin,
+            "gen-1",
+            "turn-1",
+            None,
+            &user_msg.ts,
+            "你好，这是纯 ACP 自动桥接回复。",
+        );
+        let events_after = cccc_core::ledger::tail(&ledger_path, 20).expect("tail");
+        let replies_after: Vec<_> = events_after
+            .iter()
+            .filter(|ev| ev.kind == "chat.message" && ev.by == "acp-demo-1")
+            .collect();
+        assert_eq!(replies_after.len(), 1);
     }
 }

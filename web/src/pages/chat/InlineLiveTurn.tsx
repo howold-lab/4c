@@ -322,8 +322,11 @@ function ActorLiveTurnBlock({
         </div>
       )}
 
-      {/* Active pulsing action line (structured active tool or PTY fallback line) */}
-      {(turn.activeTool || turn.narrativeBlocks.length === 0) && (
+      {/* Active pulsing action line (structured active tool or fallback when no plan/thought/narrative yet) */}
+      {(turn.activeTool ||
+        (turn.narrativeBlocks.length === 0 &&
+          turn.planSteps.length === 0 &&
+          !turn.thoughtText)) && (
         <div
           className="workbench-enter flex items-center gap-2 pl-4 text-xs text-[var(--color-text-secondary)]"
           data-inline-live-active-step

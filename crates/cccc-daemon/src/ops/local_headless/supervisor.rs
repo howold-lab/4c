@@ -190,7 +190,7 @@ fn launch_config_view(
     );
     env.insert("CCCC_GROUP_ID".into(), group.group_id.clone());
     env.insert("CCCC_ACTOR_ID".into(), actor.id.clone());
-    let config = super::super::codex_voice_analyst::ActorLaunchConfig {
+    let mut config = super::super::codex_voice_analyst::ActorLaunchConfig {
         // Members inherit the controller's host environment; only what the
         // member's own configuration sets decides whether it may resume.
         member_environment: actor.env.clone(),
@@ -208,6 +208,17 @@ fn launch_config_view(
         },
         environment: env,
     };
+    if actor.runtime == ActorRuntime::AcpPlugin
+        && !actor.acp_plugin_id.is_empty()
+        && let Ok(spec) = cccc_core::acp_plugins::load_plugin(home, &actor.acp_plugin_id)
+    {
+        if config.command.is_empty() {
+            config.command = spec.command;
+        }
+        for (k, v) in spec.env {
+            config.environment.entry(k).or_insert(v);
+        }
+    }
     (config, inherit_process_path)
 }
 
@@ -287,17 +298,6 @@ pub(crate) fn managed_launch_config(
     inherited: Option<BTreeMap<String, String>>,
 ) -> io::Result<ManagedLaunch> {
     let (mut config, inherit_process_path) = launch_config_view(home, group, actor, cwd, inherited);
-    if actor.runtime == ActorRuntime::AcpPlugin
-        && !actor.acp_plugin_id.is_empty()
-        && let Ok(spec) = cccc_core::acp_plugins::load_plugin(home, &actor.acp_plugin_id)
-    {
-        if config.command.is_empty() {
-            config.command = spec.command;
-        }
-        for (k, v) in spec.env {
-            config.environment.entry(k).or_insert(v);
-        }
-    }
     let env = &mut config.environment;
     let (preferred_executable, managed_program) =
         find_executable(actor, env, cwd, inherit_process_path);

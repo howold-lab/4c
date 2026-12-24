@@ -394,11 +394,10 @@
   --preview-name-7: #8a6626;
 }
 
-/* 阅读区与输入框居中限宽，AI 回复去框化呈现文档感，用户消息保留轻柔气泡。 */
+/* 阅读区与输入框默认全宽铺开，大屏不挤压居中；AI 回复去框化呈现文档感，用户消息保留轻柔气泡。 */
 :root[data-ui-style="preview"] .chat-reading-width {
   width: 100%;
-  max-width: 52rem;
-  margin-inline: auto;
+  max-width: none;
 }
 
 :root[data-ui-style="preview"] .lcd-row-content {

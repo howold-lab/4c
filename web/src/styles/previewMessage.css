@@ -85,13 +85,13 @@
 
 :root[data-ui-style="preview"] .lcd-row-body {
   width: fit-content;
-  max-width: min(100% - 2rem, 50rem);
+  max-width: min(100% - 2rem, 76rem);
   min-width: 0;
   margin-inline-start: 2rem;
 }
 
 :root[data-ui-style="preview"] .lcd-row[data-lcd-user] .lcd-row-body {
-  max-width: min(85%, 38rem);
+  max-width: min(85%, 56rem);
   margin-inline: 0;
 }
 

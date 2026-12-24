@@ -772,8 +772,23 @@ function deriveHeadlessPreviewIndex(
     if (!pendingEventId) {
       const candidateUpdatedAt = String(event.ts || "").trim();
       const previousFallback = fallbackLatestByActorId.get(actorId);
-      if (!previousFallback || candidateUpdatedAt >= previousFallback.updatedAt) {
+      if (!previousFallback) {
         fallbackLatestByActorId.set(actorId, { updatedAt: candidateUpdatedAt, text, activities });
+      } else {
+        const mergedActivities = mergePreviewActivities(previousFallback.activities, activities);
+        const mergedText =
+          candidateUpdatedAt >= previousFallback.updatedAt
+            ? text || previousFallback.text
+            : previousFallback.text || text;
+        const mergedUpdatedAt =
+          candidateUpdatedAt >= previousFallback.updatedAt
+            ? candidateUpdatedAt
+            : previousFallback.updatedAt;
+        fallbackLatestByActorId.set(actorId, {
+          updatedAt: mergedUpdatedAt,
+          text: mergedText,
+          activities: mergedActivities,
+        });
       }
       continue;
     }

@@ -33,7 +33,7 @@ function cards(session: HeadlessPreviewSession) {
     latestActorPreviewByActorId: { peer: session },
     latestActorTextByActorId: {},
     latestActorActivitiesByActorId: {},
-    replySessionsByPendingEventId: {},
+    replySessionsByKey: {},
   });
 }
 
@@ -63,7 +63,7 @@ describe("live work cards", () => {
       latestActorPreviewByActorId: { peer: session },
       latestActorTextByActorId: {},
       latestActorActivitiesByActorId: {},
-      replySessionsByPendingEventId: {},
+      replySessionsByKey: {},
     });
 
     expect(result).toEqual([]);

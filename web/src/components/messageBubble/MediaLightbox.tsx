@@ -304,6 +304,7 @@ export function MediaLightbox({
                 <AuthenticatedDownloadLink
                   href={downloadHref}
                   download={downloadName}
+                  iconOnly
                   className={dialogIconKey}
                   title={t("download", { name: title })}
                   aria-label={t("download", { name: title })}

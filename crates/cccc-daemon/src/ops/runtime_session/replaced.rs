@@ -179,7 +179,14 @@ fn reasons(saved: &Value, receipt: &Value) -> Vec<&'static str> {
     }
     let mut reasons = Vec::new();
     for (field, reason) in COMPARED {
-        if compared(saved, field) == compared(receipt, field) {
+        let before = compared(saved, field);
+        let after = compared(receipt, field);
+        if before == after {
+            continue;
+        }
+        // Older Pi and ACP receipts omitted the model. An empty string
+        // records a known choice to use the default.
+        if field == "model" && !(before.is_string() && after.is_string()) {
             continue;
         }
         let named = match field {
@@ -294,6 +301,7 @@ mod tests {
 
     const FIRST: &str = "11111111-1111-4111-8111-111111111111";
     const SECOND: &str = "22222222-2222-4222-8222-222222222222";
+    const THIRD: &str = "33333333-3333-4333-8333-333333333333";
     struct Fixture {
         _temp: tempfile::TempDir,
         home: HomeLayout,
@@ -325,19 +333,34 @@ mod tests {
             receipts::path(&self.home, &self.group, "peer").expect("receipt path")
         }
 
-        fn claude(&self, model: &str, config: &str, id: &str, resumed: bool) {
-            let (command, environment) = claude_launch(model, config);
+        fn record(
+            &self,
+            command: &[String],
+            environment: &BTreeMap<String, String>,
+            config: &str,
+            id: &str,
+            resumed: bool,
+        ) {
+            let launch = receipts::ClaudeLaunch {
+                cwd: &self.cwd,
+                command,
+                environment,
+                config_dir: Path::new(config),
+            };
             receipts::record_claude_managed_session(
                 &self.home,
                 &self.group,
                 "peer",
-                &self.cwd,
-                &command,
-                &environment,
+                &launch,
                 id,
                 resumed,
             )
             .expect("record Claude session");
+        }
+
+        fn claude(&self, model: &str, config: &str, id: &str, resumed: bool) {
+            let (command, environment) = claude_launch(model, config);
+            self.record(&command, &environment, config, id, resumed);
         }
     }
 
@@ -387,6 +410,36 @@ mod tests {
     }
 
     #[test]
+    fn a_pi_receipt_without_a_model_cannot_establish_a_model_change() {
+        let fixture = Fixture::new();
+        let path = fixture.path();
+        let record = |id: &str, fingerprint: &str, model: &str| {
+            receipts::pi::record(
+                &path,
+                &json!({"workspace_path": "work", "launch_fingerprint": fingerprint}),
+                None,
+                id,
+                &fixture.cwd.join("session.jsonl"),
+                true,
+                model,
+            )
+            .expect("record Pi session");
+        };
+        record(FIRST, "old-launch", "a");
+        let mut old = stored(&path);
+        old.as_object_mut().expect("receipt").remove("model");
+        cccc_core::fs::write_json(&path, &old).expect("earlier Pi receipt");
+        record(SECOND, "changed-environment", "a");
+        assert_eq!(stored(&path)[KEY]["reasons"], json!(["launch_identity"]));
+
+        record(THIRD, "default-model", "");
+        assert_eq!(
+            stored(&path)[KEY]["reasons"],
+            json!(["model", "launch_identity"])
+        );
+    }
+
+    #[test]
     fn a_changed_launch_path_or_cccc_location_is_named_apart_from_the_other_settings() {
         fn environment(launch: &[(&str, &str)]) -> BTreeMap<String, String> {
             launch
@@ -398,17 +451,13 @@ mod tests {
         let claude = |first: &[(&str, &str)], second: &[(&str, &str)]| {
             let fixture = Fixture::new();
             for (launch, id) in [(first, FIRST), (second, SECOND)] {
-                receipts::record_claude_managed_session(
-                    &fixture.home,
-                    &fixture.group,
-                    "peer",
-                    &fixture.cwd,
+                fixture.record(
                     &["claude".to_owned()],
                     &environment(launch),
+                    "/config",
                     id,
                     false,
-                )
-                .expect("record Claude session");
+                );
             }
             stored(&fixture.path())[KEY]["reasons"].clone()
         };
@@ -453,17 +502,13 @@ mod tests {
         let fixture = Fixture::new();
         for (settings, id) in [("{}", FIRST), (r#"{"changed":true}"#, SECOND)] {
             std::fs::write(fixture.cwd.join("settings.json"), settings).expect("launch file");
-            receipts::record_claude_managed_session(
-                &fixture.home,
-                &fixture.group,
-                "peer",
-                &fixture.cwd,
+            fixture.record(
                 &["claude".to_owned(), "--settings=settings.json".to_owned()],
                 &environment(&SAVED),
+                "/config",
                 id,
                 false,
-            )
-            .expect("record Claude session");
+            );
         }
         assert_eq!(
             stored(&fixture.path())[KEY]["reasons"],
@@ -491,6 +536,7 @@ mod tests {
                 id,
                 &fixture.cwd.join("session.jsonl"),
                 true,
+                "",
             )
             .expect("record Pi session");
         }
@@ -505,7 +551,7 @@ mod tests {
                 &["kimi".to_owned()],
                 &environment(&[("CCCC_CLI", cccc), ("PATH", "/a")]),
             );
-            receipts::native_acp::record(&acp, &identity, &parts, id, true)
+            receipts::native_acp::record(&acp, &identity, &parts, id, true, None)
                 .expect("record ACP session");
         }
         assert_eq!(stored(&acp)[KEY]["reasons"], json!(["cccc_cli"]));

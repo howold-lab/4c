@@ -41,6 +41,7 @@ import { useVirtualMessageMetadata } from "./virtualMessageList/useVirtualMessag
 import type { VirtualMessageListProps } from "./virtualMessageList/types";
 import { useReplyTargetNavigation } from "./virtualMessageList/useReplyTargetNavigation";
 import { MessageRows } from "./virtualMessageList/MessageRows";
+import { GroupDeliveryContext, useGroupDeliveryBatches } from "./webModel/groupDeliveryBatches";
 import { useVirtualScrollState } from "./virtualMessageList/useVirtualScrollState";
 import { useScrollAnchorRestoration as useAnchorRestoration } from "./virtualMessageList/useScrollAnchorRestoration";
 import { useInitialMessageScroll } from "./virtualMessageList/useInitialMessageScroll";
@@ -72,6 +73,10 @@ import {
   CHAT_MESSAGE_VIEW_CLASS,
   CHAT_VIEW_SETTLED_ATTRIBUTE,
 } from "../pages/chat/chatViewTransition";
+import {
+  collapseInternalAgentChatter,
+  findChatterGroupIdForEvent,
+} from "../hooks/chat/chatInternalChatter";
 
 export type { VirtualMessageListProps } from "./virtualMessageList/types";
 
@@ -135,6 +140,7 @@ const VirtualMessageListInner = function VirtualMessageListInner({
   hasActiveFilters = false,
   isFilteredEmpty = false,
   emptyMessage,
+  collapseInternalChatter = false,
   onLoadMore,
   resetKey,
 }: VirtualMessageListInnerProps) {
@@ -145,15 +151,50 @@ const VirtualMessageListInner = function VirtualMessageListInner({
   const captureScrollSnapshotRef = useRef<() => ChatScrollSnapshot | null>(() => null);
   const remeasureRafRef = useRef<number | null>(null);
   const contentWidthRef = useRef<number | null>(null);
-  // Message ordering is resolved upstream in useChatTab. The virtual list
-  // should render that order verbatim instead of maintaining a second,
-  // divergent streaming-order cache locally.
-  const displayMessages = messages;
-  const { messageTextById, agentStateById, actorById, displayNameMap } = useVirtualMessageMetadata(
-    displayMessages,
-    actors,
-    agentStates,
+  const [expandedChatterIds, setExpandedChatterIds] = useState<Set<string>>(() => new Set());
+  const [pendingReplyRevealId, setPendingReplyRevealId] = useState("");
+  const keepVisibleIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const id of [
+      initialScrollTargetId,
+      initialScrollAnchorId,
+      highlightEventId,
+      pendingReplyRevealId,
+    ]) {
+      const clean = String(id || "").trim();
+      if (clean) ids.add(clean);
+    }
+    return ids;
+  }, [highlightEventId, initialScrollAnchorId, initialScrollTargetId, pendingReplyRevealId]);
+  const handleExpandChatterGroup = useCallback((chatterGroupId: string) => {
+    setExpandedChatterIds((prev) => {
+      if (prev.has(chatterGroupId)) return prev;
+      const next = new Set(prev);
+      next.add(chatterGroupId);
+      return next;
+    });
+  }, []);
+  const handleCollapseChatterGroup = useCallback((chatterGroupId: string) => {
+    setExpandedChatterIds((prev) => {
+      if (!prev.has(chatterGroupId)) return prev;
+      const next = new Set(prev);
+      next.delete(chatterGroupId);
+      return next;
+    });
+  }, []);
+  // Message ordering is resolved upstream in useChatTab; internal agent chatter
+  // folds in place while metadata reads raw messages so reply quotes never break.
+  const displayMessages = useMemo(
+    () =>
+      collapseInternalAgentChatter(messages, {
+        enabled: collapseInternalChatter,
+        expandedGroupIds: expandedChatterIds,
+        keepVisibleIds,
+      }),
+    [collapseInternalChatter, expandedChatterIds, keepVisibleIds, messages],
   );
+  const { messageTextById, agentStateById, actorById, displayNameMap, sharedNames } =
+    useVirtualMessageMetadata(messages, actors, agentStates, groupId);
   const shouldVirtualize = shouldUseVirtualizedMessageList(displayMessages.length);
   const topInset = Math.max(0, Number(topInsetPx) || 0);
   const bottomInset = Math.max(0, bottomInsetPx);
@@ -181,6 +222,24 @@ const VirtualMessageListInner = function VirtualMessageListInner({
     getEstimatedSize,
   } = useVirtualScrollState(displayMessages, resetKey);
 
+  // The opening place waits a frame on its own, independent of pending bottom scrolls.
+  const initialScrollRafRef = useRef<number | null>(null);
+  // A view the reader only looks at writes no snapshot, so returning keeps the saved place;
+  // once they act here, snapshots carry this view and the message being read.
+  const {
+    engagedRef,
+    isEngaged,
+    touchedIdRef,
+    scrollIntentAtRef,
+    scrollIntentStartTopRef,
+    scrollIntentIdRef,
+  } = useReadingEngagement(
+    parentRef,
+    initialScrollTargetId && highlightEventId === initialScrollTargetId
+      ? initialScrollRafRef
+      : undefined,
+  );
+
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: displayMessages.length,
@@ -199,7 +258,33 @@ const VirtualMessageListInner = function VirtualMessageListInner({
       }
       return height;
     },
-    initialOffset: Math.max(0, Number(initialScrollOffsetPx) || 0),
+    // The virtualizer asks again when a short list grows past the threshold.
+    // Never move a reader who is already in the view.
+    initialOffset: (): number => {
+      if (
+        initialScrollOffsetPx != null ||
+        initialScrollTargetId ||
+        contextWindow ||
+        didInitialScrollRef.current ||
+        engagedRef.current
+      ) {
+        return Math.max(0, Number(initialScrollOffsetPx) || 0);
+      }
+      if (initialScrollAnchorId) {
+        if (!liveJumpActive) return 0;
+        const index = displayMessages.findIndex((message) => message.id === initialScrollAnchorId);
+        if (index < 0) return 0;
+        // Keep the jump target on screen as the live list replaces its context.
+        // Refresh estimates without getOffsetForIndex, which reads initialOffset.
+        virtualizer.getTotalSize();
+        return getScrollOffsetForMessageAnchor(
+          virtualizer.measurementsCache[index].start,
+          initialScrollAnchorOffsetPx ?? 0,
+        );
+      }
+      if (hasActiveFilters || chatUnreadCount > 0 || showScrollButton) return 0;
+      return virtualizer.getTotalSize();
+    },
     overscan: VIRTUAL_OVERSCAN_ROWS,
     paddingStart: 72 + topInset,
     paddingEnd: bottomInset,
@@ -222,15 +307,6 @@ const VirtualMessageListInner = function VirtualMessageListInner({
     );
   }, []);
 
-  // A view the reader only looks at writes no snapshot, so returning keeps the saved place;
-  // once they act here, snapshots carry this view and the message being read.
-  const {
-    engagedRef,
-    touchedIdRef,
-    scrollIntentAtRef,
-    scrollIntentStartTopRef,
-    scrollIntentIdRef,
-  } = useReadingEngagement(parentRef);
   useMarginWheel(parentRef);
   const consumedContextScrollIntentRef = useRef(0);
   const awaitingLiveEndRef = useRef(false);
@@ -295,9 +371,6 @@ const VirtualMessageListInner = function VirtualMessageListInner({
     },
     [],
   );
-  // The opening place waits a frame on its own: a scroll the list fires itself while opening,
-  // such as the virtualizer applying its initial offset, cancels pending bottom scrolls only.
-  const initialScrollRafRef = useRef<number | null>(null);
   // A message asked for while its whole row is readable is marked where it is: a jump to it
   // would open a new view, and the list would be laid out again under the reader.
   const highlightVisibleMessage = useCallback(
@@ -331,7 +404,6 @@ const VirtualMessageListInner = function VirtualMessageListInner({
     },
     [engagedRef, onScrollSnapshot],
   );
-  const isEngaged = useCallback(() => engagedRef.current, [engagedRef]);
   const markEngaged = useCallback(() => {
     engagedRef.current = true;
   }, [engagedRef]);
@@ -575,7 +647,11 @@ const VirtualMessageListInner = function VirtualMessageListInner({
 
   // The viewport and the content both affect how far the reader can scroll.
   const [shortForHistory, setShortForHistory] = useState(false);
-  const previousScrollLayout = useRef<{ height: number; bottomInset: number } | null>(null);
+  const previousScrollLayout = useRef<{
+    height: number;
+    bottomInset: number;
+    hidden?: boolean;
+  } | null>(null);
   const followResizedLayout = useEffectEvent(() => {
     if (!contextWindow && didInitialScrollRef.current && followModeRef.current === "follow") {
       scheduleForceStickToBottom();
@@ -588,12 +664,19 @@ const VirtualMessageListInner = function VirtualMessageListInner({
       const height = el.clientHeight;
       if (height > 0) {
         // Viewport height and the dock's measured tail room can change the end
-        // of the list without any change to the messages.
+        // of the list without any change to the messages. So can a list shown
+        // again after another view or a zoom hid it: messages that arrived
+        // meanwhile could not be followed while it had no height.
         const previous = previousScrollLayout.current;
-        if (previous && (previous.height !== height || previous.bottomInset !== bottomInset)) {
+        if (
+          previous &&
+          (previous.hidden || previous.height !== height || previous.bottomInset !== bottomInset)
+        ) {
           followResizedLayout();
         }
         previousScrollLayout.current = { height, bottomInset };
+      } else if (previousScrollLayout.current) {
+        previousScrollLayout.current = { ...previousScrollLayout.current, hidden: true };
       }
       setShortForHistory(height > 0 && el.scrollHeight - height <= HISTORY_TOP_REARM_PX);
     };
@@ -888,7 +971,7 @@ const VirtualMessageListInner = function VirtualMessageListInner({
   const {
     replyJumpHighlightId,
     replyJumpNotice,
-    openReplyTarget: handleOpenReplyTarget,
+    openReplyTarget: rawOpenReplyTarget,
   } = useReplyTargetNavigation({
     messages: displayMessages,
     shouldVirtualize,
@@ -903,6 +986,30 @@ const VirtualMessageListInner = function VirtualMessageListInner({
     setAtBottom,
     setFollowMode,
   });
+
+  const handleOpenReplyTarget = useCallback(
+    (replyToEventId: string) => {
+      if (collapseInternalChatter) {
+        const groupId = findChatterGroupIdForEvent(messages, replyToEventId);
+        if (groupId && !expandedChatterIds.has(groupId)) {
+          handleExpandChatterGroup(groupId);
+          setPendingReplyRevealId(replyToEventId);
+          window.requestAnimationFrame(() => {
+            rawOpenReplyTarget(replyToEventId);
+          });
+          return;
+        }
+      }
+      rawOpenReplyTarget(replyToEventId);
+    },
+    [
+      collapseInternalChatter,
+      expandedChatterIds,
+      handleExpandChatterGroup,
+      messages,
+      rawOpenReplyTarget,
+    ],
+  );
 
   const handleScroll = useCallback(() => {
     setUnscrollable(false);
@@ -1675,6 +1782,7 @@ const VirtualMessageListInner = function VirtualMessageListInner({
               actors={actors}
               agentStateById={agentStateById}
               displayNameMap={displayNameMap}
+              sharedNames={sharedNames}
               taskById={taskById}
               isDark={isDark}
               readOnly={readOnly}
@@ -1692,6 +1800,10 @@ const VirtualMessageListInner = function VirtualMessageListInner({
               onOpenPresentationRef={onOpenPresentationRef}
               onOpenTaskRef={onOpenTaskRef}
               onOpenReplyTarget={handleOpenReplyTarget}
+              onExpandChatterGroup={collapseInternalChatter ? handleExpandChatterGroup : undefined}
+              onCollapseChatterGroup={
+                collapseInternalChatter ? handleCollapseChatterGroup : undefined
+              }
               measureElement={measureElement}
             />
             {onLoadNewerContext && (
@@ -1731,8 +1843,13 @@ const VirtualMessageListInner = function VirtualMessageListInner({
 
 export const VirtualMessageList = memo(function VirtualMessageList(props: VirtualMessageListProps) {
   const resetKey = props.viewKey ?? props.groupId;
+  const deliveries = useGroupDeliveryBatches(props.groupId, props.actors, props.readOnly);
   // Group/window switches must remount the virtualizer instance. Reusing a
   // single instance across transcripts lets measurement/order caches bleed
   // into the next view, which is worse than a brief re-measure on mount.
-  return <VirtualMessageListInner key={resetKey} {...props} resetKey={resetKey} />;
+  return (
+    <GroupDeliveryContext.Provider value={deliveries}>
+      <VirtualMessageListInner key={resetKey} {...props} resetKey={resetKey} />
+    </GroupDeliveryContext.Provider>
+  );
 });

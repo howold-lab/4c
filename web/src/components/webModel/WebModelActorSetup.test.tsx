@@ -11,7 +11,11 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key,
+    i18n: { language: "en" },
+    t: (key: string, options?: { defaultValue?: string; result?: string; time?: string }) =>
+      key === "webModelActor.waitingWithCheck"
+        ? `${key} ${options?.result} ${options?.time}`
+        : options?.defaultValue || key,
   }),
 }));
 vi.mock("../../services/api", () => ({
@@ -75,6 +79,58 @@ async function edit() {
   });
 }
 
+it.each([
+  ["sign_in_required", "webModelActor.states.login_required"],
+  ["verification_required", "webModelShared.verification"],
+  ["inspection_failed", "webModelActor.states.inspection_failed"],
+])("shows the last %s check without starting a connection", async (state, result) => {
+  const checked = "2026-10-22T11:58:10Z";
+  mocks.load.mockResolvedValue({
+    ok: true,
+    result: {
+      pairing: { state: "waiting_to_connect", actor_enabled: true },
+      browser_session: { active: true, ready: false, state, checked_at: checked },
+    },
+  });
+  await act(async () =>
+    root.render(<WebModelActorSetup groupId="g_a" actorId="A" isDark={false} />),
+  );
+  expect(host.textContent).toContain(
+    `webModelActor.waitingWithCheck ${result} ${new Date(checked).toLocaleString("en")}`,
+  );
+  expect(mocks.pair).not.toHaveBeenCalled();
+  expect(mocks.start).not.toHaveBeenCalled();
+});
+
+it("enables a first preview through normal startup without a second manual pairing flow", async () => {
+  mocks.load.mockResolvedValue({
+    ok: true,
+    result: {
+      pairing: { state: "unpaired", actor_enabled: false, url: null, previous_url: null },
+      browser_session: { active: true },
+    },
+  });
+  await act(async () =>
+    root.render(<WebModelActorSetup groupId="g_a" actorId="A" isDark={false} />),
+  );
+  expect(button("start")).toBeDefined();
+  await act(async () => button("start").click());
+  expect(mocks.start).toHaveBeenCalledExactlyOnceWith("g_a", "A");
+  expect(mocks.pair).not.toHaveBeenCalled();
+  expect(mocks.navigate).not.toHaveBeenCalled();
+});
+
+it("does not read protected connection state or offer actions to a Group-only user", async () => {
+  await act(async () =>
+    root.render(
+      <WebModelActorSetup groupId="g_a" actorId="A" isDark={false} canAccessConnection={false} />,
+    ),
+  );
+  await act(async () => vi.advanceTimersByTimeAsync(6000));
+  expect(mocks.load).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("webModelActor.adminManaged");
+  expect(host.querySelectorAll("button,input")).toHaveLength(0);
+});
 it("permits local URL edits while running; declining pause changes nothing", async () => {
   await edit();
   expect(mocks.stop).not.toHaveBeenCalled();

@@ -167,11 +167,6 @@ describe("Web Model effective Actor configuration", () => {
         await act(async () => root.render(<ActorConfigModal {...p} />));
         await act(async () => button("saveAndRestart").click());
         if (switches) {
-          expect(p.onSaveAndRestart).not.toHaveBeenCalled();
-          const confirm = [...document.querySelectorAll("button")].find(
-            (item) => item.textContent === "runtimeSwitch.confirm",
-          )!;
-          await act(async () => confirm.click());
           expect(p.onSaveAndRestart).toHaveBeenCalledWith(
             expect.objectContaining({ runtimeSwitch: expect.objectContaining({ start: true }) }),
           );
@@ -303,6 +298,33 @@ describe("Web Model effective Actor configuration", () => {
     );
     await act(async () => root.render(<ActorConfigModal {...p} actorId="beta" />));
     expect(button("common:done")).toBeDefined();
+  });
+  it("asks before Save and restart deletes secrets kept from before the Profile", async () => {
+    const p = props();
+    p.linkedProfileId = "fixture-profile";
+    p.savedActor = {
+      id: "alpha",
+      runtime: p.savedRuntime,
+      profile_id: "fixture-profile",
+      title: p.title,
+      capability_autoload: ["skill:fixture"],
+    };
+    mocks.env.mockResolvedValue({ ok: true, result: { keys: ["OLD_KEY"] } });
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal("confirm", confirm);
+    const previous = useUIStore.getState();
+    useUIStore.setState({ isWebAdmin: true, webReadOnly: false });
+    await act(async () => root.render(<ActorConfigModal {...p} />));
+    await act(async () => button("customAgent").click());
+    await act(async () => button("convertToCustom").click());
+    await act(async () => button("saveAndRestart").click());
+    expect(confirm).toHaveBeenCalledWith("runtimeSwitch.deletesSecrets");
+    expect(p.onSaveAndRestart).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    await act(async () => button("saveAndRestart").click());
+    expect(p.onSaveAndRestart).toHaveBeenCalledOnce();
+    useUIStore.setState(previous);
   });
   it("clears committed secrets even if a later save step fails", async () => {
     const p = props();
@@ -581,11 +603,6 @@ describe("Web Model effective Actor configuration", () => {
       expect(p.onSaveAndRestart).not.toHaveBeenCalled();
 
       await act(async () => button("saveAndRestart").click());
-      expect(document.body.textContent).toContain("runtimeSwitch.managedToWeb");
-      const confirm = [...document.querySelectorAll("button")].find(
-        (item) => item.textContent === "runtimeSwitch.confirm",
-      )!;
-      await act(async () => confirm.click());
       expect(p.onSaveAndRestart).toHaveBeenCalledWith(
         expect.objectContaining({
           grokBotUrl: url,

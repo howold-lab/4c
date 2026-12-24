@@ -86,15 +86,19 @@ impl fmt::Display for DisclaimerRequired {
 impl std::error::Error for DisclaimerRequired {}
 
 pub(super) fn refusal(detail: &str, cwd: &Path, prepared: &PreparedClaude) -> Option<io::Error> {
-    detail.contains(DISCLAIMER).then(|| {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            DisclaimerRequired {
-                workspace: cwd.to_owned(),
-                launch: ConfirmationLaunch::from_prepared(prepared),
-            },
-        )
-    })
+    detail
+        .contains(DISCLAIMER)
+        .then(|| disclaimer(cwd, prepared))
+}
+
+pub(super) fn disclaimer(cwd: &Path, prepared: &PreparedClaude) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        DisclaimerRequired {
+            workspace: cwd.to_owned(),
+            launch: ConfirmationLaunch::from_prepared(prepared),
+        },
+    )
 }
 
 pub(crate) fn launch(error: &io::Error) -> Option<&ConfirmationLaunch> {

@@ -22,7 +22,7 @@ fn manual(target: &Url, server: &str, bypass: &str) -> Selection {
         return Selection::Direct;
     }
     let mut generic = None;
-    let mut socks = false;
+    let mut socks = None;
     for entry in entries(server) {
         if let Some((scheme, endpoint)) = entry.split_once('=')
             && scheme
@@ -36,15 +36,22 @@ fn manual(target: &Url, server: &str, bypass: &str) -> Selection {
             if scheme.eq_ignore_ascii_case(target.scheme()) {
                 return proxy(endpoint);
             }
-            socks |= scheme.eq_ignore_ascii_case("socks");
+            if scheme.eq_ignore_ascii_case("socks") {
+                socks.get_or_insert(endpoint);
+            }
         } else {
             generic.get_or_insert(entry);
         }
     }
-    match generic {
-        Some(endpoint) => proxy(endpoint),
-        None if socks => Selection::Unavailable,
-        None => Selection::Direct,
+    match (generic, socks) {
+        (Some(endpoint), _) => proxy(endpoint),
+        (None, Some(endpoint)) => endpoint
+            .rsplit_once(':')
+            .and_then(|(host, port)| Some((host, port.parse().ok()?)))
+            .map_or(Selection::Unavailable, |(host, port)| {
+                super::socks_proxy(host.trim_matches(['[', ']']), port)
+            }),
+        (None, None) => Selection::Direct,
     }
 }
 
@@ -151,8 +158,12 @@ mod tests {
             manual(&target, "http=other:80", ""),
             Selection::Direct
         ));
+        assert!(matches!(
+            manual(&target, "socks=127.0.0.1:1080", ""),
+            Selection::Proxy(url) if url.as_str() == "socks5://127.0.0.1:1080"
+        ));
         for unsupported in [
-            "socks=127.0.0.1:1080",
+            "socks=127.0.0.1",
             "https=socks5://other:1080",
             "https=fixture-user:fixture-password@proxy:80",
             "https=proxy:0",

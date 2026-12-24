@@ -21,6 +21,33 @@ impl GroupWaitDeadline {
             blocked_at_deadline: OnceLock::new(),
         }))
     }
+
+    /// An elapsed deadline observed while Chet was stopped had no live blocker.
+    pub fn observe_idle(&self, now: tokio::time::Instant) {
+        if now >= self.0.at {
+            let _ = self.0.blocked_at_deadline.set(false);
+        }
+    }
+
+    pub(crate) fn remaining_ms(&self) -> u64 {
+        self.0
+            .at
+            .saturating_duration_since(tokio::time::Instant::now())
+            .as_millis()
+            .min(600_000) as u64
+    }
+
+    pub(crate) fn observation(&self) -> Option<bool> {
+        self.0.blocked_at_deadline.get().copied()
+    }
+
+    pub(crate) fn mark_expired(&self) {
+        let _ = self.0.blocked_at_deadline.set(true);
+    }
+
+    pub fn expired(&self) -> bool {
+        self.0.blocked_at_deadline.get() == Some(&true)
+    }
 }
 
 #[derive(Debug)]
@@ -42,9 +69,7 @@ impl QueuedInput {
     }
 
     pub(super) fn wait_expired(&self) -> bool {
-        self.wait
-            .as_ref()
-            .is_some_and(|wait| wait.0.blocked_at_deadline.get() == Some(&true))
+        self.wait.as_ref().is_some_and(GroupWaitDeadline::expired)
     }
 }
 
@@ -92,7 +117,7 @@ pub(super) fn start(lifecycle: &Arc<AnalystLifecycle>) {
     let notify = Arc::clone(&lifecycle.queue_notify);
     let task = tokio::spawn(async move {
         let mut deadline = None;
-        loop {
+        'queue: loop {
             if let Some(at) = deadline.take() {
                 tokio::select! {
                     _ = tokio::time::sleep_until(at) => {},
@@ -106,6 +131,9 @@ pub(super) fn start(lifecycle: &Arc<AnalystLifecycle>) {
             };
             loop {
                 let mut state = lifecycle.state.lock().await;
+                if state.retiring {
+                    break 'queue;
+                }
                 deadline = update_group_waits(&mut state, tokio::time::Instant::now());
                 if !can_dispatch_front(&state) {
                     break;
@@ -135,16 +163,29 @@ pub(super) fn start(lifecycle: &Arc<AnalystLifecycle>) {
                     }
                     Err(error) => {
                         tracing::warn!(%error,"Queued input could not be admitted; no replay");
-                        let cancelled = error
-                            .downcast_ref::<std::io::Error>()
+                        let io_error = error.downcast_ref::<std::io::Error>();
+                        let cancelled = io_error
                             .is_some_and(|error| error.kind() == std::io::ErrorKind::Interrupted);
+                        use super::super::codex_voice_analyst::HermesCancelledBeforeStart;
+                        let source = match io_error
+                            .and_then(std::io::Error::get_ref)
+                            .and_then(|cause| cause.downcast_ref::<HermesCancelledBeforeStart>())
+                        {
+                            Some(HermesCancelledBeforeStart::Host) => {
+                                AnalystCompletionSource::HostNotStarted
+                            }
+                            Some(HermesCancelledBeforeStart::Runtime) => {
+                                AnalystCompletionSource::RuntimeNotStarted
+                            }
+                            None => AnalystCompletionSource::HostUnconfirmed,
+                        };
                         let diagnostic = error.root_cause().to_string();
                         lifecycle.complete_unadmitted_input(
                             &input.delegation_id,
                             input.origin,
                             if cancelled { "cancelled" } else { "failed" },
                             if cancelled { "" } else { &diagnostic },
-                            AnalystCompletionSource::HostUnconfirmed,
+                            source,
                         );
                     }
                 }
@@ -163,6 +204,9 @@ pub(super) fn update_group_waits(
     state: &mut LifecycleState,
     now: tokio::time::Instant,
 ) -> Option<tokio::time::Instant> {
+    if state.retiring || state.invalidated {
+        return None;
+    }
     let blocked = state.resumed_inbox_pending
         || state
             .native_pending
@@ -196,7 +240,7 @@ impl AnalystLifecycle {
             return;
         }
         let mut state = self.state.lock().await;
-        if !state.invalidated {
+        if !state.invalidated && !state.retiring {
             // The Web work item and its eventual host queue entry share one observation.
             state.source_waits.push(Arc::downgrade(&wait.0));
             update_group_waits(&mut state, tokio::time::Instant::now());
@@ -237,7 +281,7 @@ impl AnalystLifecycle {
     /// Busy is a confirmed rejection. A lifecycle that was invalidated while
     /// admission was in flight cannot consume a requeued input.
     pub(super) fn requeue_after_busy(&self, input: QueuedInput, state: &mut LifecycleState) {
-        if state.invalidated {
+        if state.invalidated || state.retiring {
             self.complete_unadmitted_input(
                 &input.delegation_id,
                 input.origin,
@@ -351,6 +395,7 @@ impl AnalystLifecycle {
             && matches!(
                 origin,
                 AnalystTurnOrigin::Voice
+                    | AnalystTurnOrigin::RealtimeVoice
                     | AnalystTurnOrigin::Terminal
                     | AnalystTurnOrigin::ChetText
             ) {

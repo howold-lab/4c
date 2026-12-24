@@ -75,7 +75,7 @@ pub struct SessionStatus {
     /// terminals have none. Only the daemon reads it.
     #[serde(skip)]
     pub launch: Option<ActorLaunch>,
-    /// Automatic input has not yet observed this primary PTY's chat input.
+    /// A primary PTY or managed Codex viewer is still awaiting startup input.
     /// The owning Session retains this fact across daemon reconnections.
     #[serde(default)]
     pub startup_input_pending: bool,
@@ -83,6 +83,9 @@ pub struct SessionStatus {
 
 pub struct Session {
     status: SessionStatus,
+    codex_viewer_gate: bool,
+    group_terminal_generation: Option<String>,
+    collaboration: Option<Arc<crate::group_terminal::Collaboration>>,
     antigravity_onboarding_file: Option<PathBuf>,
     master: Option<Box<dyn MasterPty + Send>>,
     child: Box<dyn Child + Send + Sync>,
@@ -95,27 +98,43 @@ pub struct Session {
     exit_collected: bool,
 }
 
+pub(crate) enum PtyEnvironment {
+    Inherited,
+    Isolated,
+    GroupTerminal {
+        home: PathBuf,
+        generation: String,
+        variables: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    },
+}
+
 impl Session {
     pub(crate) fn start_with_history(
         spec: LaunchSpec,
         history_config: Option<HistoryConfig>,
         history_cursor_floor: u64,
     ) -> Result<Self, RuntimeError> {
-        Self::start_with_environment(spec, history_config, history_cursor_floor, false, None)
+        Self::start_with_environment(
+            spec,
+            history_config,
+            history_cursor_floor,
+            PtyEnvironment::Inherited,
+            None,
+        )
     }
 
     pub(crate) fn start_with_environment(
         spec: LaunchSpec,
         history_config: Option<HistoryConfig>,
         history_cursor_floor: u64,
-        clear_environment: bool,
+        environment: PtyEnvironment,
         launch: Option<ActorLaunch>,
     ) -> Result<Self, RuntimeError> {
         Self::start_with_environment_and_hook(
             spec,
             history_config,
             history_cursor_floor,
-            clear_environment,
+            environment,
             launch,
             || {},
         )
@@ -126,7 +145,7 @@ impl Session {
         spec: LaunchSpec,
         history_config: Option<HistoryConfig>,
         history_cursor_floor: u64,
-        clear_environment: bool,
+        environment: PtyEnvironment,
         launch: Option<ActorLaunch>,
         after_spawn: impl FnOnce(),
     ) -> Result<Self, RuntimeError> {
@@ -134,7 +153,7 @@ impl Session {
             spec,
             history_config,
             history_cursor_floor,
-            clear_environment,
+            environment,
             launch,
             after_spawn,
         )
@@ -144,11 +163,20 @@ impl Session {
         spec: LaunchSpec,
         history_config: Option<HistoryConfig>,
         history_cursor_floor: u64,
-        clear_environment: bool,
+        environment: PtyEnvironment,
         launch: Option<ActorLaunch>,
         after_spawn: impl FnOnce(),
     ) -> Result<Self, RuntimeError> {
         let cwd = spec.cwd.canonicalize()?;
+        let clear_environment = matches!(&environment, PtyEnvironment::Isolated);
+        let group_terminal = matches!(&environment, PtyEnvironment::GroupTerminal { .. });
+        if group_terminal && !cwd.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotADirectory,
+                "the Group workspace is not a directory",
+            )
+            .into());
+        }
         let scope_key = spec.env.get("CCCC_SCOPE_KEY").cloned().unwrap_or_default();
         let actor_generation = spec
             .env
@@ -160,22 +188,20 @@ impl Session {
             .split_first()
             .ok_or(RuntimeError::EmptyCommand)?;
         let working_directory = crate::compatible_path(&cwd);
-        let antigravity_onboarding_file = crate::startup_input::antigravity_onboarding_path(
-            working_directory,
-            &spec.env,
-            clear_environment,
-        );
-        // Lock the startup-input gate decision BEFORE spawning the child PTY so
-        // an external shell completing onboarding between spawn and registration
-        // cannot bypass the gate for a child that started in the wizard.
+        let antigravity_onboarding_file = if group_terminal {
+            None
+        } else {
+            crate::startup_input::antigravity_onboarding_path(
+                working_directory,
+                &spec.env,
+                clear_environment,
+            )
+        };
+        // A primary PTY of every runtime that requires the startup-input gate
+        // starts held. Antigravity also needs `onboardingComplete` in its
+        // onboarding file before its ready screen can release input.
         let startup_input_pending = spec.runner == RunnerKind::Pty
-            && launch.is_some_and(|launch| {
-                crate::startup_input::required(launch.runtime)
-                    || (launch.runtime == ActorRuntime::Antigravity
-                        && !antigravity_onboarding_file
-                            .as_deref()
-                            .is_some_and(crate::startup_input::antigravity_onboarding_complete))
-            });
+            && launch.is_some_and(|launch| crate::startup_input::required(launch.runtime));
         if crate::executable::runs_cmd_in_prefixed_directory(&prepared_command, working_directory) {
             return Err(RuntimeError::CmdInPrefixedDirectory(
                 spec.cwd.display().to_string(),
@@ -190,17 +216,49 @@ impl Session {
             })
             .map_err(|error| std::io::Error::other(error.to_string()))?;
         let mut command = CommandBuilder::new(program);
-        if clear_environment {
-            command.env_clear();
-        }
         command.args(args);
         command.cwd(working_directory);
-        for (key, value) in spec.env {
-            command.env(key, value);
-        }
-        command.env("CCCC_GROUP_ID", &spec.group_id);
-        command.env("CCCC_ACTOR_ID", &spec.actor_id);
-        command.env("CCCC_RUNNER", runner_name(spec.runner));
+        let started_at = utc_now();
+        let group_terminal_generation = match environment {
+            PtyEnvironment::GroupTerminal {
+                home,
+                generation,
+                variables,
+            } => {
+                command.env_clear();
+                for (name, value) in variables {
+                    if !name
+                        .as_encoded_bytes()
+                        .get(..5)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"CCCC_"))
+                    {
+                        command.env(name, value);
+                    }
+                }
+                command.env("CCCC_HOME", home.as_os_str());
+                #[cfg(unix)]
+                command.env("SHELL", program);
+                Some(generation)
+            }
+            PtyEnvironment::Inherited | PtyEnvironment::Isolated => {
+                if clear_environment {
+                    command.env_clear();
+                }
+                for (key, value) in spec.env {
+                    command.env(key, value);
+                }
+                command.env("CCCC_GROUP_ID", &spec.group_id);
+                command.env("CCCC_ACTOR_ID", &spec.actor_id);
+                command.env("CCCC_RUNNER", runner_name(spec.runner));
+                if launch.is_some() {
+                    command.env(
+                        cccc_contracts::group_terminal::MEMBER_INSTANCE_ENV,
+                        &started_at,
+                    );
+                }
+                None
+            }
+        };
         command.env("TERM", "xterm-256color");
         let (child, process_tree) = OwnedProcessTree::spawn_pty(|| {
             pair.slave
@@ -231,18 +289,24 @@ impl Session {
             Box::new(crate::pty_input::NativeInput(writer)) as Box<dyn crate::pty_input::PtyInput>;
         let writer = Arc::new(Mutex::new(writer));
         let input_gate = Arc::new(Mutex::new(()));
+        let collaboration =
+            group_terminal.then(|| Arc::new(crate::group_terminal::Collaboration::new()));
         let history = SessionHistory::new_at_with_size(
             history_config,
             history_cursor_floor,
             spec.cols,
             spec.rows,
         )?;
+        if group_terminal {
+            history.enable_displayed_output()?;
+        }
         let reader = OutputReader::start(
             format!("cccc-runtime:{}:{}", spec.group_id, spec.actor_id),
             reader,
             history.clone(),
             Arc::clone(&writer),
             Arc::clone(&input_gate),
+            collaboration.clone(),
         )?;
         Ok(Self {
             status: SessionStatus {
@@ -254,12 +318,15 @@ impl Session {
                 cwd,
                 scope_key,
                 actor_generation,
-                started_at: utc_now(),
+                started_at,
                 exit_code: None,
                 exit_detail: None,
                 launch,
                 startup_input_pending,
             },
+            codex_viewer_gate: false,
+            group_terminal_generation,
+            collaboration,
             antigravity_onboarding_file,
             master: Some(pair.master),
             child,
@@ -279,7 +346,19 @@ impl Session {
             .is_some_and(crate::startup_input::antigravity_onboarding_complete)
     }
 
-    fn startup_input_satisfied(&self, runtime: ActorRuntime) -> Result<bool, RuntimeError> {
+    pub(crate) fn hold_codex_viewer(&mut self) {
+        self.codex_viewer_gate = true;
+        self.status.startup_input_pending = true;
+    }
+
+    fn startup_input_satisfied(&self) -> Result<bool, RuntimeError> {
+        if self.codex_viewer_gate {
+            return self.history.codex_input_ready();
+        }
+        let Some(launch) = self.status.launch else {
+            return Ok(false);
+        };
+        let runtime = launch.runtime;
         if runtime == ActorRuntime::Antigravity {
             if !self.antigravity_onboarding_complete() {
                 return Ok(false);
@@ -293,10 +372,7 @@ impl Session {
         if !self.status.startup_input_pending {
             return Ok(true);
         }
-        let Some(launch) = self.status.launch else {
-            return Ok(false);
-        };
-        if self.startup_input_satisfied(launch.runtime)? {
+        if self.startup_input_satisfied()? {
             self.status.startup_input_pending = false;
         }
         Ok(!self.status.startup_input_pending)
@@ -305,10 +381,11 @@ impl Session {
     pub(crate) fn release_startup_input(&mut self, generation: &str) -> bool {
         if self.status().running
             && self.status.started_at == generation
-            && self
-                .status
-                .launch
-                .is_some_and(|launch| crate::startup_input::supports_gate(launch.runtime))
+            && (self.codex_viewer_gate
+                || self
+                    .status
+                    .launch
+                    .is_some_and(|launch| crate::startup_input::supports_gate(launch.runtime)))
         {
             self.status.startup_input_pending = false;
             return true;
@@ -323,23 +400,39 @@ impl Session {
             self.status.running = false;
             self.status.exit_code = Some(exit.exit_code());
             self.status.exit_detail = Some(exit.to_string());
+            if let Some(collaboration) = &self.collaboration {
+                collaboration.close();
+            }
             let _ = self.process_tree.terminate();
         }
         let mut observed = self.status.clone();
-        if observed.running
-            && observed.startup_input_pending
-            && let Some(launch) = observed.launch
-        {
+        if self.codex_viewer_gate && !observed.running {
+            // An exited viewer is replaceable; only a primary PTY stays paused.
+            observed.startup_input_pending = false;
+        } else if observed.running && observed.startup_input_pending {
             // A status read observes readiness without granting a later write.
             // Submission checks the current input region again under its gate.
-            observed.startup_input_pending = !self
-                .startup_input_satisfied(launch.runtime)
-                .unwrap_or(false);
+            observed.startup_input_pending = !self.startup_input_satisfied().unwrap_or(false);
         }
         observed
     }
 
     pub fn stop(&mut self) -> Result<SessionStatus, RuntimeError> {
+        if let Some(collaboration) = &self.collaboration {
+            collaboration.close();
+        }
+        #[cfg(unix)]
+        if self.group_terminal_generation.is_some()
+            && self.status.running
+            && self.process_tree.hang_up().is_ok()
+        {
+            // Give a login shell time to forward SIGHUP to its jobs before
+            // forcibly terminating the shell's owned process group.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            while std::time::Instant::now() < deadline && self.status().running {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
         self.process_tree.terminate()?;
         if self.status.running {
             self.child
@@ -354,7 +447,7 @@ impl Session {
             self.status.exit_detail = Some(exit.to_string());
         }
         self.finish_output()?;
-        Ok(self.status.clone())
+        Ok(self.status())
     }
 
     pub(crate) fn input_writer(&mut self) -> Result<SharedPtyWriter, RuntimeError> {
@@ -367,6 +460,37 @@ impl Session {
 
     pub(crate) fn input_gate(&self) -> Arc<Mutex<()>> {
         Arc::clone(&self.input_gate)
+    }
+
+    pub(crate) fn group_terminal_generation(&self) -> Option<&str> {
+        self.group_terminal_generation.as_deref()
+    }
+
+    pub(crate) fn group_terminal_collaboration(
+        &self,
+    ) -> Option<&Arc<crate::group_terminal::Collaboration>> {
+        self.collaboration.as_ref()
+    }
+
+    pub(crate) fn revoke_terminal_attachments(&self) -> Result<(), RuntimeError> {
+        self.attachments.revoke_all()
+    }
+
+    pub(crate) fn group_terminal_observation(
+        &self,
+        query_unread: bool,
+    ) -> crate::group_terminal::InputObservation {
+        #[cfg(unix)]
+        if let Some(master) = self.master.as_deref() {
+            return crate::group_terminal::InputObservation::sample(
+                master,
+                self.status.pid,
+                query_unread,
+            );
+        }
+        #[cfg(not(unix))]
+        let _ = query_unread;
+        crate::group_terminal::InputObservation::default()
     }
 
     pub(crate) fn attach(
@@ -504,6 +628,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if let Some(collaboration) = &self.collaboration {
+            collaboration.close();
+        }
         let _ = self.process_tree.terminate();
         if self.status.running {
             let _ = self.child.kill();

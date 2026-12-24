@@ -34,7 +34,11 @@ import type {
   ObligationStatus,
   StreamingActivity,
 } from "../types";
-import { dedupeStreamingActivities, type StreamingReplySession } from "./chatStreamingSessions";
+import {
+  dedupeStreamingActivities,
+  replySessionKey,
+  type StreamingReplySession,
+} from "./chatStreamingSessions";
 import { projectSenderHistory, type SenderHistory } from "./senderHistoryProjection";
 
 export type ChatWindowMode = "go" | "peek";
@@ -70,8 +74,8 @@ export type GroupChatBucket = {
   streamingEvents: LedgerEvent[];
   streamingTextByStreamId: Record<string, string>;
   streamingActivitiesByStreamId: Record<string, StreamingActivity[]>;
-  replySessionsByPendingEventId: Record<string, StreamingReplySession>;
-  pendingEventIdByStreamId: Record<string, string>;
+  replySessionsByKey: Record<string, StreamingReplySession>;
+  replySessionKeyByStreamId: Record<string, string>;
   rawHeadlessEventsByActorId: Record<string, HeadlessStreamEvent[]>;
   previewSessionsByActorId: Record<string, HeadlessPreviewSession[]>;
   latestActorPreviewByActorId: Record<string, HeadlessPreviewSession>;
@@ -102,8 +106,8 @@ export const EMPTY_CHAT_BUCKET: GroupChatBucket = {
   streamingEvents: [],
   streamingTextByStreamId: {},
   streamingActivitiesByStreamId: {},
-  replySessionsByPendingEventId: {},
-  pendingEventIdByStreamId: {},
+  replySessionsByKey: {},
+  replySessionKeyByStreamId: {},
   rawHeadlessEventsByActorId: {},
   previewSessionsByActorId: {},
   latestActorPreviewByActorId: {},
@@ -126,7 +130,9 @@ const SELECTED_GROUP_ID_KEY = "cccc-selected-group-id";
 const RUNTIME_ONLY_UI_EVENT_KINDS = new Set(["actor.activity", "context.sync"]);
 export const HEADLESS_RAW_EVENT_LIMIT = 400;
 
-export let refreshGroupsInFlight = false;
+// A notification lookup can wait for the page's existing read on a transient
+// error. Only refreshGroups may apply that read to the visible Group list.
+export let refreshGroupsInFlight: Promise<unknown> | null = null;
 export let refreshGroupsQueued = false;
 export const refreshActorsInFlight = new Set<string>();
 export const refreshActorsQueued = new Map<string, boolean>();
@@ -145,7 +151,7 @@ export const internalActorsRequestEpochByGroup = new Map<string, number>();
 export const contextRequestEpochByGroup = new Map<string, number>();
 export const groupViewCache = new GroupViewCache<GroupViewSnapshot>();
 
-export function setRefreshGroupsInFlight(value: boolean): void {
+export function setRefreshGroupsInFlight(value: Promise<unknown> | null): void {
   refreshGroupsInFlight = value;
 }
 
@@ -435,28 +441,6 @@ export function scheduleDeferredUnreadRefresh(groupId: string, task: () => void)
   deferredUnreadRefreshTimers.set(gid, timer);
 }
 
-export function mergeActorUnreadCounts(
-  nextActors: Actor[],
-  previousActors: Actor[],
-  actorsAtReadStart?: Actor[],
-): Actor[] {
-  if (!nextActors.length || !previousActors.length)
-    return reuseEqualActors(nextActors, previousActors, actorsAtReadStart);
-  const unreadByActorId = new Map(
-    previousActors
-      .filter((actor) => typeof actor?.unread_count === "number")
-      .map((actor) => [String(actor.id || ""), Number(actor.unread_count || 0)] as const),
-  );
-
-  const merged = nextActors.map((actor) => {
-    if (typeof actor?.unread_count === "number") return actor;
-    const actorId = String(actor.id || "");
-    if (!actorId || !unreadByActorId.has(actorId)) return actor;
-    return { ...actor, unread_count: unreadByActorId.get(actorId) ?? 0 };
-  });
-  return reuseEqualActors(merged, previousActors, actorsAtReadStart);
-}
-
 function actorValueFingerprint(value: unknown): string {
   if (Array.isArray(value)) return JSON.stringify(value);
   if (value && typeof value === "object") {
@@ -485,83 +469,90 @@ function actorShallowEqual(a: Actor, b: Actor): boolean {
   return true;
 }
 
-function mergeTerminalReports(
-  nextActors: Actor[],
-  previousActors: Actor[],
-  actorsAtReadStart?: Actor[],
-): Actor[] {
-  const byId = new Map(previousActors.map((actor) => [actor.id, actor]));
-  const atReadStart =
-    actorsAtReadStart && new Map(actorsAtReadStart.map((actor) => [actor.id, actor]));
-  return nextActors.map((actor) => {
-    const previous = byId.get(actor.id);
-    if (
-      !previous ||
-      previous.created_at !== actor.created_at ||
-      previous.generation !== actor.generation
-    )
-      return actor;
-    const incomingReport = actor.terminal_program_status;
-    const previousReport = previous.terminal_program_status;
-    const startedWith = atReadStart?.get(actor.id)?.terminal_program_status?.session_started_at;
-    // A read still in flight after the PTY changes may return an abandoned session.
+/** How a member list answer was read. */
+export type ActorListRead = {
+  /**
+   * The members shown when the read left: [] for a warm read, which starts only for an
+   * uncached Group and so has nothing to tell an event's change from its own answer.
+   */
+  start?: Actor[];
+  /** The answer has no unread counts: keep the shown ones until an answer that has them. */
+  keepUnread?: boolean;
+};
+
+type ActorListFieldRule = (
+  incoming: Actor,
+  shown: Actor,
+  started: Actor | undefined,
+  read: ActorListRead,
+) => Actor;
+
+function sameRegistration(a: Actor, b: Actor): boolean {
+  return a.created_at === b.created_at && a.generation === b.generation;
+}
+
+// Fields an event can change while a member list read is out. Every other field comes from
+// the answer as read. Each rule says whether it holds across a member's restart.
+const ACTOR_LIST_FIELD_RULES: ActorListFieldRule[] = [
+  // Unread counts follow the member id. Keeping one never invents it, and a count of 0 in the
+  // answer is a count.
+  (incoming, shown, _started, read) =>
+    !read.keepUnread ||
+    typeof incoming.unread_count === "number" ||
+    typeof shown.unread_count !== "number"
+      ? incoming
+      : { ...incoming, unread_count: shown.unread_count },
+  // A read still in flight after the PTY changes may return an abandoned session.
+  (incoming, shown, started, read) => {
+    if (!sameRegistration(incoming, shown)) return incoming;
+    const incomingReport = incoming.terminal_program_status;
+    const shownReport = shown.terminal_program_status;
     const report =
-      atReadStart &&
-      startedWith !== previousReport?.session_started_at &&
-      incomingReport?.session_started_at !== previousReport?.session_started_at
-        ? previousReport
-        : preferLaterTerminalReport(incomingReport, previousReport);
-    return report === incomingReport ? actor : { ...actor, terminal_program_status: report };
-  });
-}
+      read.start &&
+      started?.terminal_program_status?.session_started_at !== shownReport?.session_started_at &&
+      incomingReport?.session_started_at !== shownReport?.session_started_at
+        ? shownReport
+        : preferLaterTerminalReport(incomingReport, shownReport);
+    return report === incomingReport ? incoming : { ...incoming, terminal_program_status: report };
+  },
+  // The daemon publishes a member's delivery state only when it changes. A list read that was
+  // in flight when actor.activity changed it may carry the earlier value; keep the newer one.
+  (incoming, shown, started) => {
+    if (!started || !sameRegistration(incoming, shown)) return incoming;
+    const current = shown.web_model_delivery_attention ?? null;
+    if (current === (started.web_model_delivery_attention ?? null)) return incoming;
+    return (incoming.web_model_delivery_attention ?? null) === current
+      ? incoming
+      : { ...incoming, web_model_delivery_attention: current };
+  },
+];
 
-// The daemon publishes a member's delivery state only when it changes. A list read that was
-// in flight when actor.activity changed it may carry the earlier value; keep the newer one.
-function mergeWebModelDeliveryAttention(
+/**
+ * Merges a member list answer with the members shown now. Returns the shown array itself
+ * when nothing changed, so views that hold it do not render again.
+ */
+export function mergeActorList(
   nextActors: Actor[],
-  previousActors: Actor[],
-  actorsAtReadStart: Actor[],
+  shownActors: Actor[],
+  read: ActorListRead = {},
 ): Actor[] {
-  const byId = new Map(previousActors.map((actor) => [actor.id, actor]));
-  const atReadStart = new Map(actorsAtReadStart.map((actor) => [actor.id, actor]));
-  return nextActors.map((actor) => {
-    const previous = byId.get(actor.id);
-    const started = atReadStart.get(actor.id);
-    if (
-      !previous ||
-      !started ||
-      previous.created_at !== actor.created_at ||
-      previous.generation !== actor.generation
-    )
-      return actor;
-    const current = previous.web_model_delivery_attention ?? null;
-    if (current === (started.web_model_delivery_attention ?? null)) return actor;
-    return (actor.web_model_delivery_attention ?? null) === current
-      ? actor
-      : { ...actor, web_model_delivery_attention: current };
+  if (nextActors === shownActors) return shownActors;
+  const shownById = new Map(shownActors.map((actor) => [actor.id, actor]));
+  const startedById = new Map((read.start || []).map((actor) => [actor.id, actor]));
+  const merged = nextActors.map((incoming) => {
+    const shown = shownById.get(incoming.id);
+    if (!shown) return incoming;
+    const started = startedById.get(incoming.id);
+    return ACTOR_LIST_FIELD_RULES.reduce(
+      (actor, rule) => rule(actor, shown, started, read),
+      incoming,
+    );
   });
-}
-
-export function reuseEqualActors(
-  nextActors: Actor[],
-  previousActors: Actor[],
-  actorsAtReadStart?: Actor[],
-): Actor[] {
-  if (nextActors === previousActors) return previousActors;
-  const reportsPresent =
-    nextActors.some((actor) => actor.terminal_program_status) ||
-    (actorsAtReadStart && previousActors.some((actor) => actor.terminal_program_status));
-  const withReports = reportsPresent
-    ? mergeTerminalReports(nextActors, previousActors, actorsAtReadStart)
-    : nextActors;
-  const merged = actorsAtReadStart
-    ? mergeWebModelDeliveryAttention(withReports, previousActors, actorsAtReadStart)
-    : withReports;
-  if (merged.length !== previousActors.length) return merged;
+  if (merged.length !== shownActors.length) return merged;
   for (let index = 0; index < merged.length; index += 1) {
-    if (!actorShallowEqual(merged[index], previousActors[index])) return merged;
+    if (!actorShallowEqual(merged[index], shownActors[index])) return merged;
   }
-  return previousActors;
+  return shownActors;
 }
 
 export function saveCurrentViewSnapshot(groupId: string, state: GroupStateSnapshot): void {
@@ -594,8 +585,8 @@ export function getGroupChatBucket(
       ...stored,
       streamingTextByStreamId: stored.streamingTextByStreamId || {},
       streamingActivitiesByStreamId: stored.streamingActivitiesByStreamId || {},
-      replySessionsByPendingEventId: stored.replySessionsByPendingEventId || {},
-      pendingEventIdByStreamId: stored.pendingEventIdByStreamId || {},
+      replySessionsByKey: stored.replySessionsByKey || {},
+      replySessionKeyByStreamId: stored.replySessionKeyByStreamId || {},
       rawHeadlessEventsByActorId: stored.rawHeadlessEventsByActorId || {},
       previewSessionsByActorId:
         stored.previewSessionsByActorId ||
@@ -617,8 +608,8 @@ export function getGroupChatBucket(
     streamingEvents: [],
     streamingTextByStreamId: {},
     streamingActivitiesByStreamId: {},
-    replySessionsByPendingEventId: {},
-    pendingEventIdByStreamId: {},
+    replySessionsByKey: {},
+    replySessionKeyByStreamId: {},
     rawHeadlessEventsByActorId: {},
     previewSessionsByActorId: {},
     latestActorPreviewByActorId: {},
@@ -662,7 +653,7 @@ function deriveHeadlessPreviewIndex(
   streamingEvents: LedgerEvent[],
   streamingTextByStreamId: Record<string, string>,
   streamingActivitiesByStreamId: Record<string, StreamingActivity[]>,
-  replySessionsByPendingEventId: Record<string, StreamingReplySession>,
+  replySessionsByKey: Record<string, StreamingReplySession>,
 ): {
   previewSessionsByActorId: Record<string, HeadlessPreviewSession[]>;
   latestActorPreviewByActorId: Record<string, HeadlessPreviewSession>;
@@ -678,7 +669,8 @@ function deriveHeadlessPreviewIndex(
     { updatedAt: string; text: string; activities: StreamingActivity[] }
   >();
 
-  const sessionEntriesByPendingEventId = new Map<
+  // Keyed by member and source: members answering the same message keep their own text.
+  const sessionEntriesByKey = new Map<
     string,
     Array<{
       actorId: string;
@@ -788,7 +780,8 @@ function deriveHeadlessPreviewIndex(
 
     noteActorSession(actorId, pendingEventId);
 
-    const sessionEntries = sessionEntriesByPendingEventId.get(pendingEventId);
+    const sessionKey = replySessionKey(actorId, pendingEventId);
+    const sessionEntries = sessionEntriesByKey.get(sessionKey);
     const nextEntry = {
       actorId,
       streamId,
@@ -804,11 +797,11 @@ function deriveHeadlessPreviewIndex(
     if (sessionEntries) {
       sessionEntries.push(nextEntry);
     } else {
-      sessionEntriesByPendingEventId.set(pendingEventId, [nextEntry]);
+      sessionEntriesByKey.set(sessionKey, [nextEntry]);
     }
   }
 
-  for (const session of Object.values(replySessionsByPendingEventId || {})) {
+  for (const session of Object.values(replySessionsByKey || {})) {
     const actorId = String(session?.actorId || "").trim();
     const pendingEventId = String(session?.pendingEventId || "").trim();
     if (!actorId || !pendingEventId) continue;
@@ -818,8 +811,9 @@ function deriveHeadlessPreviewIndex(
   for (const [actorId, pendingEventIds] of pendingEventIdsByActorId.entries()) {
     const actorSessions = Array.from(pendingEventIds)
       .map((pendingEventId) => {
-        const session = replySessionsByPendingEventId[pendingEventId];
-        const entries = sessionEntriesByPendingEventId.get(pendingEventId) || [];
+        const sessionKey = replySessionKey(actorId, pendingEventId);
+        const session = replySessionsByKey[sessionKey];
+        const entries = sessionEntriesByKey.get(sessionKey) || [];
         const previousPreview = findPreviousPreview(actorId, pendingEventId);
         const previousBlocks = previousPreview?.transcriptBlocks || [];
         const previousActivities = previousPreview?.activities || [];
@@ -947,8 +941,8 @@ export function buildChatBucketPatch(
     patch.streamingEvents !== undefined ? patch.streamingEvents : prev.streamingEvents;
   const prevStreamingTextByStreamId = prev.streamingTextByStreamId || {};
   const prevStreamingActivitiesByStreamId = prev.streamingActivitiesByStreamId || {};
-  const prevReplySessionsByPendingEventId = prev.replySessionsByPendingEventId || {};
-  const prevPendingEventIdByStreamId = prev.pendingEventIdByStreamId || {};
+  const prevReplySessionsByKey = prev.replySessionsByKey || {};
+  const prevReplySessionKeyByStreamId = prev.replySessionKeyByStreamId || {};
   const prevRawHeadlessEventsByActorId = prev.rawHeadlessEventsByActorId || {};
   const prevPreviewSessionsByActorId =
     prev.previewSessionsByActorId ||
@@ -966,14 +960,12 @@ export function buildChatBucketPatch(
     patch.streamingActivitiesByStreamId !== undefined
       ? patch.streamingActivitiesByStreamId
       : prevStreamingActivitiesByStreamId;
-  const nextReplySessionsByPendingEventId =
-    patch.replySessionsByPendingEventId !== undefined
-      ? patch.replySessionsByPendingEventId
-      : prevReplySessionsByPendingEventId;
-  const nextPendingEventIdByStreamId =
-    patch.pendingEventIdByStreamId !== undefined
-      ? patch.pendingEventIdByStreamId
-      : prevPendingEventIdByStreamId;
+  const nextReplySessionsByKey =
+    patch.replySessionsByKey !== undefined ? patch.replySessionsByKey : prevReplySessionsByKey;
+  const nextReplySessionKeyByStreamId =
+    patch.replySessionKeyByStreamId !== undefined
+      ? patch.replySessionKeyByStreamId
+      : prevReplySessionKeyByStreamId;
   const nextRawHeadlessEventsByActorId =
     patch.rawHeadlessEventsByActorId !== undefined
       ? patch.rawHeadlessEventsByActorId
@@ -982,7 +974,7 @@ export function buildChatBucketPatch(
     nextStreamingEvents !== prev.streamingEvents ||
     nextStreamingTextByStreamId !== prevStreamingTextByStreamId ||
     nextStreamingActivitiesByStreamId !== prevStreamingActivitiesByStreamId ||
-    nextReplySessionsByPendingEventId !== prevReplySessionsByPendingEventId ||
+    nextReplySessionsByKey !== prevReplySessionsByKey ||
     !prev.previewSessionsByActorId ||
     !prev.latestActorPreviewByActorId ||
     !prev.latestActorTextByActorId ||
@@ -993,7 +985,7 @@ export function buildChatBucketPatch(
         nextStreamingEvents,
         nextStreamingTextByStreamId,
         nextStreamingActivitiesByStreamId,
-        nextReplySessionsByPendingEventId,
+        nextReplySessionsByKey,
       )
     : {
         previewSessionsByActorId: prevPreviewSessionsByActorId,
@@ -1021,8 +1013,8 @@ export function buildChatBucketPatch(
           streamingEvents: nextStreamingEvents,
           streamingTextByStreamId: nextStreamingTextByStreamId,
           streamingActivitiesByStreamId: nextStreamingActivitiesByStreamId,
-          replySessionsByPendingEventId: nextReplySessionsByPendingEventId,
-          pendingEventIdByStreamId: nextPendingEventIdByStreamId,
+          replySessionsByKey: nextReplySessionsByKey,
+          replySessionKeyByStreamId: nextReplySessionKeyByStreamId,
           rawHeadlessEventsByActorId: nextRawHeadlessEventsByActorId,
           previewSessionsByActorId: previewIndex.previewSessionsByActorId,
           latestActorPreviewByActorId: previewIndex.latestActorPreviewByActorId,

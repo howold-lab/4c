@@ -5,6 +5,8 @@ import {
   fetchChetInput,
   fetchChetStatus,
   isChetRecord,
+  startChet,
+  stopChet,
   submitChetInput,
 } from "./chet";
 
@@ -162,6 +164,7 @@ it("rejects a malformed status rather than guessing live work", async () => {
       queued: [],
       working: [],
       history_write_failed: false,
+      manually_stopped: false,
     },
   });
   expect(await fetchChetStatus()).toMatchObject({ ok: true, result: { owner_busy: false } });
@@ -173,6 +176,7 @@ it("rejects a malformed status rather than guessing live work", async () => {
       queued: [],
       working: [],
       history_write_failed: false,
+      manually_stopped: false,
       start_problem: { code: "claude_workspace_untrusted", workspace: "/w" },
     },
   });
@@ -190,6 +194,7 @@ it("rejects a malformed status rather than guessing live work", async () => {
     "kiro_login_required",
     "droid_login_required",
     "grok_login_required",
+    "auggie_login_required",
     "start_timeout",
     "runtime_retired",
     "start_failed",
@@ -202,6 +207,7 @@ it("rejects a malformed status rather than guessing live work", async () => {
         queued: [],
         working: [],
         history_write_failed: false,
+        manually_stopped: false,
         start_problem: { code },
       },
     });
@@ -218,6 +224,7 @@ it("rejects a malformed status rather than guessing live work", async () => {
       queued: [],
       working: [],
       history_write_failed: false,
+      manually_stopped: false,
       start_problem: { code: "future_start_code", workspace: "/w", detail: "secret" },
     },
   });
@@ -233,10 +240,60 @@ it("rejects a malformed status rather than guessing live work", async () => {
       queued: [],
       working: [],
       history_write_failed: false,
+      manually_stopped: false,
       start_problem: "raw error string",
     },
   });
   expect((await fetchChetStatus()).ok).toBe(false);
+});
+
+it("requires the stop flag, since a missing one would read as a running Chet", async () => {
+  const stopped = {
+    generation: "g",
+    preparing: [],
+    queued: [],
+    working: [],
+    history_write_failed: false,
+    manually_stopped: true,
+  };
+  respond({ ok: true, result: stopped });
+  expect(await fetchChetStatus()).toMatchObject({
+    ok: true,
+    result: { generation: "g", manually_stopped: true },
+  });
+  const { manually_stopped: _flag, ...unflagged } = stopped;
+  respond({ ok: true, result: unflagged });
+  expect((await fetchChetStatus()).ok).toBe(false);
+  respond({ ok: true, result: { ...stopped, manually_stopped: "yes" } });
+  expect((await fetchChetStatus()).ok).toBe(false);
+});
+
+it("starts and stops Chet with a bodiless POST and reads the status it answers", async () => {
+  const status = {
+    generation: null,
+    preparing: [],
+    queued: [],
+    working: [],
+    history_write_failed: false,
+    manually_stopped: true,
+  };
+  let fetch = respond({ ok: true, result: status });
+  expect(await stopChet()).toMatchObject({ ok: true, result: { manually_stopped: true } });
+  let [path, init] = fetch.mock.calls[0]!;
+  expect(path).toBe("/api/v1/chet/stop");
+  expect(init?.method).toBe("POST");
+  expect(init?.body).toBeUndefined();
+  fetch = respond({ ok: true, result: { ...status, generation: "g", manually_stopped: false } });
+  expect(await startChet()).toMatchObject({ ok: true, result: { manually_stopped: false } });
+  [path, init] = fetch.mock.calls.at(-1)!;
+  expect(path).toBe("/api/v1/chet/start");
+  expect(init?.method).toBe("POST");
+  // A refusal keeps its code for the page to word.
+  respond({ ok: false, error: { code: "chet_settings_unavailable", message: "unreadable" } }, 503);
+  expect(await startChet()).toMatchObject({
+    ok: false,
+    error: { code: "chet_settings_unavailable" },
+  });
 });
 
 it("posts the ID with the request and reads only the two registrations", async () => {
@@ -251,4 +308,27 @@ it("posts the ID with the request and reads only the two registrations", async (
   expect(response).toEqual({ ok: true, result: "existing" });
   respond({ ok: true, result: { registration: "maybe" } });
   expect((await submitChetInput("id-1", { text: "hi", context: null })).ok).toBe(false);
+});
+it("reads the new-session token only as a string and posts it only when asked", async () => {
+  const status = {
+    generation: null,
+    preparing: [],
+    queued: [],
+    working: [],
+    history_write_failed: false,
+    start_problem: { code: "start_failed" },
+    manually_stopped: false,
+  };
+  respond({ ok: true, result: { ...status, fresh_start_token: 7 } });
+  const ignored = await fetchChetStatus();
+  expect(ignored.ok && "fresh_start_token" in ignored.result).toBe(false);
+  respond({ ok: true, result: { ...status, fresh_start_token: "tok" } });
+  expect(await fetchChetStatus()).toMatchObject({ ok: true, result: { fresh_start_token: "tok" } });
+  let fetch = respond({ ok: true, result: { ...status, generation: "g" } });
+  await startChet("tok");
+  expect(JSON.parse(String(fetch.mock.calls.at(-1)![1]?.body))).toEqual({ new_session_for: "tok" });
+  // The ordinary start keeps retrying the earlier session.
+  fetch = respond({ ok: true, result: { ...status, generation: "g" } });
+  await startChet();
+  expect(fetch.mock.calls.at(-1)![1]?.body).toBeUndefined();
 });

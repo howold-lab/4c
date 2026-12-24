@@ -4,7 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { ChetComposer } from "./ChetComposer";
-import { setComposerSendKey } from "../../stores/composerSendKey";
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
@@ -19,7 +18,6 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
-  setComposerSendKey("mod_enter");
 });
 
 const render = (onSend: () => void) =>
@@ -47,39 +45,19 @@ const press = (init: KeyboardEventInit) =>
       );
   });
 
-it("enter preference: bare Enter sends, Shift+Enter and Alt+Enter do not", async () => {
-  setComposerSendKey("enter");
+it("sends on bare Enter and Ctrl/Cmd+Enter, while Shift+Enter and Alt+Enter keep a new line", async () => {
   const onSend = vi.fn();
   await render(onSend);
   await press({ shiftKey: true });
   await press({ altKey: true });
   expect(onSend).not.toHaveBeenCalled();
   await press({});
-  expect(onSend).toHaveBeenCalledTimes(1);
+  await press({ ctrlKey: true });
+  await press({ metaKey: true });
+  expect(onSend).toHaveBeenCalledTimes(3);
 });
 
-it("applies the in-page value even when persisting to storage fails", async () => {
-  const onSend = vi.fn();
-  await render(onSend);
-  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-    throw new Error("quota");
-  });
-  try {
-    await act(async () => setComposerSendKey("enter"));
-    await press({});
-    expect(onSend).toHaveBeenCalledTimes(1);
-  } finally {
-    write.mockRestore();
-  }
-});
-
-it("mirrors the preference in the textarea title", async () => {
-  const onSend = vi.fn();
-  await render(onSend);
-  expect(host.querySelector("textarea")!.title).toBe("chet.composer.sendHint");
-  await act(async () => root.unmount());
-  setComposerSendKey("enter");
-  root = createRoot(host);
-  await render(onSend);
+it("shows the Enter-to-send hint in the textarea title", async () => {
+  await render(vi.fn());
   expect(host.querySelector("textarea")!.title).toBe("chat:sendKeyEnter");
 });

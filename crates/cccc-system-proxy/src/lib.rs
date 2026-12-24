@@ -7,6 +7,7 @@
 pub enum Proxy {
     Direct,
     Http { host: String, port: u16 },
+    Socks { host: String, port: u16 },
     Unavailable,
 }
 

@@ -5,10 +5,11 @@
   mix-blend-mode: normal;
 }
 ::view-transition-old(chat-messages) {
-  animation: chat-view-leave 130ms ease-in both;
+  animation: chat-view-leave var(--motion-duration-fast) var(--motion-ease-exit) both;
 }
 ::view-transition-new(chat-messages) {
-  animation: chat-view-arrive 240ms cubic-bezier(0.2, 0.8, 0.2, 1) 90ms both;
+  animation: chat-view-arrive var(--motion-duration-medium) var(--motion-ease-decelerate)
+    var(--motion-duration-instant) both;
 }
 @keyframes chat-view-leave {
   to {

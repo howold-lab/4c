@@ -34,6 +34,7 @@ vi.mock("./codexVoiceMedia", () => ({
   applyOutputDevice: async () => {},
   captureMicrophone: fixture.capture,
   createClientSessionId: () => "isolated-client",
+  microphoneNeedsSecureContext: () => false,
   waitForIceGathering: async () => {},
   waitForDataChannelOpen: async () => {},
 }));
@@ -83,12 +84,15 @@ it("keeps cancellation available while the next owned-call input awaits ACP admi
       }
     },
   );
+  // A call from the voice entry comes back with the agent it was started with.
   const call = {
     generation: "owned-call",
     analyst_generation: "acp-analyst",
     mode: "assistant",
     connected: false,
     voice: "cove",
+    target: { kind: "chet", name: "Chet" },
+    target_revision: 1,
   };
   fixture.analyst = {
     generation: "acp-analyst",

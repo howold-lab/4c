@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { CodexVoiceAnalystModal } from "../../components/modals/CodexVoiceAnalystModal";
 import { useCodexVoiceSessionController } from "./useCodexVoiceSessionController";
-import { chetConversationStub } from "../chet/chetTestSupport";
+import { chetConversationStub, chetPanelSettingsProps } from "../chet/chetTestSupport";
 
 const fixture = vi.hoisted(() => ({
   active: vi.fn(),
@@ -15,6 +15,7 @@ const fixture = vi.hoisted(() => ({
     callbacks: {
       onPhase(value: string): void;
       onCall(value: unknown): void;
+      onAnalystError(code: string): void;
       onError(code: string, providerCode?: string, recoveryOwners?: string[]): void;
       onAnalyst(value: unknown): void;
     };
@@ -147,6 +148,7 @@ function App() {
     <>
       <audio ref={current.audioRef} />
       <CodexVoiceAnalystModal
+        {...chetPanelSettingsProps()}
         chet={chetConversationStub()}
         isOpen
         isDark={false}
@@ -182,14 +184,15 @@ afterEach(async () => {
 });
 const mount = () => act(async () => root.render(<App />));
 
-it("offers the process record review only beside the error that named its owners", async () => {
+it("keeps process recovery tied to its call error and out of the Chet console", async () => {
   await mount();
   await act(async () => current.start());
   const callbacks = fixture.sessions[0].callbacks;
   await act(async () => callbacks.onError("codex_voice_recovery_pending", undefined, ["web"]));
   expect(current.error).toBe("codexVoiceRecoveryRecordsPending");
   expect(current.recoveryOwners).toEqual(["web"]);
-  expect(host.textContent).toContain("codexVoiceReviewRecoveryRecords");
+  expect(host.textContent).not.toContain("codexVoiceRecoveryRecordsPending");
+  expect(host.textContent).not.toContain("codexVoiceReviewRecoveryRecords");
   await act(async () => callbacks.onError("provider_error"));
   expect(current.recoveryOwners).toEqual([]);
   expect(host.textContent).not.toContain("codexVoiceReviewRecoveryRecords");
@@ -224,17 +227,44 @@ it("reports an initial status read failure without inventing an execution error 
   expect(fixture.sessions).toHaveLength(0);
 });
 
-it("does not clear a genuine cancel error when a status read succeeds", async () => {
+it("retains a snapshot on a failed read and clears only that failure after recovery", async () => {
+  await mount();
+  fixture.active.mockResolvedValue(failure);
+  await act(async () => current.refresh(false));
+  expect(current.analyst?.last_result).toBe("last result");
+  expect(current.error).toBe("");
+  expect(current.refreshError).toBe("codexVoiceStatusStale");
+  fixture.active.mockResolvedValue(snapshot("recovered"));
+  await act(async () => current.refresh(false));
+  expect(current.analyst?.last_result).toBe("recovered");
+  expect(current.refreshError).toBe("");
+});
+
+it("keeps Chet control errors across call errors and status refreshes", async () => {
   await mount();
   fixture.cancel.mockResolvedValue({
     ok: false,
     error: { code: "analyst_turn_failed", message: "fixture cancel failed" },
   });
   await act(async () => current.cancelInvestigation());
-  const operationError = current.error;
-  expect(operationError).not.toBe("");
+  expect(current.analystError).toBe("codexVoiceErrors.analyst_turn_failed");
+  expect(current.error).toBe("");
   await act(async () => current.refresh(false));
-  expect(current.error).toBe(operationError);
+  expect(current.analystError).toBe("codexVoiceErrors.analyst_turn_failed");
+
+  await act(async () => current.start());
+  const callbacks = fixture.sessions[0].callbacks;
+  await act(async () => callbacks.onError("event_stream_disconnected"));
+  expect(current.error).toBe("codexVoiceErrors.event_stream_disconnected");
+  expect(current.analystError).toBe("codexVoiceErrors.analyst_turn_failed");
+  await act(async () => callbacks.onAnalystError("cancel_failed"));
+  expect(current.analystError).toBe("codexVoiceErrors.cancel_failed");
+  expect(current.error).toBe("codexVoiceErrors.event_stream_disconnected");
+  await act(async () => current.clearError());
+  expect(current.error).toBe("");
+  expect(current.analystError).toBe("codexVoiceErrors.cancel_failed");
+  await act(async () => current.clearAnalystError());
+  expect(current.analystError).toBe("");
 });
 
 it("publishes slow reads during continuous focus and coalesces one subsequent read", async () => {
@@ -335,7 +365,7 @@ it("does not let a slow status read replace the ACP queue accepted by a later co
   await mount();
   await act(async () =>
     [...host.querySelectorAll("button")]
-      .find((b) => b.textContent === "codexVoiceShowAnalyst")!
+      .find((b) => b.getAttribute("aria-label") === "codexVoiceShowAnalyst")!
       .click(),
   );
   const pending = deferred<ReturnType<typeof snapshot>>();
@@ -380,7 +410,7 @@ it("recovers the controller's failed read while ordinary ACP snapshots keep arri
   await mount();
   await act(async () =>
     [...host.querySelectorAll("button")]
-      .find((button) => button.textContent === "codexVoiceShowAnalyst")!
+      .find((button) => button.getAttribute("aria-label") === "codexVoiceShowAnalyst")!
       .click(),
   );
   fixture.active.mockResolvedValue(failure);
@@ -415,6 +445,44 @@ it("names an unconfirmed reset and refreshes the Voice status instead of retryin
   });
   expect(started).toBe(false);
   expect(fixture.reset).toHaveBeenCalledOnce();
-  expect(current.error).toBe("codexVoiceErrors.codex_voice_reset_recovery_pending");
+  expect(current.analystError).toBe("codexVoiceErrors.codex_voice_reset_recovery_pending");
+  expect(current.error).toBe("");
   expect(fixture.active.mock.calls.length).toBeGreaterThan(reads);
+});
+
+it("keeps another window's member call current without a Chet session until that call ends", async () => {
+  const memberCall = (actor: string) => ({
+    ...snapshot(),
+    result: {
+      ...snapshot().result,
+      analyst: null,
+      call: {
+        generation: "peer-call",
+        analyst_generation: null,
+        mode: "assistant" as const,
+        voice: "cove",
+        connected: true,
+        target: { kind: "member" as const, group_id: "g", actor_id: actor, name: actor },
+        target_revision: actor === "alpha" ? 1 : 2,
+      },
+    },
+  });
+  const ended = { ...snapshot(), result: { ...snapshot().result, analyst: null, call: null } };
+  fixture.active.mockResolvedValue(memberCall("alpha"));
+  await mount();
+  expect(current.call?.target).toMatchObject({ actor_id: "alpha" });
+  expect(current.owned).toBe(false);
+
+  // The other window switches the member, then hangs up; this window gets no focus event.
+  fixture.active.mockResolvedValue(memberCall("beta"));
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(current.call?.target).toMatchObject({ actor_id: "beta" });
+  fixture.active.mockResolvedValue(ended);
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(current.call).toBeNull();
+
+  // With no call and no Chet session, this window stops reading.
+  const reads = fixture.active.mock.calls.length;
+  await act(async () => vi.advanceTimersByTimeAsync(30000));
+  expect(fixture.active).toHaveBeenCalledTimes(reads);
 });

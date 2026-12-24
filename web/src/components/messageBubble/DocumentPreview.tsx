@@ -13,13 +13,18 @@ import { toolbarIconKey } from "../ui/toolbarKey";
 import {
   HTML_PREVIEW_BYTES,
   DOCUMENT_PREVIEW_BYTES,
+  isDocumentMissingError,
   isPdfDocument,
   readDocumentText,
   type DocumentText,
 } from "./documentText";
 import { isModifiedClick } from "./messageMedia";
 
-type TextState = DocumentText | { status: "loading" } | { status: "failed" };
+type TextState =
+  | DocumentText
+  | { status: "loading" }
+  | { status: "failed" }
+  | { status: "missing" };
 
 const statusClass = "px-4 py-6 text-center text-sm text-[var(--color-text-secondary)]";
 
@@ -77,32 +82,46 @@ function PdfPreview({
   href,
   title,
   failedText,
+  missingText,
+  onMissingChange,
 }: {
   href: string;
   title: string;
   failedText: string;
+  missingText?: string;
+  onMissingChange?: (missing: boolean) => void;
 }) {
   const { t } = useTranslation(["chat", "common"]);
-  const [state, setState] = useState<{ href: string; status: "checking" | "ready" | "failed" }>({
-    href,
-    status: "checking",
-  });
+  const [state, setState] = useState<{
+    href: string;
+    status: "checking" | "ready" | "failed" | "missing";
+  }>({ href, status: "checking" });
   useEffect(() => {
     const controller = new AbortController();
     setState({ href, status: "checking" });
+    onMissingChange?.(false);
     isPdfDocument(href, controller.signal).then(
       (pdf) => {
         if (!controller.signal.aborted) setState({ href, status: pdf ? "ready" : "failed" });
       },
-      () => {
-        if (!controller.signal.aborted) setState({ href, status: "failed" });
+      (error) => {
+        if (controller.signal.aborted) return;
+        const missing = isDocumentMissingError(error);
+        setState({ href, status: missing ? "missing" : "failed" });
+        if (missing) onMissingChange?.(true);
       },
     );
     return () => controller.abort();
-  }, [href]);
+  }, [href, onMissingChange]);
 
   if (state.href !== href || state.status === "checking")
     return <p className={statusClass}>{t("common:loading")}</p>;
+  if (state.status === "missing")
+    return (
+      <p role="alert" className={statusClass}>
+        {missingText || failedText}
+      </p>
+    );
   if (state.status === "failed")
     return (
       <p role="alert" className={statusClass}>
@@ -120,6 +139,8 @@ function TextPreview({
   title,
   isDark,
   failedText,
+  missingText,
+  onMissingChange,
   actionsTarget,
   toggleButtonClassName = toolbarIconKey,
   toggleIconClassName = "h-3.5 w-3.5",
@@ -129,6 +150,8 @@ function TextPreview({
   title: string;
   isDark: boolean;
   failedText: string;
+  missingText?: string;
+  onMissingChange?: (missing: boolean) => void;
   actionsTarget?: HTMLElement | null;
   toggleButtonClassName?: string;
   toggleIconClassName?: string;
@@ -139,6 +162,7 @@ function TextPreview({
   useEffect(() => {
     const controller = new AbortController();
     setState({ status: "loading" });
+    onMissingChange?.(false);
     readDocumentText(
       href,
       controller.signal,
@@ -147,14 +171,23 @@ function TextPreview({
       (result) => {
         if (!controller.signal.aborted) setState(result);
       },
-      () => {
-        if (!controller.signal.aborted) setState({ status: "failed" });
+      (error) => {
+        if (controller.signal.aborted) return;
+        const missing = isDocumentMissingError(error);
+        setState({ status: missing ? "missing" : "failed" });
+        if (missing) onMissingChange?.(true);
       },
     );
     return () => controller.abort();
-  }, [href, kind]);
+  }, [href, kind, onMissingChange]);
 
   if (state.status === "loading") return <p className={statusClass}>{t("common:loading")}</p>;
+  if (state.status === "missing")
+    return (
+      <p role="alert" className={statusClass}>
+        {missingText || failedText}
+      </p>
+    );
   if (state.status === "failed")
     return (
       <p role="alert" className={statusClass}>
@@ -232,6 +265,8 @@ export function DocumentPreview({
   title,
   isDark,
   failedText,
+  missingText,
+  onMissingChange,
   actionsTarget,
   toggleButtonClassName,
   toggleIconClassName,
@@ -241,13 +276,27 @@ export function DocumentPreview({
   title: string;
   isDark: boolean;
   failedText: string;
+  /** 文件返回 404/410 缺失时的提示，不承诺仍可下载；未传时沿用 failedText。 */
+  missingText?: string;
+  /** 文件已确认 404/410 缺失时通知外层隐藏无效下载入口。 */
+  onMissingChange?: (missing: boolean) => void;
   /** A visible host's title-bar slot; null keeps a hidden tab's control out of it. */
   actionsTarget?: HTMLElement | null;
   /** Match the host toolbar's existing key and icon sizes. */
   toggleButtonClassName?: string;
   toggleIconClassName?: string;
 }) {
-  if (kind === "pdf") return <PdfPreview href={href} title={title} failedText={failedText} />;
+  if (kind === "pdf") {
+    return (
+      <PdfPreview
+        href={href}
+        title={title}
+        failedText={failedText}
+        missingText={missingText}
+        onMissingChange={onMissingChange}
+      />
+    );
+  }
   return (
     <TextPreview
       key={JSON.stringify([kind, href])}
@@ -256,6 +305,8 @@ export function DocumentPreview({
       title={title}
       isDark={isDark}
       failedText={failedText}
+      missingText={missingText}
+      onMissingChange={onMissingChange}
       toggleButtonClassName={toggleButtonClassName}
       toggleIconClassName={toggleIconClassName}
       actionsTarget={actionsTarget}

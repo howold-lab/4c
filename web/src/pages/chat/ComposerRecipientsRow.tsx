@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 
 import { CloseIcon } from "../../components/Icons";
 import { ScrollFade } from "../../components/ScrollFade";
-import type { Actor } from "../../types";
+import { useActorDisplayNameMap } from "../../hooks/useActorDisplayName";
+import type { Actor, SharedGroupPerson, SharedGroupAgent } from "../../types";
 import { classNames } from "../../utils/classNames";
 import { CHET_SELECTOR } from "../../utils/chetIdentity";
 import { RecipientPopover } from "./RecipientPopover";
@@ -15,6 +16,9 @@ interface ComposerRecipientsRowProps {
   selectedGroupId: string;
   busy: string;
   actors: Actor[];
+  sharedPeople?: SharedGroupPerson[];
+  sharedAgents?: SharedGroupAgent[];
+  sharedNames?: ReadonlyMap<string, string>;
   allowChet?: boolean;
   selectedGroupActorsHydrating?: boolean;
   toTokens: string[];
@@ -29,6 +33,9 @@ export function ComposerRecipientsRow({
   selectedGroupId,
   busy,
   actors,
+  sharedPeople = [],
+  sharedAgents = [],
+  sharedNames,
   allowChet = false,
   selectedGroupActorsHydrating,
   toTokens,
@@ -37,42 +44,117 @@ export function ComposerRecipientsRow({
   onClearRecipients,
 }: ComposerRecipientsRowProps) {
   const { t } = useTranslation("chat");
+  const names = useActorDisplayNameMap(actors);
+  const sharedChat = !!sharedNames;
+  const local = sharedChat ? actors.filter((a) => a.enabled !== false && !a.internal_kind) : actors;
+  const selectors = [
+    "@all",
+    "@foreman",
+    "@peers",
+    ...(allowChet || toTokens.includes(CHET_SELECTOR) ? [CHET_SELECTOR] : []),
+  ];
+  const remoteIds = new Set(sharedAgents.map((agent) => agent.id));
+  // Keep this device's shortcuts in reach even when many other people join.
+  // Remote agents picked from the drawer or @ menu stay visible until deselected.
+  const otherRecipients = sharedNames
+    ? toTokens
+        .filter(
+          (id) =>
+            !id.startsWith("user:") && !selectors.includes(id) && !local.some((a) => a.id === id),
+        )
+        .map((id) => ({ id, name: sharedNames.get(id) || id }))
+    : sharedPeople.flatMap(({ handle, name }) =>
+        sharedAgents
+          .filter((a) => a.handle === handle)
+          .map((a) => ({ id: a.id, name: [a.title || a.id, name || handle].join(" · ") })),
+      );
   const popover = useRecipientPopover({ isSmallScreen });
+  const row = useRef<HTMLDivElement | null>(null);
   const lastSelected = useRef<HTMLButtonElement | null>(null);
   const fadeWidth = 20;
   useLayoutEffect(() => {
-    const button = lastSelected.current;
+    if (sharedChat && toTokens.length === 0) {
+      const port = row.current?.querySelector<HTMLElement>(".composer-recipient-scroll");
+      if (port) port.scrollLeft = 0;
+      lastSelected.current = null;
+      return;
+    }
+    // Selecting from the members panel can put the new recipient offscreen.
+    const button =
+      lastSelected.current ??
+      (toTokens.length === 1
+        ? row.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
+        : null);
     lastSelected.current = null;
     if (!button?.isConnected || button.getAttribute("aria-pressed") !== "true") return;
     const scrollPort = button.closest<HTMLElement>(".composer-recipient-scroll");
-    if (!scrollPort || scrollPort.scrollWidth <= scrollPort.clientWidth) return;
-    const viewport = scrollPort.getBoundingClientRect();
-    const target = button.getBoundingClientRect();
-    // A newly shown clear button can shrink this viewport after the click.
-    // Move only this scroll port, and leave room for its faded edge.
-    if (target.left < viewport.left) {
-      const margin =
-        target.width > viewport.width
-          ? fadeWidth
-          : Math.min(fadeWidth, viewport.width - target.width);
-      scrollPort.scrollLeft -= viewport.left - target.left + margin;
-    } else if (target.width <= viewport.width && target.right > viewport.right) {
-      const margin = Math.min(fadeWidth, viewport.width - target.width);
-      scrollPort.scrollLeft += target.right - viewport.right + margin;
-    }
-  }, [toTokens]);
+    if (!scrollPort) return;
+    const reveal = () => {
+      if (scrollPort.scrollWidth <= scrollPort.clientWidth) return;
+      const viewport = scrollPort.getBoundingClientRect();
+      const target = button.getBoundingClientRect();
+      // A newly shown clear button can shrink this viewport after the click.
+      // Move only this scroll port, and leave room for its faded edge.
+      if (target.left < viewport.left) {
+        const margin =
+          target.width > viewport.width
+            ? fadeWidth
+            : Math.min(fadeWidth, viewport.width - target.width);
+        scrollPort.scrollLeft -= viewport.left - target.left + margin;
+      } else if (target.width <= viewport.width && target.right > viewport.right) {
+        const margin = Math.min(fadeWidth, viewport.width - target.width);
+        scrollPort.scrollLeft += target.right - viewport.right + margin;
+      }
+    };
+    reveal();
+    if (toTokens.length !== 1 || typeof ResizeObserver === "undefined") return;
+    const resize = new ResizeObserver(reveal);
+    resize.observe(scrollPort);
+    return () => resize.disconnect();
+  }, [sharedChat, toTokens]);
   const actorChipDisabled = !selectedGroupId || busy === "send" || !!selectedGroupActorsHydrating;
   const chipBaseClass =
     "touch-target-sm flex h-6 flex-shrink-0 items-center justify-center whitespace-nowrap rounded-lg border px-2 text-xs font-medium leading-none transition-all sm:px-2.5 sm:text-xs";
   const chipActiveClass =
-    "border-[var(--glass-accent-border)] bg-[var(--glass-accent-bg)] text-[var(--color-text-primary)] shadow-none";
+    "border-[var(--preview-selected-border)] bg-[var(--preview-selected-bg)] text-[var(--color-text-primary)] shadow-none";
   const chipInactiveClass =
     "border-transparent bg-transparent text-[var(--color-text-tertiary)] hover:bg-[var(--glass-tab-bg-hover)] hover:text-[var(--color-text-primary)]";
+  function toggle(token: string, button: HTMLButtonElement, active: boolean) {
+    lastSelected.current = active ? null : button;
+    if (sharedChat) popover.hide();
+    onToggleRecipient(token);
+  }
+  const otherButtons = otherRecipients.map(({ id, name }) => {
+    const active = toTokens.includes(id);
+    return (
+      <button
+        key={id}
+        type="button"
+        className={classNames(chipBaseClass, active ? chipActiveClass : chipInactiveClass)}
+        onClick={(event) => toggle(id, event.currentTarget, active)}
+        disabled={actorChipDisabled}
+        aria-pressed={active}
+        aria-label={sharedNames ? t("sharedChat.remove", { name: "@" + name }) : undefined}
+        title={name || id}
+      >
+        {sharedNames ? (
+          <>
+            <span className="max-w-48 truncate">@{name}</span>
+            <CloseIcon size={12} aria-hidden="true" />
+          </>
+        ) : (
+          id
+        )}
+      </button>
+    );
+  });
   return (
     <div
       role="group"
       aria-label={t("to", "To")}
+      ref={row}
       data-composer-recipient-row
+      data-shared-chat={sharedChat ? "" : undefined}
       className="relative flex items-center gap-2 px-3 py-1"
     >
       <ScrollFade
@@ -103,12 +185,7 @@ export function ComposerRecipientsRow({
                 <CloseIcon size={12} aria-hidden="true" />
               </button>
             ))}
-            {[
-              "@all",
-              "@foreman",
-              "@peers",
-              ...(allowChet || toTokens.includes(CHET_SELECTOR) ? [CHET_SELECTOR] : []),
-            ].map((token) => {
+            {selectors.map((token) => {
               const active = toTokens.includes(token);
               const target = popover.selectorTarget(token);
               return (
@@ -118,10 +195,7 @@ export function ComposerRecipientsRow({
                     chipBaseClass,
                     active ? chipActiveClass : chipInactiveClass,
                   )}
-                  onClick={(event) => {
-                    lastSelected.current = active ? null : event.currentTarget;
-                    onToggleRecipient(token);
-                  }}
+                  onClick={(event) => toggle(token, event.currentTarget, active)}
                   onMouseEnter={(event) => popover.show(target, event.currentTarget)}
                   onMouseLeave={popover.scheduleHide}
                   onFocus={(event) => popover.show(target, event.currentTarget)}
@@ -129,13 +203,26 @@ export function ComposerRecipientsRow({
                   disabled={!selectedGroupId || busy === "send"}
                   aria-pressed={active}
                 >
-                  <span className="truncate">{token}</span>
+                  <span className="truncate">
+                    {sharedNames && active && token === "@all"
+                      ? t("sharedChat.everyone", { count: local.length + sharedAgents.length })
+                      : token}
+                  </span>
                 </button>
               );
             })}
-            {actors.map((actor) => {
+            {!sharedChat && otherButtons}
+            {local.map((actor) => {
               const id = String(actor.id || "");
               if (!id) return null;
+              const name = sharedNames?.get(id) || names.get(id) || id;
+              const label = sharedChat
+                ? name.startsWith("@")
+                  ? name
+                  : "@" + name
+                : remoteIds.has(name)
+                  ? id
+                  : name;
               const active = toTokens.includes(id);
               const target = popover.actorTarget(actor);
               return (
@@ -145,10 +232,7 @@ export function ComposerRecipientsRow({
                     chipBaseClass,
                     active ? chipActiveClass : chipInactiveClass,
                   )}
-                  onClick={(event) => {
-                    lastSelected.current = active ? null : event.currentTarget;
-                    onToggleRecipient(id);
-                  }}
+                  onClick={(event) => toggle(id, event.currentTarget, active)}
                   onMouseEnter={(event) => popover.show(target, event.currentTarget)}
                   onMouseLeave={popover.scheduleHide}
                   onFocus={(event) => popover.show(target, event.currentTarget)}
@@ -156,10 +240,11 @@ export function ComposerRecipientsRow({
                   disabled={actorChipDisabled}
                   aria-pressed={active}
                 >
-                  <span className="truncate">{actor.title || id}</span>
+                  <span className="truncate">{label}</span>
                 </button>
               );
             })}
+            {sharedChat && otherButtons}
           </div>
         </div>
       </ScrollFade>

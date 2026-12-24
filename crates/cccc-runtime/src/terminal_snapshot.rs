@@ -1,7 +1,8 @@
-use crate::terminal_program_status::{TerminalProgramReport, TerminalProgramState};
+use crate::terminal_program_status::TerminalProgramReport;
 use crate::terminal_query_responder::{TerminalQueryReply, TerminalQueryResponder};
 use crate::terminal_sequence_tracker::TerminalSequenceTracker;
-use retach::screen::{AnsiRenderer, Screen};
+use cccc_contracts::group_terminal::GroupTerminalScreen;
+use retach::screen::{AnsiRenderer, Row, Screen};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 const SNAPSHOT_SCROLLBACK_LINES: usize = 512;
@@ -49,6 +50,40 @@ impl TerminalStateMirror {
     }
 
     pub(crate) fn process(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
+        self.process_output(data, None)
+    }
+
+    pub(crate) fn process_displayed(
+        &mut self,
+        data: &[u8],
+        previous: &mut Vec<String>,
+    ) -> (Vec<Vec<u8>>, String, bool) {
+        let mut displayed = Vec::new();
+        let mut responses = Vec::new();
+        let mut gap = false;
+        // Drain newly scrolled rows before a burst can fill the emulator's
+        // retained scrollback. Control sequences can scroll many rows at once.
+        for chunk in data.chunks(SNAPSHOT_SCROLLBACK_LINES / 2) {
+            let previous_count = displayed.len();
+            responses.extend(self.process_output(chunk, Some(&mut displayed)));
+            gap |= displayed.len() - previous_count >= SNAPSHOT_SCROLLBACK_LINES;
+        }
+        if let Some(current) = self.visible_text() {
+            for (index, text) in current.iter().enumerate() {
+                if !text.is_empty() && previous.get(index) != Some(text) {
+                    displayed.push(text.clone());
+                }
+            }
+            *previous = current;
+        }
+        (responses, displayed.join("\n"), gap)
+    }
+
+    fn process_output(
+        &mut self,
+        data: &[u8],
+        mut displayed: Option<&mut Vec<String>>,
+    ) -> Vec<Vec<u8>> {
         if data.is_empty() {
             return Vec::new();
         }
@@ -79,7 +114,11 @@ impl TerminalStateMirror {
         let mut responses = Vec::new();
         let mut start = 0;
         for response in query_responses {
-            self.process_screen_segment(&data[start..response.end_offset], &mut responses);
+            self.process_screen_segment(
+                &data[start..response.end_offset],
+                &mut responses,
+                displayed.as_deref_mut(),
+            );
             match response.reply {
                 TerminalQueryReply::Bytes(data) => responses.push(data),
                 TerminalQueryReply::PrivateCursorPosition if self.emulator_enabled => {
@@ -90,11 +129,16 @@ impl TerminalStateMirror {
             }
             start = response.end_offset;
         }
-        self.process_screen_segment(&data[start..], &mut responses);
+        self.process_screen_segment(&data[start..], &mut responses, displayed);
         responses
     }
 
-    fn process_screen_segment(&mut self, data: &[u8], responses: &mut Vec<Vec<u8>>) {
+    fn process_screen_segment(
+        &mut self,
+        data: &[u8],
+        responses: &mut Vec<Vec<u8>>,
+        displayed: Option<&mut Vec<String>>,
+    ) {
         if data.is_empty() || !self.emulator_enabled {
             return;
         }
@@ -103,7 +147,7 @@ impl TerminalStateMirror {
             self.emulator_enabled = false;
             return;
         }
-        responses.extend(self.take_responses_and_discard_side_effects());
+        responses.extend(self.take_responses_and_discard_side_effects(displayed));
     }
 
     fn process_fallback_screen_segment(&mut self, data: &[u8], responses: &mut Vec<Vec<u8>>) {
@@ -111,7 +155,7 @@ impl TerminalStateMirror {
             return;
         }
         if catch_unwind(AssertUnwindSafe(|| self.screen.process(data))).is_ok() {
-            responses.extend(self.take_responses_and_discard_side_effects());
+            responses.extend(self.take_responses_and_discard_side_effects(None));
         }
     }
 
@@ -142,47 +186,12 @@ impl TerminalStateMirror {
         (self.cols, self.rows)
     }
 
-    pub(crate) fn program_report(&self) -> Option<TerminalProgramReport> {
-        let report = self.queries.program_report();
-        if matches!(
-            report.map(|item| item.state),
-            None | Some(TerminalProgramState::Idle | TerminalProgramState::Done)
-        ) && self.claude_background_agent_active()
-        {
-            return Some(TerminalProgramReport {
-                state: TerminalProgramState::Working,
-                waiting_for: None,
-            });
-        }
-        report
+    pub(crate) fn codex_input_ready(&self) -> bool {
+        self.queries.codex_input_ready()
     }
 
-    /// Claude Code can report OSC 7501 `done`/`idle` (or omit child task status)
-    /// when its foreground turn pauses while background subagents are still
-    /// running. Detect its live footer/agent-list indicators on the visible
-    /// screen without matching arbitrary transcript prose.
-    fn claude_background_agent_active(&self) -> bool {
-        if !self.emulator_enabled {
-            return false;
-        }
-        let rows: Vec<String> = self.screen.visible_rows().map(|row| row.text()).collect();
-        let bottom_start = rows.len().saturating_sub(20);
-        for (index, raw) in rows.iter().enumerate() {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if is_claude_running_local_agent_row(trimmed) {
-                return true;
-            }
-            if index >= bottom_start
-                && (is_claude_active_footer_row(trimmed)
-                    || is_claude_waiting_background_agents_row(trimmed))
-            {
-                return true;
-            }
-        }
-        false
+    pub(crate) fn program_report(&self) -> Option<TerminalProgramReport> {
+        self.queries.program_report()
     }
 
     /// Kilo's native session composer has a padded edit row and shows the
@@ -229,8 +238,39 @@ impl TerminalStateMirror {
     }
 
     pub(crate) fn visible_text(&self) -> Option<Vec<String>> {
-        self.emulator_enabled
-            .then(|| self.screen.visible_rows().map(|row| row.text()).collect())
+        self.emulator_enabled.then(|| {
+            self.screen
+                .visible_rows()
+                .map(|row| self.displayed_row(row))
+                .collect()
+        })
+    }
+
+    fn displayed_row(&self, row: &Row) -> String {
+        let mut text = String::new();
+        for glyph in row.graphemes() {
+            if self.screen.resolve_style(glyph.style_id).hidden {
+                for _ in 0..glyph.width {
+                    text.push(' ');
+                }
+            } else {
+                text.push(glyph.c);
+                text.extend(glyph.combining.iter().copied());
+            }
+        }
+        text.trim_end_matches(' ').to_owned()
+    }
+
+    pub(crate) fn visible_screen(&self) -> Option<GroupTerminalScreen> {
+        Some(GroupTerminalScreen {
+            rows: self.visible_text()?,
+            cursor: self.screen.cursor_position(),
+            alternate_screen: self.sequences.alternate_screen(),
+        })
+    }
+
+    pub(crate) fn application_cursor_keys(&self) -> bool {
+        self.emulator_enabled && self.screen.modes().cursor_key_mode
     }
 
     pub(crate) fn clear(&mut self) {
@@ -280,11 +320,23 @@ impl TerminalStateMirror {
         })
     }
 
-    fn take_responses_and_discard_side_effects(&mut self) -> Vec<Vec<u8>> {
+    fn take_responses_and_discard_side_effects(
+        &mut self,
+        displayed: Option<&mut Vec<String>>,
+    ) -> Vec<Vec<u8>> {
         let responses = self.screen.take_responses();
         self.screen.take_passthrough();
         self.screen.take_queued_notifications();
-        self.screen.discard_pending_scrollback();
+        if let Some(displayed) = displayed {
+            displayed.extend(
+                self.screen
+                    .take_pending_scrollback()
+                    .into_iter()
+                    .map(|row| self.displayed_row(&row)),
+            );
+        } else {
+            self.screen.discard_pending_scrollback();
+        }
         responses
     }
 }
@@ -294,50 +346,6 @@ fn supported_size(cols: u16, rows: u16) -> bool {
         && rows <= MAX_MIRROR_ROWS
         && usize::from(cols).saturating_mul(usize::from(rows) + SNAPSHOT_SCROLLBACK_LINES)
             <= MAX_MIRROR_CELLS
-}
-
-fn is_claude_active_footer_row(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    if !lower.contains("· esc to interrupt") && !lower.contains("esc to interrupt ·") {
-        return false;
-    }
-    lower.contains("background task")
-        || lower.contains("agent")
-        || lower.contains("bypass permissions")
-        || lower.contains("shift+tab")
-        || lower.contains("to manage")
-        || lower.contains("accept edits")
-        || lower.contains("plan mode")
-}
-
-fn is_claude_running_local_agent_row(line: &str) -> bool {
-    let starts_with_bullet = line.starts_with('○')
-        || line.starts_with('●')
-        || line.starts_with('⚙')
-        || line.starts_with("local_agent (");
-    if !starts_with_bullet {
-        return false;
-    }
-    line.contains("local_agent (") && (line.contains("· running ·") || line.ends_with("· running"))
-}
-
-fn is_claude_waiting_background_agents_row(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix(|ch: char| !ch.is_ascii_alphanumeric()) else {
-        return false;
-    };
-    let rest = rest.trim_start();
-    let Some(after_waiting) = rest.strip_prefix("Waiting for ") else {
-        return false;
-    };
-    let digits = after_waiting
-        .bytes()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    if digits == 0 {
-        return false;
-    }
-    let tail = &after_waiting[digits..];
-    tail == " background agent to finish" || tail == " background agents to finish"
 }
 
 #[cfg(test)]

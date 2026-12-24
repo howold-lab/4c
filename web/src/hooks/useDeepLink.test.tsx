@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
-import { act, useEffect, useRef, useState } from "react";
+import { act, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { useDeepLink } from "./useDeepLink";
-import type { GroupMeta } from "../types";
+import { PendingJumpNotice } from "../components/modals/PendingJumpNotice";
+import type { Actor, GroupMeta } from "../types";
 import { apiJson } from "../services/api/base";
 import {
   finishWorkspaceNavigation,
@@ -12,6 +13,8 @@ import {
   useWorkspaceNavigation,
 } from "../stores/workspaceNavigation";
 import { useUIStore } from "../stores/useUIStore";
+import { setRefreshGroupsInFlight } from "../stores/groupStoreCore";
+import { useModalStore } from "../stores/useModalStore";
 import { receivePushTargets } from "../features/pushNotifications/navigation";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const translate = vi.hoisted(
@@ -25,8 +28,10 @@ const serviceWorkerDescriptor = Object.getOwnPropertyDescriptor(navigator, "serv
 afterEach(async () => {
   await act(async () => root.unmount());
   vi.mocked(apiJson).mockReset();
+  setRefreshGroupsInFlight(null);
   window.history.replaceState({}, "", "/");
   useWorkspaceNavigation.setState({ owners: new Set(), pending: null });
+  useModalStore.setState(useModalStore.getInitialState(), true);
   useUIStore.setState({ notice: null });
   if (serviceWorkerDescriptor)
     Object.defineProperty(navigator, "serviceWorker", serviceWorkerDescriptor);
@@ -258,18 +263,148 @@ it("opens a worker notification without discarding unsaved work", async () => {
   expect(error).not.toHaveBeenCalled();
 });
 
+async function mountEditingPage() {
+  const dialog = document.createElement("div");
+  const container = new EventTarget();
+  Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: container });
+  window.history.replaceState({}, "", "/?group=a");
+  const message = vi.fn().mockResolvedValue(true);
+  const error = vi.fn();
+  const groups = [{ group_id: "a" }, { group_id: "b" }] as GroupMeta[];
+  let selected = "";
+  let select!: (id: string) => void;
+  function Probe() {
+    const [id, setId] = useState("a");
+    selected = id;
+    select = setId;
+    useDeepLink({
+      groups,
+      groupsLoaded: true,
+      selectedGroupId: id,
+      setSelectedGroupId: setId,
+      openChatWindow: message,
+      showError: error,
+      setActiveTab: vi.fn(),
+    });
+    return <PendingJumpNotice />;
+  }
+  root = createRoot(dialog);
+  await act(async () => root.render(<Probe />));
+  let deadline = Date.now() + 1000;
+  const click = async (groupId = "b", eventId = "target") => {
+    await act(async () => {
+      expect(
+        pushMessage(
+          container,
+          { type: "cccc:push:open", v: 1, group_id: groupId, event_id: eventId },
+          undefined,
+          ++deadline,
+        ),
+      ).toHaveBeenCalledExactlyOnceWith({ handled: true });
+    });
+  };
+  return { click, selected: () => selected, select, groups, message, error, dialog };
+}
+
+it.each(["settings", "groupEdit", "addActor", "editActor"] as const)(
+  "keeps Save in its original Group until %s closes, then opens the notification",
+  async (editor) => {
+    const modal = useModalStore.getState();
+    if (editor === "editActor") modal.setEditingActor({ id: "helper" } as Actor);
+    else modal.openModal(editor);
+    const page = await mountEditingPage();
+    await page.click();
+    expect(page.selected()).toBe("a");
+    expect(location.search).toBe("?group=a");
+    expect(page.message).not.toHaveBeenCalled();
+    expect(page.dialog.querySelector("button")?.textContent).toBe("notifications.cancelJump");
+    await act(async () => {
+      if (editor === "editActor") modal.setEditingActor(null);
+      else modal.closeModal(editor);
+    });
+    expect(page.selected()).toBe("b");
+    expect(page.message).toHaveBeenCalledExactlyOnceWith("b", "target", { mode: "go" });
+    expect(page.dialog.querySelector("button")).toBeNull();
+  },
+);
+
+it("waits for the last editor and still asks about unsaved files for the latest click", async () => {
+  const modal = useModalStore.getState();
+  modal.openModal("settings");
+  modal.openModal("groupEdit");
+  const page = await mountEditingPage();
+  setWorkspaceDirty(Symbol("file"), true);
+  await page.click();
+  await act(async () => modal.closeModal("groupEdit"));
+  await page.click("a", "new");
+  expect(useWorkspaceNavigation.getState().pending).toBeNull();
+  expect(page.message).not.toHaveBeenCalled();
+  await act(async () => modal.closeModal("settings"));
+  expect(useWorkspaceNavigation.getState().pending).not.toBeNull();
+  expect(page.message).not.toHaveBeenCalled();
+  await act(async () => finishWorkspaceNavigation(true));
+  expect(page.message).toHaveBeenCalledExactlyOnceWith("a", "new", { mode: "go" });
+});
+
+it("does not switch behind an editor opened during a pending discard confirmation", async () => {
+  const page = await mountEditingPage();
+  const owner = Symbol("file");
+  setWorkspaceDirty(owner, true);
+  await page.click();
+  expect(useWorkspaceNavigation.getState().pending).not.toBeNull();
+  await act(async () => {
+    useModalStore.getState().openModal("addActor");
+    finishWorkspaceNavigation(true);
+    setWorkspaceDirty(owner, false);
+  });
+  expect(page.selected()).toBe("a");
+  expect(page.message).not.toHaveBeenCalled();
+  await act(async () => useModalStore.getState().closeModal("addActor"));
+  expect(page.message).toHaveBeenCalledExactlyOnceWith("b", "target", { mode: "go" });
+});
+
+it.each(["cancel", "expired", "forced switch", "access lost"])(
+  "does not follow a held notification after %s",
+  async (reason) => {
+    const modal = useModalStore.getState();
+    modal.openModal("settings");
+    const page = await mountEditingPage();
+    await page.click();
+    const clock = vi.spyOn(Date, "now");
+    try {
+      if (reason === "expired") clock.mockReturnValue(Date.now() + 65_000);
+      if (reason === "access lost") page.groups.pop();
+      useUIStore
+        .getState()
+        .showNotice({ message: "Other notice", actionLabel: "OK", onAction: vi.fn() });
+      if (reason === "cancel") await act(async () => page.dialog.querySelector("button")!.click());
+      await act(async () => {
+        if (reason === "forced switch") page.select("other");
+        modal.closeModal("settings");
+      });
+      expect(page.selected()).toBe(reason === "forced switch" ? "other" : "a");
+      expect(page.message).not.toHaveBeenCalled();
+      if (reason === "access lost") expect(page.error).toHaveBeenCalledWith("Group not found: b");
+      expect(useUIStore.getState().notice?.message).toBe("Other notice");
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
 it("offers a manual retry when opening a notification's message fails", async () => {
   const container = new EventTarget();
   Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: container });
   window.history.replaceState({}, "", "/?group=a&event=old");
   let finish!: (opened: boolean) => void;
+  let stay!: (groupId: string) => void;
   const message = vi
     .fn()
     .mockReturnValueOnce(new Promise<boolean>((resolve) => (finish = resolve)))
     .mockResolvedValueOnce(true);
   function Probe() {
     const [id, setId] = useState("a");
-    useDeepLink({
+    stay = useDeepLink({
       groups: [{ group_id: "a" }] as GroupMeta[],
       groupsLoaded: true,
       selectedGroupId: id,
@@ -277,7 +412,7 @@ it("offers a manual retry when opening a notification's message fails", async ()
       setActiveTab: vi.fn(),
       openChatWindow: message,
       showError: vi.fn(),
-    });
+    }).selectGroup;
     return null;
   }
   root = createRoot(document.createElement("div"));
@@ -286,6 +421,8 @@ it("offers a manual retry when opening a notification's message fails", async ()
     pushMessage(container, { type: "cccc:push:open", v: 1, group_id: "a", event_id: "message-1" });
   });
   expect(new URLSearchParams(location.search).get("event")).toBe("old");
+  // Choosing this same Group is not a request to leave the message.
+  await act(async () => stay("a"));
   await act(async () => finish(false));
   expect(new URLSearchParams(location.search).get("event")).toBe("old");
   const notice = useUIStore.getState().notice;
@@ -642,7 +779,16 @@ it.each([
     await act(async () =>
       pushMessage(container, { type: "cccc:push:open", v: 1, group_id: "b", event_id: "message" }),
     );
-    expect(error).toHaveBeenCalledExactlyOnceWith(expected);
+    if (result.ok) {
+      expect(error).toHaveBeenCalledExactlyOnceWith(expected);
+      expect(useUIStore.getState().notice).toBeNull();
+    } else {
+      expect(error).not.toHaveBeenCalled();
+      expect(useUIStore.getState().notice).toMatchObject({
+        message: expected,
+        actionLabel: "notifications.retryMessage",
+      });
+    }
   },
 );
 
@@ -853,11 +999,242 @@ it("does not replace a newer group list with an older empty response", async () 
   expect(message).toHaveBeenCalledExactlyOnceWith("a", "message", { mode: "go" });
 });
 
-it("reports a stalled notification lookup instead of waiting indefinitely", async () => {
+const offline = { ok: false, error: { code: "NETWORK_ERROR", message: "offline" } } as const;
+const visibleGroups = (...ids: string[]) => ids.map((group_id) => ({ group_id })) as GroupMeta[];
+
+async function pendingGroupClick(initial: GroupMeta[] = []) {
+  const container = new EventTarget();
+  Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: container });
+  const message = vi.fn().mockResolvedValue(true);
+  const error = vi.fn();
+  let current = initial;
+  const snapshot = () => current;
+  let publish!: (groups: GroupMeta[]) => void;
+  let actions!: ReturnType<typeof useDeepLink>;
+  let selected = "";
+  function Probe() {
+    const [list, setList] = useState(initial);
+    const [id, setId] = useState("a");
+    selected = id;
+    publish = useCallback((groups: GroupMeta[]) => {
+      current = groups;
+      setList(groups);
+    }, []);
+    actions = useDeepLink({
+      groups: list,
+      groupsLoaded: list.length > 0,
+      setGroups: publish,
+      getGroupsSnapshot: snapshot,
+      selectedGroupId: id,
+      setSelectedGroupId: setId,
+      setActiveTab: vi.fn(),
+      openChatWindow: message,
+      showError: error,
+    });
+    return null;
+  }
+  root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe />));
+  let next = Date.now() + 1000;
+  const click = (group: string) =>
+    act(async () => {
+      pushMessage(
+        container,
+        { type: "cccc:push:open", v: 1, group_id: group, event_id: "m" },
+        undefined,
+        ++next,
+      );
+    });
+  await click("b");
+  return {
+    message,
+    error,
+    click,
+    publish,
+    select: actions.selectGroup,
+    open: actions.openMessageWindow,
+    selected: () => selected,
+  };
+}
+
+it("accepts the workbench list when the notification lookup fails first", async () => {
+  let finish!: () => void;
+  setRefreshGroupsInFlight(new Promise<void>((resolve) => (finish = resolve)));
+  vi.mocked(apiJson).mockResolvedValueOnce(offline);
+  const page = await pendingGroupClick();
+  expect(useUIStore.getState().notice).toBeNull();
+  await act(async () => {
+    page.publish(visibleGroups("a", "b"));
+    finish();
+  });
+  expect(page.selected()).toBe("b");
+  expect(page.message).toHaveBeenCalledExactlyOnceWith("b", "m", { mode: "go" });
+  expect(page.error).not.toHaveBeenCalled();
+  expect(useUIStore.getState().notice).toBeNull();
+  expect(apiJson).toHaveBeenCalledOnce();
+});
+
+it("lets the click succeed independently of a stalled workbench read", async () => {
+  setRefreshGroupsInFlight(new Promise(() => {}));
+  vi.mocked(apiJson).mockResolvedValueOnce({ ok: true, result: { groups: visibleGroups("b") } });
+  const page = await pendingGroupClick();
+  expect(page.message).toHaveBeenCalledExactlyOnceWith("b", "m", { mode: "go" });
+});
+
+it("does not wait for a workbench list after the lookup is denied", async () => {
+  setRefreshGroupsInFlight(new Promise(() => {}));
+  vi.mocked(apiJson).mockResolvedValueOnce({
+    ok: false,
+    error: { code: "FORBIDDEN", message: "denied", httpStatus: 403 },
+  });
+  const page = await pendingGroupClick();
+  expect(useUIStore.getState().notice?.message).toBe("notifications.groupsUnavailable");
+  await act(async () => page.publish(visibleGroups("a", "b")));
+  expect(page.message).not.toHaveBeenCalled();
+});
+
+it("allows another retry after a failure but consumes each button only once", async () => {
+  vi.mocked(apiJson)
+    .mockResolvedValueOnce(offline)
+    .mockResolvedValueOnce(offline)
+    .mockResolvedValueOnce({ ok: true, result: { groups: visibleGroups("a", "b") } });
+  const page = await pendingGroupClick(visibleGroups("a"));
+  const first = useUIStore.getState().notice?.onAction;
+  expect(first).toBeTypeOf("function");
+  await act(async () => first?.());
+  expect(apiJson).toHaveBeenCalledTimes(2);
+  expect(page.message).not.toHaveBeenCalled();
+  const second = useUIStore.getState().notice?.onAction;
+  expect(second).toBeTypeOf("function");
+  expect(second).not.toBe(first);
+  await act(async () => {
+    first?.();
+    second?.();
+    second?.();
+  });
+  expect(apiJson).toHaveBeenCalledTimes(3);
+  expect(page.message).toHaveBeenCalledExactlyOnceWith("b", "m", { mode: "go" });
+  expect(useUIStore.getState().notice).toBeNull();
+});
+
+it("bounds the wait for the ordinary list and checks access again on explicit retry", async () => {
   vi.useFakeTimers();
   try {
-    const container = new EventTarget();
-    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: container });
+    let finish!: () => void;
+    setRefreshGroupsInFlight(new Promise<void>((resolve) => (finish = resolve)));
+    vi.mocked(apiJson)
+      .mockResolvedValueOnce(offline)
+      .mockResolvedValueOnce({ ok: true, result: { groups: visibleGroups("a") } });
+    const page = await pendingGroupClick();
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    const retry = useUIStore.getState().notice?.onAction;
+    expect(retry).toBeTypeOf("function");
+    await act(async () => {
+      page.publish(visibleGroups("a", "b"));
+      finish();
+    });
+    expect(page.message).not.toHaveBeenCalled();
+    expect(apiJson).toHaveBeenCalledOnce();
+    await act(async () => retry?.());
+    expect(apiJson).toHaveBeenCalledTimes(2);
+    expect(page.error).toHaveBeenCalledExactlyOnceWith("Group not found: b");
+    expect(page.selected()).toBe("a");
+    expect(page.message).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the target for retry and observes the current editor before leaving", async () => {
+  vi.mocked(apiJson)
+    .mockResolvedValueOnce(offline)
+    .mockResolvedValueOnce({ ok: true, result: { groups: visibleGroups("a", "b") } });
+  const page = await pendingGroupClick(visibleGroups("a"));
+  const retry = useUIStore.getState().notice?.onAction;
+  setWorkspaceDirty(Symbol("draft"), true);
+  await act(async () => retry?.());
+  expect(page.selected()).toBe("a");
+  expect(page.message).not.toHaveBeenCalled();
+  expect(useWorkspaceNavigation.getState().pending).not.toBeNull();
+  await act(async () => finishWorkspaceNavigation(true));
+  expect(apiJson).toHaveBeenCalledTimes(2);
+  expect(page.message).toHaveBeenCalledExactlyOnceWith("b", "m", { mode: "go" });
+});
+
+it("gives a later ordinary message link its own lookup and preserves its refresh timeout", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: () => void;
+    vi.mocked(apiJson)
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve({ ok: true, result: { groups: visibleGroups("a", "c") } });
+        }),
+      );
+    const page = await pendingGroupClick(visibleGroups("a"));
+    await act(async () => page.open("c", "link"));
+    expect(apiJson).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(apiJson).mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    await act(async () => page.publish(visibleGroups("a")));
+    await act(async () => vi.advanceTimersByTimeAsync(7000));
+    await act(async () => finish());
+    expect(page.error).not.toHaveBeenCalled();
+    expect(page.message).toHaveBeenCalledExactlyOnceWith("c", "link", { mode: "go" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the latest notification when an older message link is awaiting confirmation", async () => {
+  vi.mocked(apiJson).mockReturnValueOnce(new Promise(() => {}));
+  const page = await pendingGroupClick(visibleGroups("a", "d"));
+  setWorkspaceDirty(Symbol("editor"), true);
+  await act(async () => page.open("c", "older"));
+  expect(useWorkspaceNavigation.getState().pending).not.toBeNull();
+  await page.click("d");
+  await act(async () => finishWorkspaceNavigation(true));
+  expect(page.message).not.toHaveBeenCalled();
+  expect(useWorkspaceNavigation.getState().pending).not.toBeNull();
+  await act(async () => finishWorkspaceNavigation(true));
+  expect(page.message).toHaveBeenCalledExactlyOnceWith("d", "m", { mode: "go" });
+  expect(apiJson).toHaveBeenCalledOnce();
+});
+
+it.each(["a", "c"])("a manual choice of %s supersedes an outstanding lookup", async (choice) => {
+  let complete!: () => void;
+  vi.mocked(apiJson).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = () => resolve({ ok: true, result: { groups: visibleGroups("a", "b", "c") } });
+      }),
+  );
+  const page = await pendingGroupClick(visibleGroups("a", "c"));
+  await act(async () => page.select(choice));
+  await act(async () => complete());
+  expect(page.selected()).toBe(choice);
+  expect(page.message).not.toHaveBeenCalled();
+  expect(page.error).not.toHaveBeenCalled();
+  expect(useUIStore.getState().notice).toBeNull();
+});
+
+it("cannot retry an old target after a newer click", async () => {
+  vi.mocked(apiJson).mockResolvedValueOnce(offline);
+  const page = await pendingGroupClick(visibleGroups("a", "c"));
+  const retry = useUIStore.getState().notice?.onAction;
+  expect(retry).toBeTypeOf("function");
+  await page.click("c");
+  await act(async () => retry?.());
+  expect(apiJson).toHaveBeenCalledOnce();
+  expect(page.message).toHaveBeenCalledExactlyOnceWith("c", "m", { mode: "go" });
+  expect(useUIStore.getState().notice).toBeNull();
+});
+
+it("does not renew a stalled notification's deadline on a list refresh", async () => {
+  vi.useFakeTimers();
+  try {
     vi.mocked(apiJson).mockImplementation(
       async (_path, options) =>
         new Promise((resolve) => {
@@ -866,28 +1243,13 @@ it("reports a stalled notification lookup instead of waiting indefinitely", asyn
           );
         }),
     );
-    const error = vi.fn();
-    function Probe() {
-      useDeepLink({
-        groups: [],
-        groupsLoaded: true,
-        setGroups: vi.fn(),
-        selectedGroupId: "",
-        setSelectedGroupId: vi.fn(),
-        setActiveTab: vi.fn(),
-        openChatWindow: vi.fn(),
-        showError: error,
-      });
-      return null;
-    }
-    root = createRoot(document.createElement("div"));
-    await act(async () => root.render(<Probe />));
-    await act(async () =>
-      pushMessage(container, { type: "cccc:push:open", v: 1, group_id: "b", event_id: "message" }),
-    );
-    expect(error).not.toHaveBeenCalled();
-    await act(async () => vi.advanceTimersByTimeAsync(10000));
-    expect(error).toHaveBeenCalledExactlyOnceWith("notifications.groupsUnavailable");
+    const page = await pendingGroupClick(visibleGroups("a"));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    await act(async () => page.publish(visibleGroups("a", "c")));
+    expect(useUIStore.getState().notice).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(useUIStore.getState().notice?.message).toBe("notifications.groupsUnavailable");
+    expect(page.error).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
   }
@@ -1119,3 +1481,48 @@ it("uses the current group when a pending navigation is confirmed", async () => 
   await act(async () => finishWorkspaceNavigation(true));
   expect(message).toHaveBeenCalledExactlyOnceWith("a", "message", { mode: "go" });
 });
+
+it.each(["a", "b"])(
+  "keeps the newer click for Group %s when it arrives before the first click settles",
+  async (nextGroup) => {
+    const container = new EventTarget();
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: container });
+    const groups = [{ group_id: "a" }, { group_id: "b" }] as GroupMeta[];
+    const open = vi.fn().mockResolvedValue(true);
+    const deadline = Date.now() + 5000;
+    const notify = (groupId: string, eventId: string, time: number) =>
+      pushMessage(
+        container,
+        { type: "cccc:push:open", v: 1, group_id: groupId, event_id: eventId },
+        "/ui/push/sw.js",
+        time,
+      );
+    let queued = false;
+    function Probe() {
+      const [id, setId] = useState("a");
+      useDeepLink({
+        groups,
+        groupsLoaded: true,
+        selectedGroupId: id,
+        setSelectedGroupId: setId,
+        setActiveTab: vi.fn(),
+        openChatWindow: open,
+        showError: vi.fn(),
+      });
+      // Deliver the next target after rendering the first but before its effect consumes it.
+      useLayoutEffect(() => {
+        if (!queued) return;
+        queued = false;
+        expect(notify(nextGroup, "new", deadline + 1)).toHaveBeenCalledWith({ handled: true });
+      });
+      return null;
+    }
+    root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Probe />));
+    queued = true;
+    await act(async () => {
+      notify("a", "old", deadline);
+    });
+    expect(open).toHaveBeenLastCalledWith(nextGroup, "new", { mode: "go" });
+  },
+);

@@ -64,7 +64,7 @@ describe("Group voice preferences", () => {
     mod.useUIStore
       .getState()
       .setChatVoicePreferences("B", {
-        voiceCaptureMode: "instruction",
+        voiceCaptureMode: "document",
         voiceRecognitionLanguage: "zh-CN",
       });
     mod.useUIStore.getState().setChatVoicePreferences("A", { voiceCaptureMode: "prompt" });
@@ -77,7 +77,7 @@ describe("Group voice preferences", () => {
       voiceRecognitionLanguage: "ja-JP",
     });
     expect(read("B")).toMatchObject({
-      voiceCaptureMode: "instruction",
+      voiceCaptureMode: "document",
       voicePromptAutoRefine: false,
       voiceRecognitionLanguage: "zh-CN",
     });
@@ -102,6 +102,8 @@ describe("Group voice preferences", () => {
           voiceRecognitionLanguage: {},
           workView: "terminals",
         },
+        // Saved before this mode was removed.
+        B: { voiceCaptureMode: "instruction" },
       }),
     );
     const mod = await import("../../src/stores/useUIStore");
@@ -110,6 +112,9 @@ describe("Group voice preferences", () => {
       voicePromptAutoRefine: false,
       voiceRecognitionLanguage: "",
       workView: "terminals",
+    });
+    expect(mod.getChatSession("B", mod.useUIStore.getState().chatSessions)).toMatchObject({
+      voiceCaptureMode: "prompt",
     });
   });
 });

@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ChevronsUpDown,
   CircleAlert,
   CircleUserRound,
@@ -150,7 +151,6 @@ export const WindowViewIcon = createIcon(AppWindow, 1.5, "app-windows");
 export const ExpandIcon = createIcon(Maximize2, 1.5, "maximize");
 export const CollapseIcon = createIcon(Minimize2, 1.5, "minimize");
 export const MaximizeIcon = createIcon(Maximize2, 1.5, "maximize");
-export const MonitorIcon = createIcon(Monitor, 1.5, "monitor");
 export const PlusIcon = createIcon(Plus, 1.5, "plus");
 export const HomeIcon = createIcon(House, 1.5, "home");
 export const FolderIcon = createIcon(Folder, 1.5, "folder");
@@ -162,6 +162,7 @@ export const InboxIcon = createIcon(Inbox, 1.5, "inbox");
 export const RefreshIcon = createIcon(RefreshCw, 1.5, "reload");
 export const TrashIcon = createIcon(Trash2, 1.5, "trash");
 export const ChevronDownIcon = createIcon(ChevronDown, 1.5, "chevron-down");
+export const ChevronUpIcon = createIcon(ChevronUp, 1.5, "chevron-up");
 export const SendIcon = createIcon(Send, 1.5, "send");
 export const AttachmentIcon = createIcon(Paperclip, 1.5, "attachment");
 export const VoiceWaveformIcon = createIcon(AudioLines, 1.8, "audio-waveform");

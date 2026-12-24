@@ -134,9 +134,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             target: aarch64-apple-darwin
-            cache_key: standalone-aarch64-apple-darwin-macos15-min11
+            cache_key: standalone-aarch64-apple-darwin-macos26-min11
             binary: target/aarch64-apple-darwin/release/cccc
           - os: windows-2022
             target: x86_64-pc-windows-msvc
@@ -176,6 +176,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           strip "${{ matrix.binary }}"
+          codesign --force --sign - "${{ matrix.binary }}"
+          codesign --verify --strict "${{ matrix.binary }}"
           python scripts/verify_standalone_binary.py \
             --platform macos \
             "${{ matrix.binary }}"
@@ -243,7 +245,7 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             verifier: unix
-          - os: macos-15
+          - os: macos-26
             target: aarch64-apple-darwin
             verifier: unix
           - os: windows-2022

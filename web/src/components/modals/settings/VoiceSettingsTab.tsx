@@ -10,6 +10,9 @@ import { useVoiceSecretarySettings } from "./useVoiceSecretarySettings";
 import { Button } from "../../ui/button";
 import { UnderlineTabs } from "../../ui/underline-tabs";
 
+/** Realtime calls, the Secretary, and the audio devices both of them use. */
+export type VoiceSettingsSection = "realtime" | "secretary" | "audio";
+
 export function VoiceSettingsTab({
   isActive,
   onBeforeLeaveChange,
@@ -18,16 +21,14 @@ export function VoiceSettingsTab({
   onSectionChange,
   audioRequest = 0,
   featureRequest = 0,
-  analystRequest = 0,
   initialFocusRef,
 }: {
   voice: CodexVoiceShellState;
-  section?: "secretary" | "realtime";
-  onSectionChange: (section: "secretary" | "realtime") => void;
+  section?: VoiceSettingsSection;
+  onSectionChange: (section: VoiceSettingsSection) => void;
   isDark: boolean;
   audioRequest?: number;
   featureRequest?: number;
-  analystRequest?: number;
   initialFocusRef?: RefObject<HTMLElement | null>;
   isActive: boolean;
   onBeforeLeaveChange: (guard: () => boolean) => void;
@@ -37,14 +38,13 @@ export function VoiceSettingsTab({
   const devices = useVoiceAudioDevices(isActive);
   const featureTabs = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!isActive || !featureRequest || audioRequest || analystRequest) return;
+    if (!isActive || !featureRequest || audioRequest) return;
     featureTabs.current?.scrollIntoView({ block: "start" });
     const selected =
       featureTabs.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
     if (selected && initialFocusRef) initialFocusRef.current = selected;
     selected?.focus({ preventScroll: true });
-  }, [isActive, featureRequest, audioRequest, analystRequest, section, initialFocusRef]);
-  const [profileEditing, setProfileEditing] = useState(false);
+  }, [isActive, featureRequest, audioRequest, section, initialFocusRef]);
   const [asrEditing, setAsrEditing] = useState({ dirty: false, busy: false });
   const [modelsBusy, setModelsBusy] = useState(false);
   const [leaveError, setLeaveError] = useState("");
@@ -53,34 +53,14 @@ export function VoiceSettingsTab({
     [],
   );
   const beforeLeave = useCallback(() => {
-    if (
-      form.saving ||
-      form.preferencesSaving ||
-      form.profileSaving ||
-      asrEditing.busy ||
-      modelsBusy ||
-      voice.analystSettings.saving ||
-      voice.analystSettings.profileSaving ||
-      profileEditing
-    ) {
+    if (form.preferencesSaving || asrEditing.busy || modelsBusy) {
       setLeaveError(t("voiceSettings.waitForSave"));
       return false;
     }
     return (
       !(form.hasChanges || asrEditing.dirty) || window.confirm(t("voiceSettings.discardChanges"))
     );
-  }, [
-    form.saving,
-    form.preferencesSaving,
-    form.profileSaving,
-    form.hasChanges,
-    asrEditing,
-    modelsBusy,
-    voice.analystSettings.saving,
-    voice.analystSettings.profileSaving,
-    profileEditing,
-    t,
-  ]);
+  }, [form.preferencesSaving, form.hasChanges, asrEditing, modelsBusy, t]);
   useEffect(() => {
     onBeforeLeaveChange(beforeLeave);
     return () => onBeforeLeaveChange(() => true);
@@ -103,23 +83,17 @@ export function VoiceSettingsTab({
           </Button>
         }
       >
-        <VoiceAudioSettings
-          active={isActive}
-          devices={devices}
-          focusRequest={audioRequest}
-          initialFocusRef={initialFocusRef}
-        />
         <div ref={featureTabs}>
           <UnderlineTabs
             ariaLabel={t("voiceSettings.title")}
             idBase="voice-settings"
-            tabs={(["secretary", "realtime"] as const).map((part) => ({
+            tabs={(["realtime", "secretary", "audio"] as const).map((part) => ({
               id: part,
-              label: t(`voiceSettings.${part}`),
+              label: part === "audio" ? t("voiceAudio.title") : t(`voiceSettings.${part}`),
               panelId: `voice-settings-${part}-panel`,
             }))}
             activeId={section}
-            onChange={(id) => onSectionChange(id as "secretary" | "realtime")}
+            onChange={(id) => onSectionChange(id as VoiceSettingsSection)}
           />
         </div>
         <VoiceSecretarySettings
@@ -127,7 +101,6 @@ export function VoiceSettingsTab({
           visible={section === "secretary"}
           form={form}
           leaveError={leaveError}
-          onProfileEditingChange={setProfileEditing}
           onAsrEditingChange={updateAsrEditing}
           onModelsBusyChange={setModelsBusy}
         />
@@ -139,12 +112,21 @@ export function VoiceSettingsTab({
         >
           <CodexVoiceSettingsPanel
             active={isActive && section === "realtime"}
-            analystRequest={analystRequest}
-            initialFocusRef={initialFocusRef}
             controller={voice.controller}
-            analystSettings={voice.analystSettings}
-            onAnalystSettingsActive={voice.setAnalystSettingsActive}
-            onProfileEditingChange={setProfileEditing}
+          />
+        </section>
+        <section
+          id="voice-settings-audio-panel"
+          role="tabpanel"
+          hidden={section !== "audio"}
+          aria-labelledby="voice-settings-tab-audio"
+        >
+          <VoiceAudioSettings
+            active={isActive && section === "audio"}
+            devices={devices}
+            focusRequest={audioRequest}
+            initialFocusRef={initialFocusRef}
+            alwaysOpen
           />
         </section>
       </SettingsPage>

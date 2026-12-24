@@ -13,6 +13,7 @@ export function PresentationTrigger({
   onOpen,
   isOpen = false,
   mobile = false,
+  className,
 }: {
   ref?: Ref<HTMLButtonElement>;
   presentation: GroupPresentation | null;
@@ -21,6 +22,8 @@ export function PresentationTrigger({
   onOpen: () => void;
   isOpen?: boolean;
   mobile?: boolean;
+  /** Extra classes for the key itself, e.g. to hide it at a width. */
+  className?: string;
 }) {
   const { t } = useTranslation("chat");
   const highlightedSlot = useMemo(() => {
@@ -32,6 +35,8 @@ export function PresentationTrigger({
     );
   }, [presentation]);
   const hasAttention = Object.keys(attentionSlots).length > 0;
+  // 按需显示：平时无展示卡片且无提醒、面板未展开时不在顶栏占位。
+  if (!isOpen && !highlightedSlot && !hasAttention) return null;
   const title = String(highlightedSlot?.card?.title || "").trim();
   const accessibleLabel = isOpen
     ? t("presentationCloseDockAction")
@@ -58,6 +63,7 @@ export function PresentationTrigger({
           (isDark
             ? "presentation-slot-attention presentation-slot-attention-dark"
             : "presentation-slot-attention presentation-slot-attention-light"),
+        className,
       )}
       aria-label={accessibleLabel}
       title={accessibleLabel}

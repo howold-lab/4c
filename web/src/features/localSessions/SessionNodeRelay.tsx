@@ -19,13 +19,16 @@ export function SessionNodeRelay({
 }) {
   const { t } = useTranslation("layout");
   const canEnableRelay = !!relay.public_url;
+  // On by default: it waits for a Remote Access address, then takes the fastest path itself.
   const relayHintKey = !relay.enabled
     ? canEnableRelay
       ? "sessionNodes.publicRelayOffHint"
       : "sessionNodes.publicRelayRequiresRemoteAccess"
-    : relay.effective
-      ? "sessionNodes.publicRelayActiveHint"
-      : "sessionNodes.publicRelayPendingHint";
+    : !canEnableRelay
+      ? "sessionNodes.publicRelayWaitingRemoteAccess"
+      : relay.effective
+        ? "sessionNodes.publicRelayActiveHint"
+        : "sessionNodes.publicRelayPendingHint";
   return (
     <section
       aria-label={t("sessionNodes.publicRelayTitle")}
@@ -42,7 +45,8 @@ export function SessionNodeRelay({
           onChange={(event) => onToggleRelay(event.currentTarget.checked)}
         />
       </div>
-      {relay.public_url && (
+      {/* The address matters only while the relay uses it. */}
+      {relay.enabled && relay.public_url && (
         <p className="break-all text-xs text-[var(--color-text-secondary)]">
           {t("sessionNodes.publicRelayAddressLabel")}{" "}
           <bdi dir="ltr" className="font-mono text-[var(--color-text-primary)]">

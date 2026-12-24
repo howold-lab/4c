@@ -17,6 +17,7 @@ import { CommandWords } from "../CommandWords";
 import {
   structuredVoiceRuntimes,
   structuredVoiceRuntimeLabel,
+  type StructuredVoiceRole,
 } from "../../features/voice/voiceRuntimeOptions";
 
 export type StructuredRuntimeForm = {
@@ -43,12 +44,14 @@ export type StructuredRuntimeForm = {
 
 export function StructuredRuntimeSettingsFields({
   form,
+  role,
   runtimeHint,
   commandHint,
   allowUnconfigured = false,
   availableRuntimes = structuredVoiceRuntimes,
 }: {
   form: StructuredRuntimeForm;
+  role: StructuredVoiceRole;
   runtimeHint: string;
   commandHint: string;
   allowUnconfigured?: boolean;
@@ -79,6 +82,7 @@ export function StructuredRuntimeSettingsFields({
             disabled={form.editingDisabled}
             emptyHint={t("codexVoiceAnalystCompatibleProfilesEmpty")}
             detailsLabel={t("codexVoiceAnalystProfileDetails")}
+            structuredRole={role}
             onChange={form.selectProfile}
           />
         </div>
@@ -110,7 +114,7 @@ export function StructuredRuntimeSettingsFields({
                   ...(allowUnconfigured ? [{ value: "", label: tActors("selectRuntime") }] : []),
                   ...availableRuntimes.map((runtime) => ({
                     value: runtime,
-                    label: structuredVoiceRuntimeLabel(runtime),
+                    label: structuredVoiceRuntimeLabel(runtime, role),
                   })),
                 ]}
               />
@@ -119,7 +123,7 @@ export function StructuredRuntimeSettingsFields({
                   {tActors("runtimeDetection.retired")}
                 </SettingsNotice>
               ) : null}
-              <OpenCodeManagedModelHint runtime={form.settings.runtime} />
+              <OpenCodeManagedModelHint runtime={form.settings.runtime} structuredRole={role} />
               {setupHintKey && (
                 <p className="mt-2 text-xs leading-5 text-[var(--color-text-muted)]">
                   {tActors(setupHintKey)}

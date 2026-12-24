@@ -324,7 +324,8 @@ fn add_sources(
         let mut index = 1;
         let id = loop {
             let id = format!("{}-{index}", source.runtime.as_str());
-            if actors::find(group, &id).is_none() {
+            let assigned = actors::id_for_add(group, &id).map_err(OpError::invalid)?;
+            if actors::find(group, &assigned).is_none() {
                 break id;
             }
             index += 1;

@@ -26,6 +26,7 @@ export function formatSendMessageError(args: {
     return args.t("sendResultUnknown");
   }
   if (code === "attachment_too_large") return args.t("attachmentsTooLarge");
+  if (code === "shared_attachment_too_large") return args.t("sharedAttachmentTooLarge");
   const formatted = formatDaemonError({ code, message });
   return formatted || args.t("sendFailed", { defaultValue: "Failed to send message." });
 }

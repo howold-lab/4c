@@ -7,6 +7,7 @@ fn inner() -> (Inner, broadcast::Receiver<AnalystEvent>) {
             http: reqwest::Client::new(),
             endpoint: "http://127.0.0.1:1".into(),
             session_id: "ses_fixture".into(),
+            auto_approve: false,
             generation: "generation".into(),
             events,
             state: Mutex::new(events::State::default()),
@@ -244,6 +245,104 @@ fn resumed_inbox_blocks_until_all_existing_items_settle_without_reassigning_them
     assert_eq!(state.native.len(), 1);
 }
 
+#[test]
+fn v2_synthetic_delivery_tracks_a_late_result_without_claiming_user_input() {
+    let (inner, mut receiver) = inner();
+    let mut state = events::State::default();
+    enqueue(&mut state, &inner, "msg_parent", "question");
+    deliver(&mut state, &inner, "msg_parent");
+    answer(&mut state, &inner, "msg_parent");
+    observe(&mut state, &inner, "session.execution.succeeded", json!({}));
+    assert!(state.active.is_none());
+    drain(&mut receiver);
+
+    native_input::register(&mut state.native, "unrelated".into(), "result".into())
+        .expect("register input with identical text");
+    observe(
+        &mut state,
+        &inner,
+        "session.inbox.enqueued",
+        json!({"inboxID":"msg_result","item":{"type":"synthetic","delivery":"steer","payload":{"text":"result"}}}),
+    );
+    observe(&mut state, &inner, "session.execution.started", json!({}));
+    assert!(drain(&mut receiver).is_empty());
+    deliver(&mut state, &inner, "msg_result");
+    answer(&mut state, &inner, "msg_result");
+    observe(&mut state, &inner, "session.execution.succeeded", json!({}));
+
+    let events = drain(&mut receiver);
+    assert_eq!(events.len(), 3);
+    assert!(events.iter().all(|e| e.requested_delegation_id.is_none()));
+    assert_eq!(events[0].message["method"], "turn/started");
+    assert_eq!(events[0].message["params"]["turn"]["id"], "msg_result");
+    assert_eq!(events[1].message["params"]["turnId"], "msg_result");
+    assert_eq!(events[2].message["method"], "turn/completed");
+    assert_eq!(events[2].message["params"]["turn"]["id"], "msg_result");
+    assert_eq!(events[2].message["params"]["turn"]["status"], "completed");
+    assert_eq!(state.native.len(), 1);
+    assert!(state.active.is_none());
+}
+
+#[test]
+fn v2_synthetic_delivery_during_a_turn_keeps_the_parent_turn() {
+    for delivery in ["steer", "queue"] {
+        let (inner, mut receiver) = inner();
+        let mut state = events::State::default();
+        enqueue(&mut state, &inner, "msg_parent", "question");
+        deliver(&mut state, &inner, "msg_parent");
+        drain(&mut receiver);
+        observe(
+            &mut state,
+            &inner,
+            "session.inbox.enqueued",
+            json!({"inboxID":"msg_result","item":{"type":"synthetic","delivery":delivery}}),
+        );
+        // The parent finishes a step before it consumes the result, but the
+        // execution itself is still active.
+        answer(&mut state, &inner, "msg_parent");
+        drain(&mut receiver);
+        deliver(&mut state, &inner, "msg_result");
+        assert!(drain(&mut receiver).is_empty());
+        answer(&mut state, &inner, "msg_result");
+        observe(&mut state, &inner, "session.execution.succeeded", json!({}));
+        let events = drain(&mut receiver);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].message["params"]["turnId"], "msg_parent");
+        assert_eq!(events[1].message["params"]["turn"]["id"], "msg_parent");
+        assert_eq!(events[1].message["params"]["turn"]["status"], "completed");
+    }
+}
+
+#[test]
+fn v2_resumed_synthetic_item_tracks_work_without_fencing_group_input() {
+    let (inner, mut receiver) = inner();
+    let mut state = events::State::default();
+    state
+        .restore_inbox(
+            &inner.session_id,
+            &json!({"data":[{
+                "sessionID":inner.session_id,"id":"msg_result","type":"synthetic","delivery":"steer"
+            }]}),
+        )
+        .expect("restore outstanding result");
+    assert!(state.inherited.is_empty());
+    state.controlled = Some(("msg_group".into(), "group".into()));
+    enqueue(&mut state, &inner, "msg_group", "next");
+    deliver(&mut state, &inner, "msg_result");
+    answer(&mut state, &inner, "msg_result");
+    observe(&mut state, &inner, "session.execution.succeeded", json!({}));
+    let events = drain(&mut receiver);
+    assert!(events.iter().all(|e| e.requested_delegation_id.is_none()));
+    assert_eq!(
+        events.last().expect("completion").message["params"]["turn"]["id"],
+        "msg_result"
+    );
+    deliver(&mut state, &inner, "msg_group");
+    let started = receiver.try_recv().expect("queued Group turn");
+    assert_eq!(started.requested_delegation_id.as_deref(), Some("group"));
+    assert_eq!(started.message["params"]["turn"]["id"], "msg_group");
+}
+
 #[tokio::test]
 async fn v2_final_snapshot_survives_completion_in_the_analyst_lifecycle() {
     use crate::ops::codex_voice_lifecycle::{
@@ -453,4 +552,169 @@ async fn v2_cancellation_never_substitutes_an_unfenced_session_interrupt() {
             .kind(),
         io::ErrorKind::Unsupported
     );
+}
+
+#[test]
+fn permission_policy_is_specific_to_the_launch_purpose_and_switch() {
+    for purpose in [SessionPurpose::Actor, SessionPurpose::VoiceAnalyst] {
+        assert!(permissions::enabled(true, purpose));
+        assert!(!permissions::enabled(false, purpose));
+    }
+    assert!(!permissions::enabled(true, SessionPurpose::VoiceSecretary));
+}
+
+#[tokio::test]
+async fn permission_stream_approves_only_the_bound_tree_once_per_request() {
+    use axum::{
+        Json, Router,
+        extract::Path,
+        http::StatusCode,
+        routing::{get, post},
+    };
+    use std::future::IntoFuture;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("permission server");
+    let endpoint = format!("http://{}", listener.local_addr().expect("address"));
+    let (send, mut got) = tokio::sync::mpsc::unbounded_channel();
+    let (pause, mut paused) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new()
+        .route("/empty", get(|| async { "" }))
+        .route(
+            "/api/session/ses_pending",
+            get(move || {
+                let (resume, wait) = tokio::sync::oneshot::channel();
+                pause.send(resume).expect("signal lookup");
+                async move {
+                    wait.await.expect("resume lookup");
+                    Json(json!({"data":{"id":"ses_pending","parentID":"ses_fixture"}}))
+                }
+            }),
+        )
+        .route(
+            "/api/session/{id}",
+            get(|Path(id): Path<String>| async move {
+                let parent = match id.as_str() {
+                    "ses_child" | "ses_mismatch" => "ses_fixture",
+                    "ses_nested" => "ses_child",
+                    "ses_cycle" => "ses_cycle",
+                    _ => return Json(json!({"data":{"id":id}})),
+                };
+                let actual = if id == "ses_mismatch" {
+                    "ses_child"
+                } else {
+                    &id
+                };
+                Json(json!({"data":{"id":actual,"parentID":parent}}))
+            }),
+        )
+        .route(
+            "/api/session/{id}/permission/{request}/reply",
+            post(
+                move |Path((session, id)): Path<(String, String)>, Json(body): Json<Value>| {
+                    let status = if id == "per_taken" {
+                        StatusCode::NOT_FOUND
+                    } else {
+                        StatusCode::NO_CONTENT
+                    };
+                    send.send((session, id, body)).expect("record reply");
+                    async move { status }
+                },
+            ),
+        );
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let asked = |session: &str, id: &str| json!({"type":"permission.asked","data":{"sessionID":session,"id":id}});
+    let frame = || {
+        after_connected(vec![
+            json!({"type":"server.connected"}),
+            asked("ses_fixture", "per_taken"),
+            asked("ses_child", "per_child"),
+            asked("ses_nested", "per_nested"),
+            asked("ses_other", "per_other"),
+            asked("ses_mismatch", "per_mismatch"),
+            asked("ses_cycle", "per_cycle"),
+            asked("ses_fixture", "per_../bad"),
+            asked("ses_bad/../ses_fixture", "per_path"),
+            json!({"type":"permission.replied","data":{"sessionID":"ses_fixture","id":"per_done"}}),
+            asked("ses_fixture", "per_last"),
+        ])
+        .expect("readiness")
+    };
+    let (stop, stopped) = watch::channel(false);
+    for (enabled, stopping) in [(false, false), (true, false), (true, true)] {
+        let (mut client, _) = inner();
+        client.endpoint = endpoint.clone();
+        client.auto_approve = enabled;
+        if stopping {
+            stop.send(true).expect("stop owner");
+        }
+        let response = client
+            .http
+            .get(format!("{}/empty", client.endpoint))
+            .send()
+            .await
+            .expect("response");
+        super::observe(
+            Arc::new(client),
+            response,
+            lifecycle::SseLineBuffer::new(4096),
+            frame(),
+            stopped.clone(),
+        )
+        .await;
+        if enabled && !stopping {
+            for (session, id) in [
+                ("ses_fixture", "per_taken"),
+                ("ses_child", "per_child"),
+                ("ses_nested", "per_nested"),
+                ("ses_fixture", "per_last"),
+            ] {
+                assert_eq!(
+                    got.try_recv().expect("one scoped decision"),
+                    (
+                        session.to_owned(),
+                        id.to_owned(),
+                        json!({"decision":"once"})
+                    )
+                );
+            }
+        }
+        assert!(got.try_recv().is_err());
+    }
+    // Let an in-flight lookup finish without polling the stop receiver.
+    // Closing or dropping the owner must independently prevent the POST.
+    for explicit_close in [true, false] {
+        let (mut client, _) = inner();
+        client.endpoint = endpoint.clone();
+        client.auto_approve = true;
+        let shared = Arc::new(client);
+        let (stop, stopped) = watch::channel(false);
+        let mut owner = Some(OpenCodeClient {
+            inner: Arc::clone(&shared),
+            stop,
+            lease: None,
+        });
+        let event = asked("ses_pending", "per_pending");
+        let stop_during_lookup = async {
+            let resume = paused.recv().await.expect("lookup");
+            if explicit_close {
+                owner.as_ref().expect("owner").close().await;
+            } else {
+                drop(owner.take());
+            }
+            assert!(*stopped.borrow());
+            resume.send(()).expect("finish lookup");
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                permissions::reply(&shared, &event["data"]),
+                stop_during_lookup
+            )
+        })
+        .await
+        .expect("lookup finished");
+        assert!(!shared.running.load(Ordering::Acquire));
+        assert!(got.try_recv().is_err());
+    }
+    server.abort();
 }

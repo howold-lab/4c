@@ -70,6 +70,8 @@ pub mod runtime_switches;
 pub mod scope;
 pub mod session_nodes;
 pub mod settings;
+pub mod shared_group;
+pub mod shared_workspace_v2;
 pub mod system_prompt;
 pub mod trackers;
 pub mod unattended;
@@ -91,6 +93,7 @@ pub mod web_runtime_proof;
 pub mod workspace;
 pub mod workspace_changes;
 pub mod workspace_git;
+pub mod workspace_names;
 
 pub use capability_builtin::{
     CORE_TOOL_NAMES, LOCAL_SESSION_TOOL_NAMES, SELF_EVOLUTION_CAPABILITY_ID,

@@ -159,7 +159,9 @@ it("approves the requesting pair in one click and never presents pending as conn
     },
   ];
   await render();
-  expect(host.textContent).toContain("Office B · Build");
+  expect(host.textContent).toContain("Build");
+  expect(host.textContent).toContain("Office B");
+  expect(host.textContent).not.toContain("A ↔");
   expect(host.textContent).toContain("direct.states.needsApproval");
   // The identity check reminder is visible before the decision, not behind a second step.
   expect(host.textContent).toContain("direct.approveHint");
@@ -518,4 +520,89 @@ it("rejects receiving settings changed by another session during preparation", a
   await act(async () => button("direct.create").click());
   expect(host.textContent).toContain("direct.settingsChanged");
   expect(postBodies()).toEqual([]);
+});
+it("sorts high-priority relations first, paginates at 5 items, preserves page across polling, and steps back when the last page empties", async () => {
+  vi.useFakeTimers();
+  const makePeer = (id: string, title: string, extra: Record<string, unknown> = {}) =>
+    relation({
+      id,
+      remote: { instance_id: `peer-${id}`, name: `${id}.local`, group_id: `g-${id}`, title },
+      state: "active",
+      online: true,
+      error: null,
+      ...extra,
+    });
+  // 5 items should not show pagination controls.
+  value.relations = [
+    makePeer("o1", "Online 1"),
+    makePeer("o2", "Online 2"),
+    makePeer("o3", "Online 3"),
+    makePeer("o4", "Online 4"),
+    makePeer("o5", "Online 5"),
+  ];
+  await render();
+  expect(host.querySelectorAll("li")).toHaveLength(5);
+  expect(button("direct.nextPage")).toBeUndefined();
+
+  // 6 items: needsApproval & connectionFailed float to the top of page 1.
+  value.relations = [
+    makePeer("o1", "Online 1"),
+    makePeer("o2", "Online 2"),
+    makePeer("o3", "Online 3"),
+    makePeer("wait", "Waiting Peer", { online: false }),
+    makePeer("fail", "Failed Peer", { online: false, error: "timeout" }),
+    makePeer("appr", "Approval Peer", { state: "pending", initiated: false, online: false }),
+  ];
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000);
+  });
+  const page1Titles = [...host.querySelectorAll("li")].map((li) => li.textContent || "");
+  expect(page1Titles).toHaveLength(5);
+  expect(page1Titles[0]).toContain("Approval Peer");
+  expect(page1Titles[1]).toContain("Failed Peer");
+  expect(page1Titles[2]).toContain("Waiting Peer");
+  expect(host.textContent).toContain("1 / 2");
+
+  // Identity details are collapsed by default and open on demand.
+  expect(host.textContent).not.toContain("peer-appr");
+  const infoBtn = host.querySelector<HTMLButtonElement>('button[aria-label="direct.identity"]')!;
+  await act(async () => infoBtn.click());
+  expect(host.textContent).toContain("peer-appr");
+
+  // Navigate to page 2 and ensure background polling keeps page 2 active.
+  await act(async () => button("direct.nextPage").click());
+  expect(host.textContent).toContain("2 / 2");
+  expect(host.querySelectorAll("li")).toHaveLength(1);
+  expect(host.textContent).toContain("Online 3");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000);
+  });
+  expect(host.textContent).toContain("2 / 2");
+  expect(host.textContent).toContain("Online 3");
+
+  // Removing the sole item on page 2 steps back to page 1 without showing an empty page.
+  value.relations = (value.relations as Array<{ id: string }>).filter((r) => r.id !== "o3");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000);
+  });
+  expect(host.querySelectorAll("li")).toHaveLength(5);
+  expect(button("direct.nextPage")).toBeUndefined();
+});
+
+it("keeps a form as it is being filled in when the first connection arrives", async () => {
+  vi.useFakeTimers();
+  await render();
+  await act(async () => button("direct.inviteGroup").click());
+  const permanent = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  await act(async () => permanent.click());
+  permanent.focus();
+
+  value.relations = [relation({ state: "active", online: true, error: null })];
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000);
+  });
+  expect(host.querySelectorAll("li")).toHaveLength(1);
+  expect(host.querySelector('input[type="checkbox"]')).toBe(permanent);
+  expect(permanent.checked).toBe(true);
+  expect(document.activeElement).toBe(permanent);
 });

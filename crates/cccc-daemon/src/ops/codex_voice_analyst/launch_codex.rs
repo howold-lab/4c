@@ -1,4 +1,5 @@
 use super::*;
+use crate::ops::runtime_session::decision::Change;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -12,6 +13,7 @@ impl AnalystSession {
         command: Vec<String>,
         env: BTreeMap<String, String>,
         resume_thread_id: Option<String>,
+        expected: Option<Change>,
         purpose: SessionPurpose,
     ) -> io::Result<Self> {
         Self::launch_prepared_with_cancel(
@@ -20,21 +22,34 @@ impl AnalystSession {
             command,
             env,
             resume_thread_id,
+            expected,
             purpose,
             None,
         )
         .await
     }
 
+    /// `expected` is the model or reasoning change the resumed thread must
+    /// report before the launch succeeds.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn launch_prepared_with_cancel(
         binding: WorkspaceBinding,
         remote_tui_prefix: Vec<String>,
-        command: Vec<String>,
+        mut command: Vec<String>,
         env: BTreeMap<String, String>,
         resume_thread_id: Option<String>,
+        expected: Option<Change>,
         purpose: SessionPurpose,
         mut cancellation: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> io::Result<Self> {
+        let generation = uuid::Uuid::new_v4().simple().to_string();
+        if purpose == SessionPurpose::Actor {
+            super::super::codex_mcp::set_app_server_mcp_env(
+                &mut command,
+                cccc_contracts::group_terminal::MEMBER_INSTANCE_ENV,
+                &generation,
+            );
+        }
         let (process, lines) = lifecycle_timing::run_sync("codex.spawn", || {
             process::spawn_app_server(&command, &binding.root, &env)
         })?;
@@ -42,7 +57,6 @@ impl AnalystSession {
         let work = async {
             let endpoint =
                 lifecycle_timing::run("codex.endpoint", process::wait_for_endpoint(lines)).await?;
-            let generation = uuid::Uuid::new_v4().simple().to_string();
             Self::connect(ConnectConfig {
                 binding,
                 generation,
@@ -50,6 +64,7 @@ impl AnalystSession {
                 remote_tui_prefix,
                 environment: env,
                 resume_thread_id,
+                expected,
                 process: Some(Arc::clone(&process)),
                 delegations: HashMap::new(),
                 purpose,
@@ -73,14 +88,7 @@ impl AnalystSession {
             work.await
         };
         match result {
-            Err(startup) => match process.stop() {
-                Ok(()) => Err(startup),
-                Err(cleanup) => Err(io::Error::other(StartupCleanupFailure {
-                    owner: PendingManagedStartup(Arc::clone(&process)),
-                    startup,
-                    cleanup,
-                })),
-            },
+            Err(startup) => Err(PendingManagedStartup::stop_after_failure(&process, startup)),
             result => result,
         }
     }
@@ -93,6 +101,7 @@ impl AnalystSession {
             remote_tui_prefix,
             environment,
             resume_thread_id,
+            expected,
             process,
             delegations,
             purpose,
@@ -221,6 +230,16 @@ impl AnalystSession {
         let (started, thread_resumed) = if let Some(thread_id) = requested_thread_id {
             let mut resume_params = params.clone();
             resume_params["threadId"] = json!(thread_id);
+            // Like the model, a reasoning effort given before `app-server`
+            // does not reach a resumed thread unless the request names it.
+            if purpose == SessionPurpose::Actor {
+                let effort = crate::ops::runtime_session::codex_reasoning_effort(
+                    remote_tui_prefix.get(1..).unwrap_or_default(),
+                );
+                if !effort.is_empty() {
+                    resume_params["config"]["model_reasoning_effort"] = json!(effort);
+                }
+            }
             // Only the thread id is used. Full history arrives as one websocket
             // frame that outgrows its size limit on long threads, and the
             // disconnect then repeats on every reconnect.
@@ -268,6 +287,13 @@ impl AnalystSession {
             return Err(io::Error::other(
                 "Codex app-server resumed a different thread",
             ));
+        }
+        // A changed model or reasoning effort must be reported back before
+        // anything is delivered; the caller records the failure otherwise.
+        if let (Some(change), Some(requested), true) =
+            (expected.as_ref(), requested_thread_id, thread_resumed)
+        {
+            crate::ops::runtime_session::confirm_codex_resume(change, requested, &started)?;
         }
         if !thread_resumed {
             // thread/start reserves an id/path but does not persist an empty
@@ -335,6 +361,7 @@ impl AnalystSession {
             remote_tui_prefix: vec![codex_executable.to_string_lossy().into_owned()],
             environment: BTreeMap::new(),
             resume_thread_id: None,
+            expected: None,
             process: None,
             delegations: HashMap::new(),
             purpose: SessionPurpose::VoiceAnalyst,

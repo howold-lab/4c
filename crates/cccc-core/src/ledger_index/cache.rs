@@ -6,6 +6,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 const MAX_ENTRIES: usize = 32;
 const MAX_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
+/// The room kept beside the largest index for others of up to its size. Rebuilding two large
+/// indexes in turn costs more memory at its peak than keeping both.
+const MAX_COMPANION_BYTES: u64 = 512 * 1024 * 1024;
 
 struct CacheEntry {
     index: Arc<RwLock<LedgerIndex>>,
@@ -19,6 +22,7 @@ struct IndexCache {
     clock: u64,
     max_entries: usize,
     max_source_bytes: u64,
+    max_companion_bytes: u64,
     counters: Counters,
 }
 
@@ -53,13 +57,14 @@ pub struct Stats {
 }
 
 impl IndexCache {
-    fn new(max_entries: usize, max_source_bytes: u64) -> Self {
+    fn new(max_entries: usize, max_source_bytes: u64, max_companion_bytes: u64) -> Self {
         Self {
             entries: HashMap::new(),
             source_bytes: 0,
             clock: 0,
             max_entries,
             max_source_bytes,
+            max_companion_bytes,
             counters: Counters::default(),
         }
     }
@@ -180,7 +185,7 @@ impl IndexCache {
     }
 
     /// The base budget, raised so the largest index always fits beside one other of the same
-    /// size up to the base budget. Someone moving between two Groups then keeps both indexes;
+    /// size, up to the companion budget. Someone moving between two Groups then keeps both indexes;
     /// without it, two mid-sized ledgers would rebuild on every switch while a larger one fit.
     fn weight_limit(&self) -> u64 {
         let largest = self
@@ -190,13 +195,19 @@ impl IndexCache {
             .max()
             .unwrap_or_default();
         self.max_source_bytes
-            .max(largest.saturating_add(largest.min(self.max_source_bytes)))
+            .max(largest.saturating_add(largest.min(self.max_companion_bytes)))
     }
 }
 
 fn cache() -> &'static Mutex<IndexCache> {
     static CACHE: OnceLock<Mutex<IndexCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(IndexCache::new(MAX_ENTRIES, MAX_SOURCE_BYTES)))
+    CACHE.get_or_init(|| {
+        Mutex::new(IndexCache::new(
+            MAX_ENTRIES,
+            MAX_SOURCE_BYTES,
+            MAX_COMPANION_BYTES,
+        ))
+    })
 }
 
 pub(super) fn entry(path: &Path, source_bytes: u64) -> Arc<RwLock<LedgerIndex>> {
@@ -256,7 +267,7 @@ mod tests {
 
     #[test]
     fn evicts_least_recently_used_entries_by_count_and_weight() {
-        let mut cache = IndexCache::new(2, 10);
+        let mut cache = IndexCache::new(2, 10, 10);
         let first = Path::new("first");
         let second = Path::new("second");
         let third = Path::new("third");
@@ -272,7 +283,7 @@ mod tests {
 
     #[test]
     fn replaces_the_older_oversized_entry() {
-        let mut cache = IndexCache::new(4, 10);
+        let mut cache = IndexCache::new(4, 10, 10);
         cache.entry(Path::new("old-large"), 20);
         cache.entry(Path::new("small"), 2);
         cache.entry(Path::new("new-large"), 30);
@@ -284,8 +295,24 @@ mod tests {
     }
 
     #[test]
+    fn keeps_two_large_indexes_while_someone_moves_between_them() {
+        let mut cache = IndexCache::new(4, 10, 40);
+        for _ in 0..3 {
+            cache.entry(Path::new("large"), 35);
+            cache.entry(Path::new("larger"), 50);
+        }
+        assert_eq!(cache.counters.entries_created, 2);
+        assert_eq!(cache.counters.evictions, 0);
+
+        // The allowance is for one companion, not for every large index.
+        cache.entry(Path::new("third"), 35);
+        assert_eq!(cache.entries.len(), 2);
+        assert!(cache.source_bytes <= 90);
+    }
+
+    #[test]
     fn updates_weight_and_evicts_the_idle_lru_entry() {
-        let mut cache = IndexCache::new(3, 10);
+        let mut cache = IndexCache::new(3, 10, 10);
         let first = Path::new("first");
         let second = Path::new("second");
         let third = Path::new("third");

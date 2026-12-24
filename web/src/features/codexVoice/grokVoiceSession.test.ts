@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CodexVoiceBrowserSession } from "./codexVoiceSession";
 import type { CodexVoiceServerMessage } from "./codexVoiceEventSocket";
+import type { CodexVoiceCallInfo } from "../../services/api";
 
 const fixture = vi.hoisted(() => ({
   start: vi.fn(),
@@ -22,13 +23,21 @@ vi.mock("./codexVoiceMedia", () => ({
   captureMicrophone: fixture.capture,
   applyOutputDevice: fixture.output,
   createClientSessionId: () => "grok-client",
+  microphoneNeedsSecureContext: () => false,
 }));
 vi.mock("./codexVoiceEventSocket", () => ({
   CodexVoiceEventSocket: class {
-    constructor(_call: unknown, onMessage: typeof fixture.server) {
+    constructor(
+      private readonly call: CodexVoiceCallInfo,
+      onMessage: typeof fixture.server,
+    ) {
       fixture.server = onMessage;
     }
     async connect() {
+      if (this.call.mode === "persona") {
+        fixture.server!({ type: "ready", call: { ...this.call, connected: true } });
+        return;
+      }
       fixture.server!({
         type: "provider_command",
         message: {
@@ -112,17 +121,8 @@ const result = {
 };
 let session: CodexVoiceBrowserSession;
 const track = { enabled: true, stop: vi.fn() };
-beforeEach(() => {
-  vi.clearAllMocks();
-  fixture.sent = [];
-  fixture.phases = [];
-  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
-  vi.stubGlobal("WebSocket", Socket);
-  vi.stubGlobal("RTCPeerConnection", undefined);
-  fixture.start.mockResolvedValue({ ok: true, result });
-  fixture.stop.mockResolvedValue({ ok: true, result: {} });
-  fixture.capture.mockResolvedValue({ getTracks: () => [track], getAudioTracks: () => [track] });
-  session = new CodexVoiceBrowserSession({
+function createSession() {
+  return new CodexVoiceBrowserSession({
     audio: { pause: vi.fn() } as unknown as HTMLAudioElement,
     preferences: {
       provider: "grok",
@@ -142,6 +142,18 @@ beforeEach(() => {
       onPlaybackBlocked: vi.fn(),
     },
   });
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  fixture.sent = [];
+  fixture.phases = [];
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+  vi.stubGlobal("WebSocket", Socket);
+  vi.stubGlobal("RTCPeerConnection", undefined);
+  fixture.start.mockResolvedValue({ ok: true, result });
+  fixture.stop.mockResolvedValue({ ok: true, result: {} });
+  fixture.capture.mockResolvedValue({ getTracks: () => [track], getAudioTracks: () => [track] });
+  session = createSession();
 });
 afterEach(async () => {
   await session.stop();

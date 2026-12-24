@@ -12,10 +12,9 @@ const HERMES_STOP_SETTLE: Duration = Duration::from_secs(2);
 pub(crate) enum StopInterrupt {
     /// No prompt of this client needed interrupting before it closed.
     None,
-    /// The cancelled prompt answered with an explicit stopReason.
+    /// The Runtime confirmed the prompt ended.
     Settled,
-    /// The cancel was written, but no stopReason arrived before close: the
-    /// prompt was still open or ended by an error, so its outcome is unknown.
+    /// The cancel was requested and the terminal outcome is unknown.
     Requested,
     /// The cancel could not be confirmed written; what the turn does after
     /// the client closed is unknown.
@@ -33,7 +32,50 @@ impl StopInterrupt {
     }
 }
 
+fn codex_account_ready(result: &Value) -> bool {
+    match result["requiresOpenaiAuth"].as_bool() {
+        Some(false) => true,
+        Some(true) => matches!(
+            result["account"]["type"].as_str(),
+            Some("apiKey" | "chatgpt")
+        ),
+        None => false,
+    }
+}
+
+#[test]
+fn only_known_accounts_or_explicitly_disabled_auth_skip_the_codex_hold() {
+    for kind in ["chatgpt", "apiKey"] {
+        assert!(codex_account_ready(
+            &json!({"requiresOpenaiAuth": true, "account":{"type":kind}})
+        ));
+    }
+    assert!(codex_account_ready(
+        &json!({"requiresOpenaiAuth": false, "account":null})
+    ));
+    for result in [
+        json!({"requiresOpenaiAuth":true, "account":null}),
+        json!({"requiresOpenaiAuth":true, "account":{"type":"unknown"}}),
+        json!({"account":{"type":"apiKey"}}),
+        json!({"requiresOpenaiAuth":"false"}),
+    ] {
+        assert!(!codex_account_ready(&result));
+    }
+}
+
 impl AnalystSession {
+    /// Check before launching this viewer. A late account change cannot tell
+    /// us if the login UI still needs the user's final confirmation.
+    pub(crate) async fn hold_codex_viewer(&self) -> bool {
+        let ManagedProtocol::Codex(protocol) = &self.protocol else {
+            return false;
+        };
+        let budget = Duration::from_millis(500);
+        let query = protocol.request("account/read", json!({"refreshToken": false}), budget);
+        // Include the time spent waiting for the command queue.
+        !matches!(tokio::time::timeout(budget, query).await, Ok(Ok(result)) if codex_account_ready(&result))
+    }
+
     pub(crate) async fn cancel_pending_input(
         &self,
         generation: &str,
@@ -50,6 +92,9 @@ impl AnalystSession {
                 .cancel_input(&self.thread_id, Some(delegation_id))
                 .await
                 .map(|_| ()),
+            ManagedProtocol::Hermes(protocol) => {
+                protocol.cancel_pending(delegation_id).await.map(drop)
+            }
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Runtime does not support pending managed input cancellation",
@@ -61,6 +106,7 @@ impl AnalystSession {
         match &self.protocol {
             ManagedProtocol::Acp(protocol) if self.structured_only() => protocol.permissions(),
             ManagedProtocol::Pi(protocol) => protocol.permissions(),
+            ManagedProtocol::Hermes(protocol) => protocol.permissions(),
             _ => Vec::new(),
         }
     }
@@ -77,6 +123,9 @@ impl AnalystSession {
                 protocol.respond_permission(request_id, allow).await
             }
             ManagedProtocol::Pi(protocol) => protocol.respond_permission(request_id, allow).await,
+            ManagedProtocol::Hermes(protocol) => {
+                protocol.respond_permission(request_id, allow).await
+            }
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "This Runtime handles permissions in its native terminal",
@@ -95,6 +144,15 @@ impl AnalystSession {
                 protocol.respond_interaction(request_id, reply).await
             }
             ManagedProtocol::Pi(protocol) => protocol.respond_interaction(request_id, reply).await,
+            ManagedProtocol::Hermes(protocol) => {
+                let allow = reply["allow"].as_bool().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Hermes approval requires an allow or deny decision",
+                    )
+                })?;
+                protocol.respond_permission(request_id, allow).await
+            }
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Runtime does not expose managed interactions",
@@ -152,12 +210,13 @@ impl AnalystSession {
                 io::ErrorKind::Unsupported,
                 "this managed Runtime does not support safe in-turn steering",
             )),
-            ManagedProtocol::Claude(_) | ManagedProtocol::Pi(_) | ManagedProtocol::OpenCode(_) => {
-                Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "this managed Runtime does not support safe in-turn steering",
-                ))
-            }
+            ManagedProtocol::Claude(_)
+            | ManagedProtocol::Pi(_)
+            | ManagedProtocol::OpenCode(_)
+            | ManagedProtocol::Hermes(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this managed Runtime does not support safe in-turn steering",
+            )),
         }
     }
 
@@ -169,21 +228,27 @@ impl AnalystSession {
         expected_generation: &str,
     ) -> io::Result<bool> {
         self.require_generation(expected_generation)?;
-        match self.written_prompt_canceller() {
-            Some(protocol) => protocol.cancel_current(&self.thread_id).await,
-            None => Ok(false),
+        match &self.protocol {
+            ManagedProtocol::Acp(protocol) if self.structured_only() => {
+                protocol.cancel_current(&self.thread_id).await
+            }
+            ManagedProtocol::Hermes(protocol) => protocol.cancel_current().await,
+            _ => Ok(false),
         }
     }
 
     /// Whether `cancel_written_prompt` had a prompt to cancel when read.
     pub(crate) fn has_cancellable_prompt(&self) -> bool {
-        self.written_prompt_canceller()
-            .is_some_and(|protocol| protocol.has_open_prompt())
+        match &self.protocol {
+            ManagedProtocol::Acp(protocol) if self.structured_only() => protocol.has_open_prompt(),
+            ManagedProtocol::Hermes(protocol) => protocol.has_open_prompt(),
+            _ => false,
+        }
     }
 
-    fn written_prompt_canceller(&self) -> Option<&AcpClient> {
+    pub(crate) fn hermes_execution(&self) -> Option<(bool, String)> {
         match &self.protocol {
-            ManagedProtocol::Acp(protocol) if self.structured_only() => Some(protocol),
+            ManagedProtocol::Hermes(gateway) => Some(gateway.execution()),
             _ => None,
         }
     }
@@ -205,6 +270,7 @@ impl AnalystSession {
                 .await
                 .map(|_| ()),
             ManagedProtocol::Acp(protocol) => protocol.cancel(&self.thread_id).await,
+            ManagedProtocol::Hermes(protocol) => protocol.cancel_turn(turn_id).await,
             ManagedProtocol::OpenCode(protocol) => protocol.cancel(turn_id).await,
             ManagedProtocol::Claude(protocol) => protocol.cancel(turn_id).await,
             ManagedProtocol::Pi(protocol) => protocol.cancel(&self.thread_id, turn_id).await,
@@ -295,16 +361,21 @@ impl AnalystSession {
     /// client wrote and wait briefly for Hermes to end it; stop continues
     /// either way. Other providers end the turn with their own process.
     async fn interrupt_gateway_turn(&self) -> StopInterrupt {
-        let ManagedProtocol::Acp(protocol) = &self.protocol else {
-            return StopInterrupt::None;
-        };
         if self.runtime != ActorRuntime::Hermes {
             return StopInterrupt::None;
         }
-        match protocol
-            .cancel_and_settle(&self.thread_id, HERMES_STOP_SETTLE)
-            .await
-        {
+        let outcome = match &self.protocol {
+            ManagedProtocol::Acp(protocol) => {
+                protocol
+                    .cancel_and_settle(&self.thread_id, HERMES_STOP_SETTLE)
+                    .await
+            }
+            ManagedProtocol::Hermes(protocol) => {
+                protocol.cancel_and_settle(HERMES_STOP_SETTLE).await
+            }
+            _ => return StopInterrupt::None,
+        };
+        match outcome {
             acp::CancelOutcome::NoTurn => StopInterrupt::None,
             acp::CancelOutcome::Settled => StopInterrupt::Settled,
             acp::CancelOutcome::Requested => {

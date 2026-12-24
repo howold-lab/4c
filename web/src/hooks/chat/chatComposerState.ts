@@ -48,9 +48,13 @@ export function captureSendComposerState(
 }
 
 /** Consume only the draft being sent; later completion must not clear a newer draft. */
-export function clearSendComposerState(originGroupId: string): EmptyComposerRoute {
+export function clearSendComposerState(
+  originGroupId: string,
+  resetRecipients = false,
+): EmptyComposerRoute {
   const state = useComposerStore.getState();
   state.clearComposer();
+  if (resetRecipients && state.activeGroupId === originGroupId) state.setToText("");
   state.clearDraft(originGroupId);
   const { activeGroupId, destGroupId, toText, messageMode } = useComposerStore.getState();
   return { activeGroupId, destGroupId, toText, messageMode };
@@ -167,13 +171,10 @@ export function unavailableComposerRecipients({
   validRecipientSet: Set<string>;
   crossGroupValidRecipientSet: Set<string>;
 }): string[] {
-  const remoteReplyGroup = String(replyTarget?.remoteDstGroupId || "").trim();
-  if (remoteReplyGroup && replyTarget?.remoteDstTo?.some((token) => String(token || "").trim())) {
-    // Saved remote reply recipients are validated by that destination.
-    return [];
-  }
-  const allowed =
-    isCrossGroup || remoteReplyGroup ? crossGroupValidRecipientSet : validRecipientSet;
+  // The destination checks the thread's IDs. A recipient need not have
+  // permission to list the sending Group's members.
+  if (replyTarget?.crossGroup || replyTarget?.connectInstanceId) return [];
+  const allowed = isCrossGroup ? crossGroupValidRecipientSet : validRecipientSet;
   return [
     ...new Set(
       toText

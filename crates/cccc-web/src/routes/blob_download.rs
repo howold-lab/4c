@@ -5,7 +5,7 @@ use tower_http::services::ServeFile;
 
 use super::file_response::{content_disposition, sanitize_filename};
 use crate::AppState;
-use crate::api::ApiError;
+use crate::api::{ApiError, call, object};
 
 #[derive(Default, serde::Deserialize)]
 pub(super) struct BlobDownloadQuery {
@@ -19,8 +19,28 @@ pub(super) async fn download(
     Query(query): Query<BlobDownloadQuery>,
     mut request: Request,
 ) -> Result<axum::response::Response, ApiError> {
-    let path = cccc_core::blobs::resolve(&state.home, &group_id, &blob_name)
-        .map_err(|error| ApiError::not_found(error.to_string()))?;
+    let resolve = || cccc_core::blobs::resolve(&state.home, &group_id, &blob_name);
+    let path = match resolve() {
+        Ok(path) => path,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && !state.web_mode.is_read_only()
+                && blob_name.len() == 64
+                && cccc_core::shared_group::SharedGroupStore::for_local(&state.home, &group_id)
+                    .is_ok_and(|share| share.is_some()) =>
+        {
+            // The existing Group read permission applies to both preview and download.
+            // The daemon may only materialize a verified attachment from this share.
+            let args = object(serde_json::json!({
+                "group_id": group_id, "by": "user", "sha256": blob_name
+            }));
+            let _ = call(&state, "shared_group_attachment_fetch", args)
+                .await
+                .map_err(|_| ApiError::not_found("Attachment unavailable"))?;
+            resolve().map_err(|error| ApiError::not_found(error.to_string()))?
+        }
+        Err(error) => return Err(ApiError::not_found(error.to_string())),
+    };
     let prefix = super::file_response::prefix(&path, 16)
         .await
         .map_err(|error| ApiError::not_found(error.to_string()))?;

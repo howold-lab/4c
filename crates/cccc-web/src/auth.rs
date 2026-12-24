@@ -58,6 +58,20 @@ impl Principal {
             .filter(|token| token.user_id == self.user_id)
             .map(Self::from_token))
     }
+
+    pub(crate) fn voice_relay_principal(
+        &self,
+    ) -> cccc_contracts::codex_voice::relay::VoiceRelayPrincipal {
+        use cccc_contracts::codex_voice::relay::VoiceRelayPrincipal;
+        if self.raw_token.is_empty() {
+            VoiceRelayPrincipal::Local
+        } else {
+            VoiceRelayPrincipal::Administrator {
+                user_id: self.user_id.clone(),
+                token_id: cccc_core::access_tokens::token_id(&self.raw_token),
+            }
+        }
+    }
 }
 
 pub async fn authorize(
@@ -78,7 +92,7 @@ pub async fn authorize(
     let has_admin = tokens.iter().any(|token| token.is_admin);
     if is_first_admin_bootstrap(request.method(), request.uri().path())
         && !has_admin
-        && !crate::local_browser_auth::allowed(&state, &request)
+        && !crate::local_browser_auth::allowed(&request)
     {
         return next.run(request).await;
     }
@@ -92,7 +106,7 @@ pub async fn authorize(
     };
     if principal.is_none()
         && accepts_local_principal(request.method(), request.uri().path())
-        && crate::local_browser_auth::allowed(&state, &request)
+        && crate::local_browser_auth::allowed(&request)
     {
         token_source = TokenSource::Local;
         principal = Some(Principal {
@@ -109,7 +123,7 @@ pub async fn authorize(
         return failure_text(
             StatusCode::UNAUTHORIZED,
             "bootstrap_required",
-            if crate::local_browser_auth::loopback_script_write(&state, &request) {
+            if crate::local_browser_auth::loopback_script_write(&request) {
                 "local API writes from scripts require an administrator access token; \
                  agents should use their CCCC MCP or CLI tools"
             } else {
@@ -201,27 +215,23 @@ fn request_token(request: &Request, cookie_name: &str) -> (String, TokenSource) 
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| {
-            value
-                .strip_prefix("Bearer ")
-                .or_else(|| value.strip_prefix("bearer "))
-        })
-        .map(str::trim)
+        .and_then(|value| value.trim().split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim())
         .unwrap_or("");
     if !bearer.is_empty() {
         return (bearer.into(), TokenSource::Bearer);
     }
+    let cookie_prefix = format!("{cookie_name}=");
     let cookie = request
         .headers()
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|cookies| {
-            cookies.split(';').find_map(|cookie| {
-                cookie
-                    .trim()
-                    .strip_prefix(&format!("{cookie_name}="))
-                    .map(decode_token)
-            })
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|cookies| {
+            cookies
+                .split(';')
+                .find_map(|cookie| cookie.trim().strip_prefix(&cookie_prefix).map(decode_token))
         });
     cookie.map_or_else(
         || (String::new(), TokenSource::None),
@@ -276,6 +286,7 @@ fn requires_admin(method: &Method, path: &str) -> bool {
         || (path.contains("/assistants/voice_secretary/models/") && *method != Method::GET)
         || path.starts_with("/api/v1/voice-secretary/")
         || (path.contains("/assistants/voice_secretary/tasks/") && path.ends_with("/term"))
+        || is_group_terminal_path(path)
         || path.starts_with("/api/v1/access-tokens")
         || path.starts_with("/api/v1/actor_profiles")
         || path.starts_with("/api/v1/nomcp/")
@@ -291,6 +302,7 @@ fn requires_admin(method: &Method, path: &str) -> bool {
         || path.starts_with("/api/v1/membership")
         || path == "/api/v1/connect"
         || path.starts_with("/api/v1/connect/")
+        || path.starts_with("/api/v1/shared-groups")
         || path.ends_with("/connect/catalog")
         || path.ends_with("/trackers/settings")
         || path.starts_with("/api/v1/remote_access")
@@ -319,6 +331,15 @@ fn is_actor_avatar_path(path: &str) -> bool {
         tail.split('/').collect::<Vec<_>>().as_slice(),
         [group, "actors", actor, "avatar"] if !group.is_empty() && !actor.is_empty()
     )
+}
+
+/// A Group's own shell runs with this instance's account, so a Group token never reaches it.
+fn is_group_terminal_path(path: &str) -> bool {
+    path.strip_prefix("/api/v1/groups/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(group, tail)| {
+            !group.is_empty() && (tail == "group-terminal" || tail.starts_with("group-terminal/"))
+        })
 }
 
 fn is_codex_voice_path(path: &str) -> bool {

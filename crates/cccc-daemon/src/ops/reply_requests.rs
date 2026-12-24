@@ -57,6 +57,130 @@ pub(super) fn answer_as_chet(home: &HomeLayout, request: &DaemonRequest) -> OpRe
     record_answer(home, &forwarded, true)
 }
 
+/// Message fields the IM bridge writes, kept on the answer so the bridge
+/// treats it as the chat message it came from.
+const IM_ARGS: [&str; 7] = [
+    "transport",
+    "im_platform",
+    "im_chat_id",
+    "im_thread_id",
+    "source_platform",
+    "source_user_id",
+    "source_message_id",
+];
+
+/// A chat message that is only an option's letter answers the question it
+/// plainly refers to: the last message the user received, and the only choice
+/// asked since the user last wrote. `None` leaves it an ordinary message, as is
+/// every other text from a chat.
+pub(super) fn answer_from_im(
+    home: &HomeLayout,
+    request: &DaemonRequest,
+) -> Result<Option<OpResult>, OpError> {
+    if string_arg(request, "transport").as_deref() != Some("im")
+        || require_user(request).is_err()
+        || request.args.get("to") != Some(&json!(["@foreman"]))
+        || ["attachments", "reply_to"]
+            .iter()
+            .any(|key| request.args.contains_key(*key))
+    {
+        return Ok(None);
+    }
+    let Some(option_id) = string_arg(request, "text").and_then(|text| option_letter(&text)) else {
+        return Ok(None);
+    };
+    let group = super::messaging::load(home, request)?;
+    let path = store(home)?
+        .ledger_path(&group.group_id)
+        .map_err(OpError::io)?;
+    let question =
+        ledger::inspect(&path, |events, _| question_in_view(events)).map_err(OpError::io)?;
+    let Some(question) = question else {
+        return Ok(None);
+    };
+    let mut args = Map::new();
+    for key in ["group_id", "by", "client_id"] {
+        if let Some(value) = request.args.get(key) {
+            args.insert(key.into(), value.clone());
+        }
+    }
+    args.insert("source_event_id".into(), json!(question));
+    args.insert(
+        "answer".into(),
+        json!({"v": reply_question::VERSION, "option_id": option_id}),
+    );
+    let checked = DaemonRequest {
+        v: request.v,
+        op: "reply_request_answer".into(),
+        args,
+    };
+    // Whatever keeps it from being an answer (a closed question, a letter that
+    // was not offered, a requester that left) keeps it an ordinary message.
+    let Ok(Prepared::Ready {
+        mut forwarded,
+        in_place,
+        service_reply,
+    }) = prepare_answer(home, &checked, false, Stage::Write)
+    else {
+        return Ok(None);
+    };
+    for key in IM_ARGS {
+        if let Some(value) = request.args.get(key) {
+            forwarded.args.insert(key.into(), value.clone());
+        }
+    }
+    Ok(Some(super::messaging::send_answer(
+        home,
+        &forwarded,
+        in_place,
+        service_reply,
+    )))
+}
+
+fn option_letter(text: &str) -> Option<String> {
+    let letter = text
+        .trim()
+        .trim_end_matches(['.', '。', '、', '!', '！'])
+        .to_ascii_uppercase();
+    reply_question::OPTION_IDS
+        .contains(&letter.as_str())
+        .then_some(letter)
+}
+
+/// The one choice a bare letter can mean, by the messages since the user last
+/// wrote. Two choices, or anything said to the user after one, leave it open.
+fn question_in_view(events: &[Event]) -> Option<String> {
+    let mut received = events
+        .iter()
+        .rev()
+        .filter(|event| event.kind == "chat.message")
+        .take_while(|event| event.by != "user")
+        .filter(|event| reaches_user(event));
+    let is_choice = |event: &Event| {
+        user_requests::is_request(event)
+            && matches!(
+                reply_question::stored(&event.data),
+                Stored::Valid(question) if !question.options.is_empty()
+            )
+    };
+    let last = received.next().filter(|event| is_choice(event))?;
+    (!received.any(is_choice)).then(|| last.id.clone())
+}
+
+fn reaches_user(event: &Event) -> bool {
+    event
+        .data
+        .get("to")
+        .and_then(Value::as_array)
+        .is_none_or(|to| {
+            to.is_empty()
+                || to
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|to| matches!(to, "user" | "@user" | "@all"))
+        })
+}
+
 /// An answer request once every check before the write has passed.
 pub(super) enum Prepared {
     /// The same client_id already recorded this answer.
@@ -108,7 +232,7 @@ fn prepare_answer(
     via_chet: bool,
     stage: Stage,
 ) -> Result<Prepared, OpError> {
-    super::messaging::reject_chet_provenance(&request.args)?;
+    super::messaging::reject_host_provenance(&request.args)?;
     require_user(request)?;
     if let Some(key) = request.args.keys().find(|key| {
         let key = key.as_str();
@@ -208,12 +332,7 @@ fn prepare_answer(
     };
 
     if let Some(closed) = state.closed {
-        let mut error = OpError::new(
-            "reply_request_closed",
-            format!("this request is already {closed}"),
-        );
-        error.details.insert("state".into(), json!(closed));
-        return Err(error);
+        return Err(closed_error(closed));
     }
     match state.requester {
         Requester::Available => {}
@@ -729,4 +848,15 @@ pub(super) fn summary(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         })
         .collect::<Vec<_>>();
     object(json!({"groups": groups, "as_of": as_of}))
+}
+
+/// An answered or cancelled request stays closed for every later step,
+/// including a retry that would complete its copy in another Group.
+pub(super) fn closed_error(state: &str) -> OpError {
+    let mut error = OpError::new(
+        "reply_request_closed",
+        format!("this request is already {state}"),
+    );
+    error.details.insert("state".into(), json!(state));
+    error
 }

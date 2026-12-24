@@ -1066,6 +1066,15 @@ fn message(
 
 #[tokio::test]
 async fn connect_cancellation_waits_for_original_without_starving_it_and_converges_both_ends() {
+    check_cancellation(false).await;
+}
+
+#[tokio::test]
+async fn connect_shared_cancellation_converges_both_ends() {
+    check_cancellation(true).await;
+}
+
+async fn check_cancellation(shared: bool) {
     let (_temp, state, peer, server) = setup().await;
     let source_store = GroupStore::new(state.source.clone()).expect("store");
     let source = source_store.create("Source", "").expect("source");
@@ -1073,6 +1082,12 @@ async fn connect_cancellation_waits_for_original_without_starving_it_and_converg
     let mut target = target_store.create("Target", "").expect("target");
     cccc_core::actors::add(&mut target, cccc_contracts::Actor::new("worker")).expect("worker");
     target_store.save(&target).expect("target");
+    if shared {
+        cccc_core::shared_group::SharedGroupStore::share(&state.source, &source.group_id, "Alice")
+            .unwrap();
+        cccc_core::shared_group::SharedGroupStore::share(&state.target, &target.group_id, "Bob")
+            .unwrap();
+    }
     let client = client();
     let locks = crate::dispatch_concurrency::DispatchLocks::default();
     refresh_catalog(&state.source, &client, &peer)
@@ -1285,6 +1300,146 @@ async fn connect_cancellation_waits_for_original_without_starving_it_and_converg
             1
         );
     }
+    server.abort();
+}
+
+#[tokio::test]
+async fn connect_shared_projection_checks_seal_and_payload_and_expires_without_a_post() {
+    use crate::ops::connect_outbound::project_source;
+    use cccc_contracts::connect_message::ConnectWork;
+    use cccc_core::{
+        connect_delivery, ledger,
+        shared_group::{SharedGroupStore, append::matches_local_projection},
+    };
+    let (_temp, state, peer, server) = setup().await;
+    let home = &state.source;
+    let store = GroupStore::new(home.clone()).unwrap();
+    let source = store.create("Source", "").unwrap();
+    let target = GroupStore::new(state.target.clone())
+        .unwrap()
+        .create("Target", "")
+        .unwrap();
+    let group = &source.group_id;
+    let path = store.ledger_path(group).unwrap();
+    let client = client();
+    refresh_catalog(home, &client, &peer).await.unwrap();
+    SharedGroupStore::share(home, group, "Alice").unwrap();
+    let request = send_request(group, &target.group_id, &peer, json!(["user"]), "snapshot");
+    let accepted = crate::dispatch::dispatch(home, &request);
+    assert_eq!(accepted.result["source_projected"], true, "{accepted:?}");
+    let id = accepted.result["delivery_id"].as_str().unwrap();
+    let snapshot = connect_delivery::load(home, &peer, id).unwrap().unwrap();
+    let stored = ledger::find_event(&path, &snapshot.source_event.id)
+        .unwrap()
+        .unwrap();
+    assert!(!snapshot.source_event.data.contains_key("sg"));
+    assert!(stored.data.contains_key("sg"));
+    let mut forged = stored.clone();
+    forged.data.get_mut("sg").unwrap()["sig"] = json!("invalid");
+    assert!(!matches_local_projection(home, forged, &snapshot.source_event).unwrap());
+    for key in [
+        "text",
+        "dst_group_id",
+        "dst_instance_id",
+        "to",
+        "attachments",
+        "connect_request_sha256",
+    ] {
+        let mut changed = snapshot.clone();
+        changed
+            .source_event
+            .data
+            .insert(key.into(), json!("changed"));
+        assert_eq!(
+            project_source(home, &mut changed).unwrap_err().code,
+            "connect_delivery_conflict"
+        );
+    }
+    for field in ["text", "target", "generation"] {
+        let mut changed = snapshot.clone();
+        let ConnectWork::Message(work) = &mut changed.work else {
+            unreachable!()
+        };
+        match field {
+            "text" => work.text.push('!'),
+            "target" => work.target.group_id.push('x'),
+            _ => work.recipients[0].generation.push('x'),
+        }
+        assert_eq!(
+            project_source(home, &mut changed).unwrap_err().code,
+            "connect_delivery_conflict"
+        );
+    }
+    SharedGroupStore::stop_sharing(home, group).unwrap();
+    SharedGroupStore::share(home, group, "Alice").unwrap();
+    assert!(matches_local_projection(home, stored, &snapshot.source_event).unwrap());
+    let locks = crate::dispatch_concurrency::DispatchLocks::default();
+    for (uncertain, expected) in [(false, "failed"), (true, "unconfirmed")] {
+        // Simulate an old queue, already sealed in the ledger but unsealed in
+        // its immutable reservation. Exercise both sides of the progress write.
+        let mut entry = snapshot.clone();
+        let id = uuid::Uuid::new_v4().to_string();
+        entry.source_event.id = uuid::Uuid::new_v4().simple().to_string();
+        let ConnectWork::Message(work) = &mut entry.work else {
+            unreachable!()
+        };
+        work.source_event_id.clone_from(&entry.source_event.id);
+        work.delivery_id.clone_from(&id);
+        let now = Utc::now();
+        work.created_at = (now - ChronoDuration::seconds(901)).to_rfc3339();
+        work.deliver_before = (now - ChronoDuration::seconds(1)).to_rfc3339();
+        work.reply_before = (now + ChronoDuration::seconds(60)).to_rfc3339();
+        entry
+            .source_event
+            .data
+            .insert("client_id".into(), json!(id));
+        entry
+            .source_event
+            .data
+            .insert("connect_message".into(), json!(work));
+        entry.progress.needs_receipt = uncertain;
+        entry.progress.source_projected = !uncertain;
+        connect_delivery::reserve(home, &entry).unwrap();
+        ledger::append(&path, &entry.source_event).unwrap();
+        delivery::process(home, &client, &locks, &peer, &id)
+            .await
+            .unwrap();
+        assert!(connect_delivery::load(home, &peer, &id).unwrap().is_none());
+        let events = ledger::read_all(&path).unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.id == entry.source_event.id)
+                .count(),
+            1
+        );
+        let status = events
+            .iter()
+            .find(|e| {
+                e.kind == "chat.cross_group_receipt"
+                    && e.data.get("delivery_id") == Some(&json!(id))
+            })
+            .unwrap();
+        assert_eq!(status.data["status"], expected);
+        assert!(
+            events
+                .iter()
+                .any(|e| e.kind == "system.notify" && e.data["context"]["delivery_id"] == id)
+        );
+    }
+    assert_eq!(state.deliveries.load(Ordering::Acquire), 0);
+    SharedGroupStore::for_local(home, group)
+        .unwrap()
+        .unwrap()
+        .set_leaving()
+        .unwrap();
+    let new_send = send_request(group, &target.group_id, &peer, json!(["user"]), "readonly");
+    assert!(!crate::dispatch::dispatch(home, &new_send).ok);
+    assert_eq!(connect_delivery::pending_ids(home).unwrap().len(), 1);
+    assert_eq!(
+        crate::dispatch::dispatch(home, &request).result["duplicate"],
+        true
+    );
     server.abort();
 }
 

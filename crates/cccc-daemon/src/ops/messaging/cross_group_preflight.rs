@@ -7,6 +7,16 @@ use crate::dispatch::{OpError, OpResult, object, required_arg, store, string_arg
 /// Mirrors send_cross_group's checks so uploads are refused before any file
 /// is stored. Attachment bytes are verified again when the message is sent.
 pub(super) fn upload(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
+    check(home, request, true)
+}
+
+/// The same checks for a reply already routed to its origin Group, whose
+/// `reply_to` names the origin's parent and is not resolved again.
+pub(super) fn upload_routed_reply(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
+    check(home, request, false)
+}
+
+fn check(home: &HomeLayout, request: &DaemonRequest, direct: bool) -> OpResult {
     let source = super::load(home, request)?;
     let by = string_arg(request, "by").unwrap_or_else(|| "user".into());
     cccc_core::permissions::require_group_member(&source, &by)
@@ -18,17 +28,18 @@ pub(super) fn upload(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         "chat.message",
         &by,
         &request.args,
-    ) {
-        if event.data.get("dst_group_id").and_then(Value::as_str) != Some(&destination_id) {
-            return Err(OpError::new(
-                "idempotency_conflict",
-                "client_id was already accepted for a different destination",
-            ));
+    )
+    .map_err(crate::ops::message_idempotency::not_checked)?
+    {
+        super::reject_other_destination(&event, &destination_id)?;
+        if direct {
+            super::reject_changed_parent(home, &event, request)?;
         }
         // A delivered message replays its result. One interrupted after the
         // source entry is ready, so the commit completes the destination copy.
         if let Some(delivered) =
             crate::ops::message_idempotency::find_relay(home, &destination_id, &event.id)
+                .map_err(crate::ops::message_idempotency::copy_unconfirmed)?
         {
             return object(json!({
                 "ready":false,
@@ -40,7 +51,7 @@ pub(super) fn upload(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
             }));
         }
         super::reject_chet_cross_group(home, request, &by)?;
-        return object(json!({"ready":true}));
+        return pending_relay(home, &source.group_id, &event, &destination_id);
     }
     super::reject_chet_cross_group(home, request, &by)?;
     let destination = store(home)?
@@ -48,13 +59,30 @@ pub(super) fn upload(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         .map_err(OpError::not_found)?;
     let mut data = super::upload_preflight_data(request);
     data.remove("dst_group_id");
-    super::message_validation::normalize_scope(&destination, &mut data)?;
+    // The send's own step: a reply to this Group's own outbound record is
+    // checked against the destination's delivered copy it will reference.
+    if direct {
+        super::map_own_relay_reply(home, request, &source.group_id, &destination, &mut data)?;
+    }
+    super::message_validation::normalize_cross_group(
+        home,
+        &source.group_id,
+        &destination,
+        &mut data,
+    )?;
     crate::ops::messaging_recipients::apply_cross_group_recipient(&destination, &mut data)?;
     crate::ops::messaging_recipients::normalize_chat_preflight(
         &destination,
         &format!("{}::{}", source.group_id, by),
         &mut data,
         false,
+    )?;
+    super::message_validation::check_local_destination(&destination, data.get("to"))?;
+    super::message_validation::check_reply_registrations(
+        home,
+        &destination,
+        data.get("reply_to"),
+        data.get("to"),
     )?;
     super::validate_upload_content(request, &data)?;
     object(json!({"ready":true}))
@@ -71,6 +99,8 @@ pub(super) fn send_files(
     let mut forwarded = request.clone();
     forwarded.args.remove("paths");
     let by = string_arg(request, "by").unwrap_or_else(|| "user".into());
+    cccc_core::permissions::require_group_member(group, &by)
+        .map_err(|error| OpError::new("permission_denied", error.to_string()))?;
     if crate::ops::message_idempotency::find(
         home,
         &group.group_id,
@@ -78,6 +108,7 @@ pub(super) fn send_files(
         &by,
         &request.args,
     )
+    .map_err(crate::ops::message_idempotency::not_checked)?
     .is_some()
     {
         // An accepted send replays, or completes a partial relay, from its
@@ -96,23 +127,17 @@ pub(super) fn send_files(
     super::send_cross_group(home, &forwarded)
 }
 
-/// Preflight for a client_id already accepted as a local cross-group reply,
-/// matching the reply op: a changed parent conflicts, a delivered reply replays
-/// its result, and one missing its far copy is left for the commit to complete.
-pub(super) fn accepted_reply(home: &HomeLayout, event: &Event, reply_to: &str) -> Option<OpResult> {
+/// The caller has checked the parent. Replay a delivered cross-group reply
+/// and leave a missing destination copy for the commit to complete.
+pub(super) fn accepted_reply(home: &HomeLayout, group_id: &str, event: &Event) -> Option<OpResult> {
     if event.data.contains_key("connect_message") {
         return None;
     }
     let destination = event.data.get("dst_group_id").and_then(Value::as_str)?;
-    if event.data.get("reply_to").and_then(Value::as_str) != Some(reply_to) {
-        return Some(Err(OpError::new(
-            "idempotency_conflict",
-            "client_id was already accepted for a different reply target",
-        )));
-    }
     Some(
         match crate::ops::message_idempotency::find_relay(home, destination, &event.id) {
-            Some(delivered) => object(json!({
+            Err(error) => Err(crate::ops::message_idempotency::copy_unconfirmed(error)),
+            Ok(Some(delivered)) => object(json!({
                 "ready":false,
                 "duplicate":true,
                 "result":{
@@ -121,7 +146,26 @@ pub(super) fn accepted_reply(home: &HomeLayout, event: &Event, reply_to: &str) -
                     "transport":"local","duplicate":true
                 }
             })),
-            None => object(json!({"ready":true})),
+            Ok(None) => pending_relay(home, group_id, event, destination),
         },
     )
+}
+
+fn pending_relay(
+    home: &HomeLayout,
+    source_group_id: &str,
+    event: &Event,
+    destination: &str,
+) -> OpResult {
+    let group = store(home)?.load(destination).map_err(OpError::not_found)?;
+    super::message_validation::check_pending_relay(home, source_group_id, &group, event)?;
+    super::message_validation::check_local_destination(&group, event.data.get("dst_to"))?;
+    // The commit resolves these stored IDs again; an accepted relay names them.
+    super::message_validation::check_reply_registrations(
+        home,
+        &group,
+        event.data.get("dst_reply_to"),
+        event.data.get("dst_to"),
+    )?;
+    object(json!({"ready":true}))
 }

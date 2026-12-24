@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   access: true,
   settingsOpen: false,
   connectionFailed: false,
+  // A cached Group's member counts as running until its list answers.
+  assumeRunning: false,
   groupDoc: null as GroupDoc | null,
 }));
 vi.mock("react-i18next", () => ({
@@ -55,7 +57,7 @@ vi.mock("../stores", () => ({
 }));
 vi.mock("../hooks/useActorDisplayState", () => ({
   useActorDisplayState: ({ actor }: { actor: Actor }) => ({
-    isRunning: actor.running,
+    isRunning: actor.running || mocks.assumeRunning,
     workingState: actor.effective_working_state,
   }),
 }));
@@ -119,6 +121,7 @@ const setupCase = () => {
   mocks.access = true;
   mocks.settingsOpen = false;
   mocks.connectionFailed = false;
+  mocks.assumeRunning = false;
   mocks.groupDoc = { group_id: "g_dot", state: "active" };
   vi.useFakeTimers();
   mocks.load.mockResolvedValue(dotsState());
@@ -161,7 +164,7 @@ async function render(
         groupId={groupId}
         agentState={null}
         isVisible={isVisible}
-        compact={compact}
+        density={compact ? "compact" : "full"}
         readOnly={readOnly}
         actorStatusProvisional={false}
         onQuit={mocks.pause}
@@ -226,7 +229,7 @@ it("keeps confirmation visible after Actor refresh without adding read-only cont
   expect(host.querySelector("[data-runtime-confirmation]")).toBeNull();
 });
 
-it("says why a stopped Claude waits only when the daemon reports the paused confirmation", async () => {
+it("says a stopped Claude did not finish starting only when the daemon reports the pause", async () => {
   const stopped: Actor = {
     id: "claude",
     title: "Claude",
@@ -238,16 +241,16 @@ it("says why a stopped Claude waits only when the daemon reports the paused conf
   await render(false, { ...stopped, runtime_confirmation_paused: true }, "g_confirmation");
   const notice = host.querySelector('[data-runtime-confirmation="paused"]')!;
   expect(notice.getAttribute("role")).toBe("status");
-  expect(notice.textContent).toBe("runtimeConfirmationPausedHint");
-  expect(host.textContent).toContain("runtimeConfirmationPaused");
+  expect(notice.textContent).toBe("runtimeStartupInputPausedHint");
+  expect(host.textContent).toContain("runtimeStartupInputPaused");
   // Without a Launch control the state stays named, but no instruction is shown.
   await render(false, { ...stopped, runtime_confirmation_paused: true }, "g_confirmation", true);
   expect(host.querySelector("[data-runtime-confirmation]")).toBeNull();
-  expect(host.textContent).toContain("runtimeConfirmationPaused");
+  expect(host.textContent).toContain("runtimeStartupInputPaused");
   for (const paused of [false, undefined]) {
     await render(false, { ...stopped, runtime_confirmation_paused: paused }, "g_confirmation");
     expect(host.querySelector("[data-runtime-confirmation]")).toBeNull();
-    expect(host.textContent).not.toContain("runtimeConfirmationPaused");
+    expect(host.textContent).not.toContain("runtimeStartupInputPaused");
   }
 });
 
@@ -273,7 +276,8 @@ it("shows a terminal's startup wait only after the delay and releases that termi
   });
   const notice = host.querySelector('[data-runtime-confirmation="startup"]')!;
   expect(notice.getAttribute("role")).toBe("status");
-  expect(notice.textContent).toContain("runtimeStartupInputHint");
+  // 普通终端只给按钮，不加说明文字。
+  expect(notice.textContent).not.toContain("runtimeStartupInputHint");
   expect(host.textContent).toContain("runtimeStartupInputPending");
   const button = notice.querySelector("button")!;
   expect(button.textContent).toBe("runtimeStartupInputRelease");
@@ -295,6 +299,48 @@ it("shows a terminal's startup wait only after the delay and releases that termi
   await render(true, { ...waiting, runtime_startup_input: null }, "g_startup", false, false);
   expect(host.querySelector("[data-runtime-confirmation]")).toBeNull();
   expect(host.textContent).not.toContain("runtimeStartupInputPending");
+});
+
+it("asks a held Codex terminal to finish sign-in first, judged by the running runtime", async () => {
+  // A managed session reports its live runtime; a primary PTY reports none (actor_listing.rs).
+  const codex: Actor = {
+    id: "codex",
+    title: "Codex",
+    runtime: "codex",
+    effective_runtime: "codex",
+    runner_effective: "pty",
+    running: true,
+    runtime_state_source: "managed_session",
+    runtime_startup_input: { generation: "2026-12-19T00:00:00.000001Z" },
+  };
+  const kiro: Actor = {
+    id: "kiro",
+    title: "Kiro",
+    runtime: "codex",
+    runner_effective: "pty",
+    running: true,
+    runtime_state_source: "terminal",
+    runtime_startup_input: { generation: "2026-12-19T00:00:00.000002Z" },
+  };
+  const hint = () => host.querySelector('[data-runtime-confirmation="startup"]')?.textContent ?? "";
+  await render(true, codex, "g_codex_startup", false, false);
+  // The same delay applies, so a terminal that reports its conversation quickly shows nothing.
+  expect(host.querySelector("[data-runtime-confirmation]")).toBeNull();
+  await act(async () => {
+    vi.advanceTimersByTime(STARTUP_INPUT_WAIT_SHOWN_AFTER_MS);
+  });
+  expect(hint()).toContain("runtimeStartupInputHintCodex");
+  expect(hint()).toContain("runtimeStartupInputRelease");
+  // Saving Pi for the next launch does not change the Codex terminal that is waiting now.
+  await render(true, { ...codex, runtime: "pi" }, "g_codex_startup", false, false);
+  expect(hint()).toContain("runtimeStartupInputHintCodex");
+  // A waiting Kiro terminal keeps its own advice even after Codex is saved for the next launch.
+  await render(true, kiro, "g_codex_startup", false, false);
+  await act(async () => {
+    vi.advanceTimersByTime(STARTUP_INPUT_WAIT_SHOWN_AFTER_MS);
+  });
+  expect(hint()).not.toContain("runtimeStartupInputHint");
+  expect(hint()).toContain("runtimeStartupInputRelease");
 });
 
 it("explains a retired runtime above a stopped ACP member's history", async () => {
@@ -336,6 +382,53 @@ it("reports a replaced terminal instead of releasing input into it", async () =>
   );
   expect(mocks.error).toHaveBeenCalledWith("runtime_session_changed: the terminal session changed");
   expect(mocks.refresh).toHaveBeenCalledWith("g_startup");
+});
+
+it("names a terminal that closed before its startup input", async () => {
+  const stopped: Actor = {
+    id: "devin",
+    runtime: "devin",
+    runner_effective: "pty",
+    enabled: true,
+    running: false,
+    runtime_confirmation_paused: true,
+  };
+  await render(false, stopped, "g_startup");
+  const notice = host.querySelector('[data-runtime-confirmation="paused"]')!;
+  expect(notice.textContent).toBe("runtimeStartupInputPausedHint");
+  expect(host.textContent).toContain("runtimeStartupInputPaused");
+});
+
+it("names Hermes's first setup in its terminal and after it ended unfinished", async () => {
+  const hermes: Actor = {
+    id: "hermes",
+    title: "Hermes",
+    runtime: "hermes",
+    runner_effective: "pty",
+    enabled: true,
+    running: true,
+    runtime_state_source: "terminal",
+    runtime_confirmation_required: true,
+  };
+  await render(true, hermes, "g_setup", true, false);
+  const pending = host.querySelector('[data-runtime-confirmation="pending"]')!;
+  expect(pending.textContent).toBe("runtimeSetupHint");
+  expect(host.textContent).toContain("runtimeSetupPending");
+  expect(host.textContent).not.toContain("runtimeConfirmationPending");
+  await render(
+    false,
+    {
+      ...hermes,
+      running: false,
+      runtime_confirmation_required: false,
+      runtime_confirmation_paused: true,
+    },
+    "g_setup",
+  );
+  const paused = host.querySelector('[data-runtime-confirmation="paused"]')!;
+  expect(paused.textContent).toBe("runtimeSetupPausedHint");
+  expect(host.textContent).toContain("runtimeSetupPaused");
+  expect(host.textContent).not.toContain("runtimeStartupInputPaused");
 });
 
 it("keeps distinct LCD status shapes and their accessible Actor labels", async () => {

@@ -66,17 +66,51 @@ pub(super) fn normalize_chat_preflight_for_service_reply(
     let web_admission = data.remove(actors::CHET_WEB_ADMISSION_ARG);
     let message_mode = normalize_chat_contract_fields(data)?;
     validate_destination_audience(data)?;
-    let raw = data
+    data.remove("group_chat");
+    let mut raw = data
         .get("to")
         .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if !service_reply
+        && let Some(shared) = group
+            .extra
+            .get(cccc_core::shared_group::store::SHARED_GROUP_KEY)
+        && (by == "user" || actors::find(group, by).is_some())
+    {
+        if data.get("to").is_some_and(|to| {
+            !to.is_null() && to.as_array().is_none_or(|items| items.len() != raw.len())
+        }) || raw.iter().any(|id| id.trim().is_empty())
+        {
+            return Err(OpError::new(
+                "invalid_recipient",
+                "Invalid shared Group recipient",
+            ));
+        }
+        if raw.is_empty() {
+            if message_mode != "send" {
+                return Err(OpError::new(
+                    "concrete_recipients_required",
+                    "Choose a recipient first",
+                ));
+            }
+            // An ordinary human audience also means no agent broadcast on older replicas.
+            raw.push("user".into());
+            raw.extend(
+                shared["people"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|member| member["removed"] != true)
+                    .filter_map(|member| member["handle"].as_str())
+                    .map(cccc_core::shared_group::user_principal),
+            );
+            data.insert("group_chat".into(), Value::Bool(true));
+        }
+    }
     let raw = request_reply::normalize_targets(group, &message_mode, raw)?;
     if raw.iter().any(|token| {
         token
@@ -287,6 +321,24 @@ fn reject_sender_only_audience(
     {
         return Ok(());
     }
+    // Another person in a shared Group is a recipient on their own replica.
+    if recipients
+        .iter()
+        .any(|recipient| recipient.starts_with("user:"))
+    {
+        return Ok(());
+    }
+    // So is another member's agent, addressed by ID or by a broadcast selector.
+    if actors::shared_agents(group).any(|agent| {
+        agent["enabled"] != false
+            && recipients.iter().any(|recipient| match recipient.as_str() {
+                "@all" | "@peers" => true,
+                "@foreman" => agent["foreman"] == true,
+                id => agent["id"] == id,
+            })
+    }) {
+        return Ok(());
+    }
 
     let mut event = Event::new("chat.message", &group.group_id);
     event.data.insert("to".into(), json!(recipients));
@@ -337,12 +389,13 @@ pub(crate) fn validate_message_audience(
     recipients: &[String],
     message_mode: &str,
 ) -> Result<(), OpError> {
-    let has_user = recipients
-        .iter()
-        .any(|recipient| matches!(recipient.trim(), "user" | "@user"));
+    // People in a shared Group (`user:<handle>`) are users too.
+    let person =
+        |recipient: &str| matches!(recipient, "user" | "@user") || recipient.starts_with("user:");
+    let has_user = recipients.iter().any(|recipient| person(recipient.trim()));
     let has_agent = recipients
         .iter()
-        .any(|recipient| !matches!(recipient.trim(), "" | "user" | "@user"));
+        .any(|recipient| !recipient.trim().is_empty() && !person(recipient.trim()));
     if has_user && has_agent {
         let mut error = OpError::new(
             "mixed_recipient_kinds",

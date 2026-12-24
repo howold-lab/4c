@@ -103,10 +103,14 @@ export function membershipApprovalUrl(
   return localizedAccountUrl(approval, language);
 }
 
+export function accountManagementUrl(origin: unknown, language?: unknown): string {
+  const issuer = trustedAccountUrl(origin);
+  return issuer ? localizedAccountUrl(issuer, language) : "";
+}
+
 export function membershipManagementUrl(
   membership: MembershipState | null | undefined,
   language?: unknown,
 ): string {
-  const issuer = trustedAccountUrl(membership?.account_origin);
-  return issuer ? localizedAccountUrl(issuer, language) : "";
+  return accountManagementUrl(membership?.account_origin, language);
 }

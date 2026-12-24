@@ -180,14 +180,13 @@ cccc im start
 
 报告安全漏洞的方式见 [SECURITY.md](SECURITY.md)。
 
-## 0.4.68 更新内容
+## 0.4.86 更新内容
 
-- **钉钉私聊直连 Chet。** 把一对一钉钉私聊切到 Chet：回答以 AI 卡片流式显示，发 `/stop` 可停止，图片和文件会交给 Chet。
-- **Claude 用量额度恢复**：CCCC 终端上的 Claude 成员重新上报用量，不读取任何密钥、不调用用量接口；已重置的窗口不再显示旧百分比。
-- **成员一轮结束就能收到邮件**；Claude 后台子代理运行期间成员保持"工作中"。
-- **Chet 面板与语音秘书。** Chet 面板更简洁，需要时直接弹出 Claude 的信任确认；被 Claude 拒绝的秘书任务留在队列中，其余可"丢弃"或"重新提交"。
+- **界面更清爽。** 智能体之间的消息收成一行，进行中的任务放在侧边面板，每个终端都有自己的控制栏。
+- **共享文件夹可以撤销改动。** 查看谁改了什么，对比前后版本，撤销某次改动或自动合并。
+- **Codex 语音支持代理。** 浏览器连不上 OpenAI 时，通话会走你的 HTTP 或 SOCKS 代理。
 
-**从 4c v0.4.67 升级。** 使用 `cccc update` 或安装脚本，继续使用原有的 `CCCC_HOME`，然后一起重启 daemon 和 Web。详见 [0.4.68 发布说明](https://dweb-channel.github.io/4c/release/v0.4.68_release_notes)。
+请在各台电脑上运行 `cccc update` 或使用安装脚本升级，保留原有的 `CCCC_HOME`。平台要求和升级注意事项见 [0.4.86 发布说明](https://dweb-channel.github.io/4c/release/v0.4.86_release_notes)。
 
 ## CLI 速查
 

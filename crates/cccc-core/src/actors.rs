@@ -154,6 +154,15 @@ pub fn effective_role(group: &GroupDoc, actor_id: &str) -> Option<ActorRole> {
     if actor.internal_kind.is_some() {
         return Some(ActorRole::Peer);
     }
+    // In a shared Group the foreman is the owner's (CCCC_SHARED_GROUP_V1 §6):
+    // a member's agents are all peers, so @foreman reaches only the owner's.
+    if group
+        .extra
+        .get(crate::shared_group::store::SHARED_GROUP_KEY)
+        .is_some_and(|shared| shared.get("owner").and_then(Value::as_bool) != Some(true))
+    {
+        return Some(ActorRole::Peer);
+    }
     Some(
         visible(group)
             .next()
@@ -163,13 +172,17 @@ pub fn effective_role(group: &GroupDoc, actor_id: &str) -> Option<ActorRole> {
 }
 
 pub fn add(group: &mut GroupDoc, mut actor: Actor) -> io::Result<Actor> {
-    if actor.id == "voice-secretary" {
+    let requested = validate_actor_id(&actor.id)?;
+    actor.id = id_for_add(group, &requested)?;
+    if requested == "voice-secretary" || actor.id == "voice-secretary" {
         return Err(io::Error::other(
             "Voice Secretary is an instance service, not a Group Actor",
         ));
     }
 
-    actor.id = validate_actor_id(&actor.id)?;
+    if actor.id != requested && actor.title.trim().is_empty() {
+        actor.title = requested;
+    }
     actor.model_label = validate_model_label(&actor.model_label)?;
     if !actor.external_session_id.is_empty()
         && !matches!(
@@ -377,17 +390,30 @@ pub fn web_model_browser_delivery_state(internal_status: &str) -> &'static str {
 
 pub fn resolve_recipients(group: &GroupDoc, tokens: &[String]) -> io::Result<Vec<String>> {
     let actors: Vec<_> = visible(group).collect();
+    let over_limit = group
+        .extra
+        .get(crate::shared_group::store::SHARED_GROUP_KEY)
+        .and_then(|shared| shared.get("over_limit"))
+        .and_then(Value::as_array);
     let mut output = Vec::new();
     for raw in tokens {
         let mut token = raw.trim();
         if token.starts_with('@') && !matches!(token, "@all" | "@peers" | "@foreman" | "@user") {
             token = token.trim_start_matches('@');
         }
+        if over_limit.is_some_and(|over| over.iter().any(|id| id == token)) {
+            return Err(io::Error::other(format!(
+                "{token} is past the shared Group's limit of {} agents and does not count",
+                crate::shared_group::MAX_AGENTS
+            )));
+        }
         let canonical = match token {
             "" => continue,
             "@all" | "@peers" | "@foreman" => token.to_owned(),
             "user" | "@user" => "user".into(),
             _ if actors.iter().any(|actor| actor.id == token) => token.into(),
+            _ if token.starts_with("user:") => shared_person(group, token)?,
+            _ if shared_agents(group).any(|agent| agent["id"] == token) => token.into(),
             _ => {
                 let matches: Vec<_> = actors
                     .iter()
@@ -401,11 +427,116 @@ pub fn resolve_recipients(group: &GroupDoc, tokens: &[String]) -> io::Result<Vec
                 matches[0].id.clone()
             }
         };
+        if over_limit.is_some_and(|over| over.iter().any(|id| id == canonical.as_str())) {
+            return Err(io::Error::other(format!(
+                "{canonical} is past the shared Group's limit of {} agents and does not count",
+                crate::shared_group::MAX_AGENTS
+            )));
+        }
         if !output.contains(&canonical) {
             output.push(canonical);
         }
     }
     Ok(output)
+}
+
+/// Other members' agents in a shared Group, as this replica's Group document
+/// mirrors them (CCCC_SHARED_GROUP_V1 §6). Empty for an ordinary Group.
+pub fn shared_agents(group: &GroupDoc) -> impl Iterator<Item = &Value> {
+    group
+        .extra
+        .get(crate::shared_group::store::SHARED_GROUP_KEY)
+        .and_then(|shared| shared.get("agents"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// Resolve a proposed ID at creation only. Other replicas and workspace
+/// writers use the returned ID to verify ownership (CCCC_SHARED_GROUP_V1 §6).
+pub fn id_for_add(group: &GroupDoc, actor_id: &str) -> io::Result<String> {
+    let Some(shared) = group
+        .extra
+        .get(crate::shared_group::store::SHARED_GROUP_KEY)
+    else {
+        return Ok(actor_id.to_owned());
+    };
+    if shared.get("read_only").and_then(Value::as_bool) == Some(true) {
+        return Err(io::Error::other(
+            "this shared Group is read-only on this instance",
+        ));
+    }
+    if !crate::shared_group::agents::has_room(group) {
+        return Err(io::Error::other(format!(
+            "a shared Group holds at most {} agents across all members",
+            crate::shared_group::MAX_AGENTS
+        )));
+    }
+    let owns = |handle: &str| {
+        actor_id
+            .strip_prefix(handle)
+            .is_some_and(|rest| rest.starts_with('-'))
+    };
+    if shared.get("owner").and_then(Value::as_bool) != Some(true) {
+        let own = shared.get("handle").and_then(Value::as_str).unwrap_or("");
+        crate::shared_group::validate_handle(own)?;
+        let prefix = format!("{own}-");
+        let name = actor_id.strip_prefix(&prefix).unwrap_or(actor_id);
+        let id = format!("{prefix}{name}");
+        // Leave existing IDs to the duplicate check, including older Unicode IDs.
+        if (id.is_ascii() && id.len() <= 32) || find(group, &id).is_some() {
+            return Ok(id);
+        }
+        // Draft keys need ASCII and peer IDs have a 32-character limit.
+        let digest = crate::shared_group::sha256_hex(name.as_bytes());
+        return Ok(format!("{prefix}{}", &digest[..16]));
+    }
+    let taken = shared
+        .get("people")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|person| person.get("owner").and_then(Value::as_bool) != Some(true))
+        .filter_map(|person| person.get("handle").and_then(Value::as_str))
+        .find(|handle| owns(handle));
+    match taken {
+        Some(handle) => Err(io::Error::other(format!(
+            "IDs starting with \"{handle}-\" belong to the member {handle} in this shared Group"
+        ))),
+        None => Ok(actor_id.to_owned()),
+    }
+}
+
+/// A person in a shared Group, addressed as `user:<handle>` (CCCC_SHARED_GROUP_V1 §6).
+/// This replica's own person is `user`.
+fn shared_person(group: &GroupDoc, token: &str) -> io::Result<String> {
+    let shared = group
+        .extra
+        .get(crate::shared_group::store::SHARED_GROUP_KEY);
+    let handle = token.trim_start_matches("user:");
+    if shared
+        .and_then(|shared| shared.get("handle"))
+        .and_then(Value::as_str)
+        == Some(handle)
+    {
+        return Ok("user".into());
+    }
+    let member = shared
+        .and_then(|shared| shared.get("people"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|person| {
+            person.get("handle").and_then(Value::as_str) == Some(handle)
+                && person.get("removed").and_then(Value::as_bool) != Some(true)
+        });
+    if member {
+        Ok(token.to_owned())
+    } else {
+        Err(io::Error::other(format!(
+            "unknown or ambiguous recipient: {token}"
+        )))
+    }
 }
 
 fn dedupe(values: Vec<String>) -> Vec<String> {

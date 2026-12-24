@@ -226,7 +226,14 @@ it("only exposes existing-session creation with admin permission ( ) and require
     await show("other");
     await click(checkbox(second.title));
     expect(create().disabled).toBe(false);
+    const pending = defer();
+    mocks.create.mockReturnValueOnce(pending.response);
     await click(create());
+    const join = button(t("modals:joinShared.tab"));
+    expect(join.getAttribute("aria-disabled")).toBe("true");
+    await click(join);
+    expect(fromExisting.getAttribute("aria-selected")).toBe("true");
+    await act(async () => pending.resolve({ ok: true, result: { group_id: "g-created" } }));
     expect(createBlank).not.toHaveBeenCalled();
     expect(mocks.join).not.toHaveBeenCalled();
     expect(mocks.create).toHaveBeenCalledExactlyOnceWith([second.source_id], "");

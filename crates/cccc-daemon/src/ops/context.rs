@@ -46,7 +46,8 @@ fn get(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         .retain(|id, _| group.actors.iter().any(|actor| actor.id == *id));
     match page(request)? {
         Some(page) if detail == "overview" => {
-            let value = super::context_projection::project(document, version, &detail);
+            let value =
+                super::context_projection::project(document, version, &detail, &request.args);
             let size = serde_json::to_vec_pretty(&value).map_or(usize::MAX, |bytes| bytes.len());
             if page.max_bytes.is_some_and(|limit| size > limit) {
                 return Err(page_too_small(size));
@@ -57,14 +58,16 @@ fn get(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
             super::context_projection::project_page(document, version, &detail, &page)
                 .map_err(page_too_small)?,
         ),
-        _ => object(super::context_projection::project(
-            document, version, &detail,
+        None => object(super::context_projection::project(
+            document,
+            version,
+            &detail,
+            &request.args,
         )),
     }
 }
 
-/// Paging starts when a caller sends `limit`, `cursor` or `max_bytes`; without
-/// them the snapshot stays complete.
+/// A page always takes precedence over a tool-specific projection.
 fn page(request: &DaemonRequest) -> Result<Option<super::context_projection::Page>, OpError> {
     let args = &request.args;
     if !["limit", "cursor", "max_bytes"]
@@ -170,7 +173,7 @@ pub(super) fn sync(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
                 }
                 let name = operation.get("op").and_then(Value::as_str).unwrap_or_default();
                 if name == "task.move"
-                    && operation.get("status").and_then(Value::as_str) == Some("done")
+                    && operation.get("status").and_then(Value::as_str).map(str::trim) == Some("done")
                     && let Some(task) = document.tasks.iter().find(|task| task.get("id").and_then(Value::as_str) == operation.get("task_id").and_then(Value::as_str).map(str::trim))
                     && !cccc_core::context::task_is_completed(task)
                 {
@@ -229,12 +232,29 @@ pub(super) fn sync(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         if !task_revisions.is_empty() {
             response["task_revisions"] = Value::Object(task_revisions);
         }
-        let followup = finished_sources.into_iter().filter_map(|id| {
-            let task = result.context.tasks.iter().find(|task| task.get("id").and_then(Value::as_str) == Some(id.as_str()) && task.get("status").and_then(Value::as_str) == Some("done"))?;
-            let source = task.get("source")?;
-            if !matches!(cccc_contracts::task_source::TaskSource::parse(source), Ok(cccc_contracts::task_source::TaskSource::Backlog(_))) {return None;}
-            Some(json!({"task_id":id,"source":source,"note":"If this result changes the backlog entry this task came from, update it with the relevant outcome; close the entry only if its topic is finished. Otherwise no backlog action is needed."}))
-        }).collect::<Vec<_>>();
+        let include_open = role.is_some()
+            && finished_sources.len() == 1
+            && bool_arg(request, "include_still_open", false);
+        let mut followup = Vec::new();
+        for id in finished_sources {
+            let Some(task) = result.context.tasks.iter().find(|task| {
+                task.get("id").and_then(Value::as_str) == Some(id.as_str())
+                    && task.get("status").and_then(Value::as_str) == Some("done")
+            }) else {
+                continue;
+            };
+            if include_open && let Some(open) = still_open(&result.context, task, &by) {
+                response["still_open"] = open;
+            }
+            if let Some(source) = task.get("source").filter(|source| {
+                matches!(
+                    cccc_contracts::task_source::TaskSource::parse(source),
+                    Ok(cccc_contracts::task_source::TaskSource::Backlog(_))
+                )
+            }) {
+                followup.push(json!({"task_id":id,"source":source,"note":"If this result changes the backlog entry this task came from, update it with the relevant outcome; close the entry only if its topic is finished. Otherwise no backlog action is needed."}));
+            }
+        }
         if !followup.is_empty() {
             response["backlog_followup"] = json!(followup);
         }
@@ -245,6 +265,44 @@ pub(super) fn sync(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         response["review_reminder"] = Value::String(team_review_reminder(finished));
     }
     object(response)
+}
+
+/// Give the writer context from this commit, without a second read or a new
+/// notification. Active work can still depend on an approval or another task.
+fn still_open(document: &ContextDoc, finished: &Map<String, Value>, by: &str) -> Option<Value> {
+    let parent_id = finished.get("parent_id").and_then(Value::as_str);
+    let mut parent = Value::Null;
+    let mut mine = Vec::new();
+    for task in document.tasks.iter().rev() {
+        let Some(id) = task.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let status = task.get("status").and_then(Value::as_str);
+        let assignee = task
+            .get("assignee")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let wait = task
+            .get("waiting_on")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        if Some(id) == parent_id && matches!(status, Some("active" | "planned")) {
+            parent = json!({"id":id, "assignee":assignee, "waiting_on":wait});
+        } else if status == Some("active") && assignee == Some(by) && mine.len() < 3 {
+            mine.push(json!({"id":id, "waiting_on":wait}));
+        }
+        if mine.len() == 3 && (parent_id.is_none() || !parent.is_null()) {
+            break;
+        }
+    }
+    if parent.is_null() && mine.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "parent": parent,
+        "my_active_sample": mine,
+        "note": "What is still missing from the user's point of view? Check the wider goal, time, ownership and blockers. Is this still the right work, method and depth? Act on the most valuable authorized step now."
+    }))
 }
 
 fn team_constraints(document: &ContextDoc) -> Option<&Value> {

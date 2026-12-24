@@ -46,6 +46,7 @@ export function DocumentAttachment({
         download={downloadName}
         title={downloadTitle}
         aria-label={downloadTitle}
+        iconOnly
         className="inline-flex min-h-10 min-w-10 flex-shrink-0 items-center justify-center rounded-r-full pr-1 text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--glass-tab-bg)]"
       >
         <DownloadIcon size={13} />

@@ -29,7 +29,9 @@ pub(super) struct State {
     pub hub: Option<Hub>,
     pub saved_endpoint: Option<SessionNodeEndpoint>,
     pub gateway_stopped: bool,
-    pub relay_enabled: bool,
+    /// The public relay is on unless switched off. Only that choice is saved: the earlier
+    /// `relay_enabled` field, false in every Home that never touched the switch, is not read.
+    pub relay_off: bool,
     // Expire development tickets written before browser approval was removed.
     // A previously identity-bound ticket must never become a bearer ticket.
     #[serde(rename = "pairing_tickets")]
@@ -169,12 +171,12 @@ pub fn gateway_stopped(home: &HomeLayout) -> io::Result<bool> {
 }
 
 pub fn relay_enabled(home: &HomeLayout) -> io::Result<bool> {
-    Ok(read(home)?.relay_enabled)
+    Ok(!read(home)?.relay_off)
 }
 
 pub fn set_relay_enabled(home: &HomeLayout, enabled: bool) -> io::Result<()> {
     update(home, |state| {
-        state.relay_enabled = enabled;
+        state.relay_off = !enabled;
         if !enabled {
             if let Some(hub) = &mut state.hub {
                 hub.relay_address = None;

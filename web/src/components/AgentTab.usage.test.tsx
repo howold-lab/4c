@@ -92,7 +92,7 @@ async function render(actor: Actor) {
         groupId="g_usage"
         agentState={agentState}
         isVisible
-        compact={false}
+        density="full"
         actorStatusProvisional={false}
         onQuit={vi.fn()}
         onLaunch={vi.fn()}

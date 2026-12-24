@@ -77,6 +77,6 @@ fn automatic_or_visible_credentials_never_become_direct_fallbacks() {
     ]);
     assert!(matches!(
         resolve("https://relay.example/", &socks),
-        Proxy::Unavailable
+        Proxy::Socks { host, port: 1080 } if host == "socks.invalid"
     ));
 }

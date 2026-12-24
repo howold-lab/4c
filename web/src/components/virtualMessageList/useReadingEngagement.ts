@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 import type { ChatVisibleMessage } from "../../stores/useUIStore";
 
 // Focus that follows a Tab press this soon is keyboard navigation, not a programmatic focus.
@@ -8,6 +8,7 @@ const TAB_FOCUS_WINDOW_MS = 500;
 const SCROLL_INTENT_WINDOW_MS = 300;
 // Keys that scroll the log unless an editable field takes them.
 const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"]);
 
 function isEditable(target: EventTarget | null): boolean {
   return (
@@ -28,8 +29,26 @@ function messageRowId(target: EventTarget | null): string {
  * Restoration, auto-follow and programmatic focus never count, so a view that is only looked
  * at leaves the saved place alone.
  */
-export function useReadingEngagement(parentRef: RefObject<HTMLElement | null>) {
+export function useReadingEngagement(
+  parentRef: RefObject<HTMLElement | null>,
+  targetFrame?: RefObject<number | null>,
+) {
   const engagedRef = useRef(false);
+  const openingPressTop = useRef<number | null>(null);
+  const isEngaged = useCallback(() => {
+    const el = parentRef.current;
+    const top = openingPressTop.current;
+    if (top !== null && el) {
+      openingPressTop.current = null;
+      const selection = el.ownerDocument.getSelection();
+      if (
+        el.scrollTop !== top ||
+        (selection && !selection.isCollapsed && el.contains(selection.anchorNode))
+      )
+        engagedRef.current = true;
+    }
+    return engagedRef.current;
+  }, [parentRef]);
   const touchedIdRef = useRef("");
   const scrollIntentAtRef = useRef(0);
   const scrollIntentStartTopRef = useRef(0);
@@ -52,11 +71,31 @@ export function useReadingEngagement(parentRef: RefObject<HTMLElement | null>) {
       const id = messageRowId(event.target);
       if (id) touchedIdRef.current = id;
     };
-    // A press on the log itself, outside every message, is its scrollbar or blank space.
-    const onPointerDown = (event: Event) => (event.target === el ? intendScroll() : touch(event));
+    const onPointerDown = (event: PointerEvent) => {
+      // A press can wake the window before its first frame positions a requested message.
+      // Leave the jump pending unless the reader uses a control, scrolls or selects text.
+      if (
+        targetFrame?.current != null &&
+        event.button === 0 &&
+        event.target instanceof Element &&
+        !event.target.closest(
+          "a, button, input, textarea, select, label, [role=button], [contenteditable]",
+        )
+      ) {
+        openingPressTop.current ??= el.scrollTop;
+        return;
+      }
+      if (event.target === el) intendScroll();
+      else touch(event);
+    };
     // A key on a message touches it; a scroll key that the browser hands on to the log, as
     // from a focused button, then scrolls it and clears that touch like any other scroll.
     const onKeyDown = (event: KeyboardEvent) => {
+      // A wake-up press can focus the log. A modifier alone leaves the requested
+      // position intact. The next key in a shortcut still counts on its own.
+      if (targetFrame?.current != null && event.target === el && MODIFIER_KEYS.has(event.key)) {
+        return;
+      }
       touch(event);
       if (SCROLL_KEYS.has(event.key) && !isEditable(event.target)) intendScroll();
     };
@@ -88,9 +127,10 @@ export function useReadingEngagement(parentRef: RefObject<HTMLElement | null>) {
       el.removeEventListener("scroll", onScroll);
       document.removeEventListener("keydown", noteTab, true);
     };
-  }, [parentRef]);
+  }, [parentRef, targetFrame]);
   return {
     engagedRef,
+    isEngaged,
     touchedIdRef,
     scrollIntentAtRef,
     scrollIntentStartTopRef,

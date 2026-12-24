@@ -87,7 +87,10 @@ impl Fixture {
                 .await
                 .expect("relay facade");
         });
-        // The public relay is off by default; with it off, tickets stay direct-only.
+        // The public relay is on by default; switched off, tickets stay direct-only.
+        crate::hub::set_relay(&home, false)
+            .await
+            .expect("relay switch off");
         let direct = crate::hub::create_invitation(&home, 0)
             .await
             .expect("gateway");

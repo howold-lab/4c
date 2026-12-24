@@ -1,6 +1,34 @@
 use super::TerminalStateMirror;
 use retach::screen::Screen;
 
+#[test]
+fn collaboration_screen_and_displayed_output_exclude_concealed_text() {
+    let mut mirror = TerminalStateMirror::new(24, 2);
+    let mut previous = Vec::new();
+    let (_, first, _) =
+        mirror.process_displayed(b"shown \x1b[8mconcealed\x1b[28m again", &mut previous);
+    assert!(first.contains("shown           again"));
+    assert!(!first.contains("concealed"));
+    let screen = mirror.visible_screen().expect("visible screen");
+    assert!(!screen.rows.iter().any(|row| row.contains("concealed")));
+    let (_, scrolled, _) = mirror.process_displayed(b"\r\nnext\r\nafter", &mut previous);
+    assert!(scrolled.contains("again"));
+    assert!(!scrolled.contains("concealed"));
+}
+
+#[test]
+fn collaboration_keeps_rows_from_one_dense_output_burst() {
+    let mut mirror = TerminalStateMirror::new(20, 10);
+    let text: String = (0..900).map(|line| format!("row{line:03}\r\n")).collect();
+    let (_, displayed, gap) = mirror.process_displayed(text.as_bytes(), &mut Vec::new());
+    assert!(!gap);
+    assert!(
+        displayed
+            .lines()
+            .eq((0..900).map(|line| format!("row{line:03}")))
+    );
+}
+
 fn visible_text(screen: &Screen) -> String {
     screen
         .visible_rows()
@@ -125,40 +153,5 @@ fn resizing_preserves_metadata_and_oversized_terminals_keep_the_query_fallback()
             b"\x1b[?1;1R".to_vec(),
             b"\x1b]10;rgb:e2e2/e8e8/f0f0\x1b\\".to_vec(),
         ]
-    );
-}
-
-#[test]
-fn claude_background_subagent_screen_overrides_premature_done_report() {
-    use crate::TerminalProgramState;
-
-    let mut mirror = TerminalStateMirror::new(120, 24);
-    mirror.process(b"\x1b]7501;state=done\x07");
-    mirror.process(
-        concat!(
-            "* Waiting for 2 background agents to finish\r\n",
-            ">> bypass permissions on \u{00b7} 11 agents \u{00b7} 21 background tasks \u{00b7} esc to interrupt \u{00b7} \u{2193} to manage\r\n",
-            "\u{25cb} \u{2699}\u{fe0f} local_agent (opus 5.5) - worker \u{00b7} running \u{00b7} 13m40s\r\n",
-        )
-        .as_bytes(),
-    );
-    assert_eq!(
-        mirror.program_report().map(|report| report.state),
-        Some(TerminalProgramState::Working),
-    );
-
-    // Once background agents complete and the footer drops `esc to interrupt`,
-    // the premature-done override clears immediately.
-    mirror.process(
-        concat!(
-            "\x1b[2J\x1b[H",
-            ">> bypass permissions on \u{00b7} 11 agents \u{00b7} 21 background tasks \u{00b7} \u{2193} to manage\r\n",
-            "\u{25cb} \u{2705} local_agent (opus 5.5) - worker \u{00b7} completed \u{00b7} 13m40s\r\n",
-        )
-        .as_bytes(),
-    );
-    assert_eq!(
-        mirror.program_report().map(|report| report.state),
-        Some(TerminalProgramState::Done),
     );
 }

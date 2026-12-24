@@ -6,9 +6,15 @@ use crate::dispatch_concurrency::DispatchLocks;
 use crate::ops::{actor_delivery, actor_runtime};
 
 pub fn spawn(home: HomeLayout, locks: DispatchLocks) {
+    // This is an OS thread, not a Tokio worker. Shared-folder preparation
+    // must use the daemon runtime that owns the long-lived workers.
+    let runtime = tokio::runtime::Handle::current();
+    let restoring = crate::shared_workspace::restoring(&home);
     let result = std::thread::Builder::new()
         .name("cccc-runtime-restore".into())
         .spawn(move || {
+            let _restoring = restoring;
+            let _entered = runtime.enter();
             if let Err(error) = restore_running_serialized(&home, &locks) {
                 tracing::warn!(message = %error.message, "failed to restore running runtimes");
             }
@@ -116,6 +122,12 @@ fn restore_group(home: &HomeLayout, store: &GroupStore, group_id: &str) -> Resul
             continue;
         }
         let was_running = actor_runtime::actor_is_running(&group, &actor);
+        if !was_running
+            && super::runtime_session::resume_failure::terminal_pause(home, &group.group_id, &actor)
+                .is_some()
+        {
+            continue;
+        }
         match actor_runtime::apply_resolved(home, &group, &actor, "actor.restore") {
             Ok(_) => {
                 if !was_running && actor_runtime::actor_is_running(&group, &actor) {
@@ -130,11 +142,13 @@ fn restore_group(home: &HomeLayout, store: &GroupStore, group_id: &str) -> Resul
                     actor_runtime::RUNTIME_CONFIRMATION_PAUSED
                         | actor_runtime::CLAUDE_RESUME_FAILED
                         | actor_runtime::RUNTIME_RESUME_FAILED
-                ) => {}
+                        | super::runtime_session::decision::Conflict::CODE
+                ) || actor_runtime::command_pause_reason(&error).is_some() => {}
             Err(error) => {
                 tracing::warn!(
                     group_id = %group.group_id,
                     actor_id = %actor.id,
+                    diagnostic_code = %error.code,
                     message = %error.message,
                     "failed to restore actor runtime"
                 );
@@ -281,6 +295,135 @@ mod tests {
             .collect()
     }
 
+    fn listed_restart_hint(
+        home: &HomeLayout,
+        group: &GroupDoc,
+        include: Option<bool>,
+    ) -> Option<serde_json::Value> {
+        let mut request = cccc_contracts::DaemonRequest {
+            v: 1,
+            op: "actor_list".into(),
+            args: Default::default(),
+        };
+        if let Some(include) = include {
+            request
+                .args
+                .insert("include_manual_start".into(), include.into());
+        }
+        let rows = crate::ops::actor_listing::list(home, group, &request).expect("list members");
+        rows[0].get("runtime_manual_start_required").cloned()
+    }
+
+    #[test]
+    fn listed_deepseek_hint_follows_the_restore_gate_only_on_request() {
+        use cccc_core::deepseek_restart_gate as gate;
+
+        let (_temp, home, store, group) = restore_fixture(ActorRuntime::Deepseek);
+        let id = &group.group_id;
+        let actor = &group.actors[0];
+        let resolved = crate::ops::actor_profile_runtime::resolve(&home, actor).expect("resolve");
+        let directory = store
+            .state_dir(id)
+            .expect("state")
+            .join("deepseek")
+            .join(&actor.id);
+        let path = directory.join("runtime-state.json");
+        let check = |blocked: bool| {
+            assert_eq!(
+                listed_restart_hint(&home, &group, Some(true)),
+                blocked.then_some(true.into())
+            );
+            assert_eq!(deepseek_restore_blocked(&home, &group, &resolved), blocked);
+        };
+        assert_eq!(listed_restart_hint(&home, &group, Some(true)), None);
+        assert!(!directory.exists());
+        gate::record_running_generation(&home, id, &actor.id, &actor.created_at, "first")
+            .expect("start");
+        check(false);
+        gate::require_manual_restart(
+            &home,
+            id,
+            &actor.id,
+            &actor.created_at,
+            "first",
+            "credential_rejected",
+        )
+        .expect("gate");
+        assert_eq!(listed_restart_hint(&home, &group, None), None);
+        assert_eq!(listed_restart_hint(&home, &group, Some(false)), None);
+        check(true);
+        std::fs::write(&path, b"{").expect("invalid gate");
+        check(true);
+        gate::record_running_generation(&home, id, &actor.id, &actor.created_at, "next")
+            .expect("restart");
+        check(false);
+        std::fs::remove_file(&path).expect("remove gate");
+        std::fs::create_dir(&path).expect("unreadable as file");
+        assert_eq!(listed_restart_hint(&home, &group, Some(true)), None);
+    }
+
+    #[test]
+    fn a_gate_is_shown_only_for_the_current_eligible_deepseek_member() {
+        use cccc_core::{deepseek_restart_gate as gate, profiles::ProfileStore, runtime_switches};
+        use serde_json::json;
+
+        let (_temp, home, _store, mut group) = restore_fixture(ActorRuntime::Deepseek);
+        let actor = &group.actors[0];
+        let id = &group.group_id;
+        gate::record_running_generation(&home, id, &actor.id, &actor.created_at, "launch")
+            .expect("start");
+        gate::require_manual_restart(
+            &home,
+            id,
+            &actor.id,
+            &actor.created_at,
+            "launch",
+            "context_window_exceeded",
+        )
+        .expect("gate");
+        let profiles = ProfileStore::new(home.clone()).expect("profiles");
+        for runtime in ["deepseek", "codex"] {
+            let profile = json!({"id":runtime, "name":runtime, "runtime":runtime});
+            profiles
+                .upsert(profile.as_object().expect("object").clone(), None)
+                .expect("profile");
+        }
+        group.actors[0].profile_id = "deepseek".into();
+        let hint = |doc: &GroupDoc| listed_restart_hint(&home, doc, Some(true));
+        assert_eq!(hint(&group), Some(json!(true)));
+        let mut other = group.clone();
+        other.actors[0].runtime = ActorRuntime::Codex;
+        assert_eq!(hint(&other), None);
+        let from = runtime_switches::Endpoint::of(&other.actors[0]);
+        for profile in ["codex", "missing"] {
+            other = group.clone();
+            other.actors[0].profile_id = profile.into();
+            assert_eq!(hint(&other), None);
+        }
+        other = group.clone();
+        other.actors[0].enabled = false;
+        assert_eq!(hint(&other), None);
+        other = group.clone();
+        other.actors[0].external_session_id = "native".into();
+        assert_eq!(hint(&other), None);
+        other = group.clone();
+        other.actors[0].created_at = "2025-01-01T00:00:00Z".into();
+        assert_eq!(hint(&other), None);
+        let actor = &group.actors[0];
+        let pending = runtime_switches::SwitchRecord {
+            op_id: "switch".into(),
+            actor_id: actor.id.clone(),
+            actor_generation: cccc_core::actors::generation_identity(actor),
+            from,
+            to: runtime_switches::Endpoint::of(actor),
+            at: actor.created_at.clone(),
+            pending: true,
+            clear_private_env: false,
+        };
+        runtime_switches::set_records(&mut group, &[pending]);
+        assert_eq!(hint(&group), None);
+    }
+
     #[cfg(unix)]
     struct OwnedRuntime(String);
 
@@ -329,6 +472,39 @@ mod tests {
             super::actor_delivery::pending_group_ids().contains(&group.group_id),
             "non-pause restore failure must schedule delivery catch-up"
         );
+    }
+
+    #[test]
+    fn a_saved_workspace_conflict_does_not_queue_another_automatic_start() {
+        let (temp, home, store, mut group) = restore_fixture(ActorRuntime::Opencode);
+        group.actors[0].command = vec!["/nonexistent/opencode".into()];
+        let actor = &group.actors[0];
+        store.save(&group).expect("save");
+        crate::ops::runtime_session::record_opencode_managed_session(
+            actor.runtime,
+            &home,
+            &group.group_id,
+            &actor.id,
+            &temp.path().join("previous"),
+            &actor.command,
+            &actor.env,
+            "ses_saved",
+            false,
+        )
+        .expect("record previous workspace");
+        restore_group(&home, &store, &group.group_id).expect("nonfatal");
+        assert!(!actor_runtime::actor_is_running(&group, actor));
+        assert!(!super::actor_delivery::pending_group_ids().contains(&group.group_id));
+    }
+
+    #[test]
+    fn a_refused_kilo_command_does_not_schedule_automatic_catchup() {
+        let (_temp, home, store, mut group) = restore_fixture(ActorRuntime::Kilo);
+        group.actors[0].command = vec!["/nonexistent/kilo".into(), "--model=fixture/model".into()];
+        store.save(&group).expect("save rejected command");
+        restore_group(&home, &store, &group.group_id).expect("command rejection is nonfatal");
+        assert!(!actor_runtime::actor_is_running(&group, &group.actors[0]));
+        assert!(!super::actor_delivery::pending_group_ids().contains(&group.group_id));
     }
 
     #[cfg(unix)]

@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore, type RefObject } from "react";
 
 /**
  * The sidebar's bars for Groups that are not open read their members on one shared beat, not
@@ -97,9 +97,66 @@ export function limitRead<T>(read: () => Promise<T>): Promise<T> {
   });
 }
 
-/** Test hook: forget queued reads and the beat. */
+/**
+ * A member of a Group started or finished work: the global stream says so for every Group,
+ * so a Group that is not open reads its members again at once instead of at the next beat,
+ * which a short turn can fall between. Events that come together make one read.
+ */
+export const GROUP_ACTIVITY_SETTLE_MS = 400;
+const activityCount = new Map<string, number>();
+const activityListeners = new Map<string, Set<() => void>>();
+const activityTimers = new Map<string, number>();
+
+export function noteGroupActivity(groupId: string): void {
+  const gid = String(groupId || "").trim();
+  if (!gid || activityTimers.has(gid) || !activityListeners.get(gid)?.size) return;
+  activityTimers.set(
+    gid,
+    window.setTimeout(() => {
+      activityTimers.delete(gid);
+      activityCount.set(gid, (activityCount.get(gid) ?? 0) + 1);
+      activityListeners.get(gid)?.forEach((listener) => listener());
+    }, GROUP_ACTIVITY_SETTLE_MS),
+  );
+}
+
+/** How many times the Group's members changed work, or a constant 0 while `enabled` is false. */
+export function useGroupActivity(groupId: string, enabled: boolean): number {
+  const gid = String(groupId || "").trim();
+  const subscribeActivity = useCallback(
+    (listener: () => void) => {
+      let listeners = activityListeners.get(gid);
+      if (!listeners) {
+        listeners = new Set();
+        activityListeners.set(gid, listeners);
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        // Nothing is kept for a Group no bar watches any more.
+        if (listeners.size === 0) {
+          activityListeners.delete(gid);
+          activityCount.delete(gid);
+          window.clearTimeout(activityTimers.get(gid));
+          activityTimers.delete(gid);
+        }
+      };
+    },
+    [gid],
+  );
+  return useSyncExternalStore(
+    enabled && gid ? subscribeActivity : noSubscribe,
+    () => (enabled ? (activityCount.get(gid) ?? 0) : 0),
+    () => 0,
+  );
+}
+
+/** Test hook: forget queued reads, the beat and the activity counts. */
 export function resetGroupBarsRefreshForTests() {
   beat = 0;
   active = 0;
   waiting.length = 0;
+  activityTimers.forEach((timer) => window.clearTimeout(timer));
+  activityTimers.clear();
+  activityCount.clear();
 }

@@ -233,7 +233,6 @@ it("switches a native member to a managed session using an explicit isolated tar
   await render();
   await act(async () => button("runtimeSwitch.managed").click());
   await act(async () => button("runtimeSwitch.switch").click());
-  await act(async () => button("runtimeSwitch.confirm").click());
   expect(mocks.switchRuntime).toHaveBeenCalledWith(
     "g",
     "codex-1",
@@ -264,7 +263,6 @@ it("keeps connection setup usable outside the locked editor after a native-to-We
   await render();
   await act(async () => button("runtimeSwitch.web").click());
   await act(async () => button("runtimeSwitch.switch").click());
-  await act(async () => button("runtimeSwitch.confirm").click());
 
   expect(host.querySelector("fieldset")?.disabled).toBe(true);
   const setup = button("runtimeSwitch.openWebSetup");
@@ -297,7 +295,6 @@ it("does not offer an old switch's setup in a different editor after a delayed r
   await render();
   await act(async () => button("runtimeSwitch.web").click());
   await act(async () => button("runtimeSwitch.switch").click());
-  await act(async () => button("runtimeSwitch.confirm").click());
   config = { ...config, isOpen: false };
   await render();
   config = { ...config, isOpen: true, actorId: "other", savedActor: { ...actor, id: "other" } };
@@ -339,7 +336,6 @@ it("switches between native sessions without submitting the metadata form", asyn
     sessions.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await act(async () => button("runtimeSwitch.switch").click());
-  await act(async () => button("runtimeSwitch.confirm").click());
   expect(mocks.switchRuntime).toHaveBeenCalledWith(
     "g",
     "codex-1",

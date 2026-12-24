@@ -23,6 +23,17 @@ export type GroupMeta = {
   running?: boolean;
   state?: "active" | "idle" | "paused" | "stopped";
   runtime_status?: GroupRuntimeStatus;
+  /** Present for a Group shared with other people's CCCC (CCCC_SHARED_GROUP_V1). */
+  shared?: {
+    owner: boolean;
+    read_only: boolean;
+    wire_group?: string;
+    owner_name?: string;
+    /** This replica's own handle. */
+    handle?: string;
+    /** Each removed member's last accepted seq; later events are revoked (§15). */
+    revoked?: Record<string, number>;
+  };
 };
 
 export type WorkspaceGitStatus =
@@ -69,7 +80,20 @@ export type WorkspaceFile = {
   sha256: string;
 };
 
+export type SharedGroupAgent = { id: string; handle: string; title: string; enabled: boolean };
+export type SharedGroupPerson = { handle: string; name: string; removed: boolean; owner?: boolean };
+
 export type GroupDoc = {
+  shared_group?: {
+    owner?: boolean;
+    handle: string;
+    wire_group?: string;
+    /** Local destination for a new, unaddressed human message. Does not grant a role. */
+    local_foreman_id?: string | null;
+    read_only: boolean;
+    people: SharedGroupPerson[];
+    agents?: SharedGroupAgent[];
+  };
   generation?: string;
   /** Names the generation of a Group created before generations were stored. */
   created_at?: string;
@@ -231,7 +255,11 @@ export type UserReplyRequestStatus = {
 };
 
 export type ChatMessageData = {
+  sg?: { author?: string; seq?: number; wire_group?: string };
+  group_chat?: boolean;
   connect_message?: ConnectMessageRouting;
+  /** Host-written; "voice_relay" marks a user message the Group voice relay composed. */
+  origin?: string;
   text?: string;
   insight?: string;
   to?: string[];
@@ -451,6 +479,13 @@ export type Actor = {
   runtime_session_last_resume_error?: string | null;
   runtime_session_replaced_at?: string | null;
   runtime_session_replaced_reasons?: string[] | null;
+  /** Why the saved conversation refused this member's last start, while its settings and
+   * saved record are unchanged: resume_workspace, resume_storage, resume_address,
+   * resume_settings or resume_model_unconfirmed. */
+  runtime_session_refused_reason?: string | null;
+  /** A stopped DeepSeek member that messages and daemon restore will not start until someone
+   *  starts it by hand. Present only when true, and only in the private Web member list. */
+  runtime_manual_start_required?: true;
   /** The member's terminal is waiting for the user before managed runtime admission: Claude's
    *  confirmation or Hermes's first setup. */
   runtime_confirmation_required?: boolean;
@@ -503,7 +538,8 @@ export type ActorProfile = {
 };
 
 export type ActorProfileUsage = {
-  consumer?: "voice_secretary";
+  /** Set for a global user of the Profile; its Group and actor fields are then empty. */
+  consumer?: "voice_secretary" | "chet";
   group_id: string;
   group_title?: string;
   actor_id: string;
@@ -791,8 +827,8 @@ export type ReplyTarget = {
   /** A reply to a message Chet wrote goes back to Chet, which has no Mail. */
   toChet?: boolean;
   connectInstanceId?: string;
-  remoteDstGroupId?: string;
-  remoteDstTo?: string[];
+  /** Both sides of a local cross-Group conversation have their own message IDs. */
+  crossGroup?: { groupId: string; to: string[]; direction: "incoming" | "outgoing" };
 } | null;
 
 export type TaskStep = {
@@ -1196,19 +1232,6 @@ export type AssistantVoiceRecordingLeaseResult = {
   lost?: boolean;
   leaseId?: string;
   lease?: AssistantVoiceRecordingLease;
-};
-
-export type AssistantVoiceTrigger = {
-  schema?: number;
-  trigger_kind?: string;
-  mode?: string;
-  capture_mode?: string;
-  recognition_backend?: string;
-  client_session_id?: string;
-  input_device_label?: string;
-  document_path?: string;
-  language?: string;
-  intent_hint?: string;
 };
 
 export type AssistantVoiceDocument = {
@@ -1711,7 +1734,7 @@ export const RUNTIME_INFO: Record<string, { label: string; desc: string }> = {
     desc: "Configures CCCC MCP before opening Antigravity's native terminal",
   },
   droid: { label: "Droid", desc: "" },
-  grok: { label: "Grok Build", desc: "Managed delivery in the same native Grok TUI" },
+  grok: { label: "Grok Build", desc: "Uses Grok's native terminal with CCCC MCP" },
   hermes: { label: "Hermes Agent", desc: "Uses your Hermes profile with CCCC MCP" },
   kimi: { label: "Kimi Code", desc: "" },
   opencode: { label: "OpenCode", desc: "Managed delivery in the same native OpenCode TUI" },
@@ -1762,6 +1785,7 @@ export function supportsAcpMode(runtime?: string | null): boolean {
     "copilot",
     "devin",
     "cursor",
+    "grok",
     "kimi",
     "auggie",
     "kiro",
@@ -1806,6 +1830,8 @@ export interface LocalSessionRecovery {
   remote?: true;
   /** Explicit qualification result; recovery data is revalidated independently. */
   refresh_status?: "checked" | "unavailable" | "not_checked";
+  /** Set only by a completed refresh that found the shared Codex backend without this thread. */
+  receive_state?: "thread_not_loaded";
   recovery: {
     state:
       | "connected"

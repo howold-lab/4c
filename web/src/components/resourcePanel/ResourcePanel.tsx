@@ -762,6 +762,7 @@ export function ResourcePanel({
         <AuthenticatedDownloadLink
           href={attachmentLinks(active).downloadHref}
           download={attachmentLinks(active).downloadName}
+          iconOnly
           className={toolbarIconKey}
           title={t("download", { name: active.title })}
           aria-label={t("download", { name: active.title })}
@@ -843,7 +844,10 @@ export function ResourcePanel({
               <div
                 key={tab.key}
                 className={classNames(
-                  "group/tab flex max-w-[12rem] min-w-[7.5rem] shrink-0 items-center gap-1.5 border-r border-[var(--glass-border-subtle)] pl-2.5 pr-1 text-sm",
+                  // 仅打开单个标签时允许标题随窄面板（如 1024px 宽）收缩，避免右侧关闭按钮被溢出裁切
+                  tabs.length === 1
+                    ? "group/tab flex min-w-0 max-w-[12rem] flex-1 items-center gap-1.5 border-r border-[var(--glass-border-subtle)] pl-2.5 pr-1 text-sm"
+                    : "group/tab flex max-w-[12rem] min-w-[7.5rem] shrink-0 items-center gap-1.5 border-r border-[var(--glass-border-subtle)] pl-2.5 pr-1 text-sm",
                   selected
                     ? "bg-[var(--glass-tab-bg-active)] font-semibold text-[var(--color-text-primary)] shadow-[inset_0_-2px_0_var(--color-text-primary)]"
                     : "text-[var(--color-text-secondary)] hover:bg-[var(--glass-tab-bg)]",

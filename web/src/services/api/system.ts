@@ -152,3 +152,52 @@ function isDirSuggestion(value: unknown): value is DirSuggestion {
     typeof item.icon === "string"
   );
 }
+
+export type RuntimeModelEffort = { value: string; description?: string };
+export type RuntimeModel = {
+  id: string;
+  label: string;
+  description?: string;
+  is_default: boolean;
+  default_effort?: string;
+  efforts: RuntimeModelEffort[];
+};
+export type RuntimeModelListing = { models: RuntimeModel[]; complete: boolean; fetched_at: string };
+
+function isRuntimeModel(value: unknown): value is RuntimeModel {
+  const model = asRecord(value);
+  return (
+    !!model &&
+    typeof model.id === "string" &&
+    typeof model.label === "string" &&
+    typeof model.is_default === "boolean" &&
+    Array.isArray(model.efforts) &&
+    model.efforts.every((effort) => typeof asRecord(effort)?.value === "string")
+  );
+}
+
+/** Runtimes whose installed CLI lists its models. */
+export type ListedModelRuntime = "codex" | "antigravity";
+
+/** The models an installed Runtime CLI offers; the Web keeps a listing for 15 minutes. */
+export async function fetchRuntimeModels(
+  runtime: ListedModelRuntime,
+  options?: { refresh?: boolean },
+) {
+  const response = await apiJson<unknown>(
+    `/api/v1/runtimes/${runtime}/models${options?.refresh ? "?refresh=true" : ""}`,
+  );
+  if (!response.ok) return response;
+  const result = asRecord(response.result);
+  if (!Array.isArray(result?.models) || !result.models.every(isRuntimeModel)) {
+    return invalidResponse<RuntimeModelListing>("Invalid model listing");
+  }
+  return {
+    ok: true as const,
+    result: {
+      models: result.models,
+      complete: result.complete === true,
+      fetched_at: String(result.fetched_at || ""),
+    },
+  };
+}

@@ -81,13 +81,10 @@ export function createTaskColumnPages(): TaskColumnPages {
 export function prepareTaskColumnsForReload(
   current: TaskColumnPages,
   statuses: readonly TaskPageStatus[],
-  resetAll: boolean,
 ): TaskColumnPages {
-  const next = resetAll
-    ? createTaskColumnPages()
-    : statuses.includes("archived")
-      ? { ...current }
-      : { ...current, archived: createTaskColumnPages().archived };
+  const next = statuses.includes("archived")
+    ? { ...current }
+    : { ...current, archived: createTaskColumnPages().archived };
   for (const status of statuses) next[status] = { ...next[status], items: [], loading: true };
   return next;
 }
@@ -113,32 +110,6 @@ export function applyTaskPage(
       loading: false,
     },
   };
-}
-
-export function upsertTaskDetail(columns: TaskColumnPages, task: Task): TaskColumnPages {
-  const status = task.status as TaskPageStatus;
-  if (!TASK_PAGE_STATUSES.includes(status)) return columns;
-  const next = createTaskColumnPages();
-  for (const columnStatus of TASK_PAGE_STATUSES) {
-    const current = columns[columnStatus];
-    // An exact detail retained across reload can predate the row in the new page.
-    // Keep the authoritative row in its new column, along with the page's counts.
-    const known = current.items.find((candidate) => candidate.id === task.id);
-    if (known?.rev !== undefined && (task.rev === undefined || known.rev > task.rev))
-      return columns;
-    const items = current.items.filter((candidate) => candidate.id !== task.id);
-    next[columnStatus] = { ...current, items };
-  }
-  const target = next[status];
-  const existingIndex = columns[status].items.findIndex((candidate) => candidate.id === task.id);
-  const items = [...target.items];
-  if (existingIndex >= 0) {
-    items.splice(Math.min(existingIndex, items.length), 0, task);
-  } else {
-    items.push(task);
-  }
-  next[status] = { ...target, items, totalCount: Math.max(target.totalCount, items.length) };
-  return next;
 }
 
 export function removeTaskDetail(columns: TaskColumnPages, taskId: string): TaskColumnPages {

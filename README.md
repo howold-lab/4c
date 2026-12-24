@@ -180,14 +180,13 @@ Nothing. CCCC is Apache-2.0 open source, runs on your machine, and drives the ag
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-## What's new in 0.4.68
+## What's new in 0.4.86
 
-- **Chet in DingTalk private chats.** Route a one-to-one DingTalk chat to Chet: answers stream into an AI card, `/stop` stops the work, and images and files reach Chet.
-- **Claude usage limits are back** for members on CCCC's terminal, without reading keys or calling usage endpoints. Reset windows no longer show old percentages.
-- **Mail arrives as soon as a member finishes a turn**, and Claude members stay "working" while background subagents run.
-- **Chet panel and Voice Secretary.** A calmer Chet panel that opens Claude's trust prompt when needed; Secretary tasks Claude refused stay queued, with Discard and Resubmit for the rest.
+- **A calmer Web UI.** Messages between agents fold into one line, active tasks sit in the side panel, and every terminal has its own controls.
+- **Undo in shared folders.** See who changed what, compare versions, and undo a change or an automatic merge.
+- **Codex voice behind a proxy.** Calls use your HTTP or SOCKS proxy when the browser cannot reach OpenAI directly.
 
-**Upgrading from 4c v0.4.67.** Update with `cccc update` or the installer, keep using your existing `CCCC_HOME`, then restart the daemon and Web together. Details: [0.4.68 release notes](https://dweb-channel.github.io/4c/release/v0.4.68_release_notes).
+Update each participating computer with `cccc update` or the installer. Keep your existing `CCCC_HOME`. See the [0.4.86 release notes](https://dweb-channel.github.io/4c/release/v0.4.86_release_notes) for platform requirements and upgrade guidance.
 
 ## CLI cheat sheet
 

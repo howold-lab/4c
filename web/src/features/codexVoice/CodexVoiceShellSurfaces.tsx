@@ -1,64 +1,21 @@
-import { CodexVoiceDock } from "../../components/layout/CodexVoiceDock";
+import type { ReactElement } from "react";
 import { CodexVoiceAnalystModal } from "../../components/modals/CodexVoiceAnalystModal";
 import { useModalStore } from "../../stores";
-import { useUnattendedStore } from "../../stores/useUnattendedStore";
-import { isCodexVoiceMobileDockVisible } from "./codexVoiceAttention";
+import { chetDim } from "../chet/chetLifecycle";
 import type { CodexVoiceShellState } from "./useCodexVoiceShell";
+import { VoiceCallPanel } from "./VoiceCallPanel";
 
-type SharedProps = { voice: CodexVoiceShellState };
-
-export function CodexVoiceSidebarDock(props: SharedProps & { collapsed: boolean }) {
-  const { voice, collapsed } = props;
-  return (
-    <CodexVoiceDock
-      controller={voice.controller}
-      chetWorking={voice.chet.working}
-      chetAttention={Boolean(voice.chet.status?.start_problem)}
-      chetUnread={voice.chet.unread}
-      collapsed={collapsed}
-      onOpen={voice.openDetails}
-      onStart={voice.start}
-    />
-  );
-}
-
-export function CodexVoiceMobileDock(props: SharedProps) {
-  const { voice } = props;
-  const unattended = useUnattendedStore((state) => state.unattended?.enabled === true);
-  const chetAttention = Boolean(voice.chet.status?.start_problem);
-  // The phone bar shows while a call, Chet's work, or any attention state is active.
-  if (
-    !isCodexVoiceMobileDockVisible({
-      controller: voice.controller,
-      chetWorking: voice.chet.working,
-      chetAttention,
-      unattended,
-    })
-  )
-    return null;
-  return (
-    <div className="mt-[48px] flex-none md:hidden">
-      <CodexVoiceDock
-        variant="mobile"
-        controller={voice.controller}
-        chetWorking={voice.chet.working}
-        chetAttention={chetAttention}
-        chetUnread={voice.chet.unread}
-        onOpen={voice.openDetails}
-        onStart={voice.start}
-      />
-    </div>
-  );
-}
-
-export function CodexVoiceOverlays(
-  props: SharedProps & {
-    isDark: boolean;
-    isSmallScreen: boolean;
-    onOpenSource?: (groupId: string, eventId: string) => void;
-  },
-) {
-  const { voice, isDark, isSmallScreen } = props;
+export function CodexVoiceOverlays({
+  voice,
+  isDark,
+  isSmallScreen,
+  onOpenGroupTerminal,
+}: {
+  voice: CodexVoiceShellState;
+  isDark: boolean;
+  isSmallScreen: boolean;
+  onOpenGroupTerminal?: (groupId: string, command: string, beforeLeave?: () => void) => void;
+}) {
   const settingsOpen = useModalStore((state) => state.modals.settings);
   return (
     <>
@@ -69,9 +26,51 @@ export function CodexVoiceOverlays(
         isSmallScreen={isSmallScreen}
         controller={voice.controller}
         chet={voice.chet}
+        settingsForm={voice.analystSettings}
+        onSettingsActiveChange={voice.setAnalystSettingsActive}
         onClose={voice.closeDetails}
-        onOpenSource={props.onOpenSource}
+        onOpenSource={voice.openSourceMessage}
+        onOpenGroupTerminal={onOpenGroupTerminal}
       />
+      {isSmallScreen && (
+        <CodexVoiceCallSurface voice={voice} isDark={isDark} presentation="sheet" />
+      )}
     </>
+  );
+}
+
+export function CodexVoiceCallSurface({
+  voice,
+  isDark,
+  presentation,
+  children,
+}: {
+  voice: CodexVoiceShellState;
+  isDark: boolean;
+  presentation: "anchored" | "sheet";
+  children?: ReactElement;
+}) {
+  const settingsOpen = useModalStore((state) => state.modals.settings);
+  const openSettingsTarget = useModalStore((state) => state.openSettingsTarget);
+  return (
+    <VoiceCallPanel
+      open={voice.callPanelOpen && !settingsOpen}
+      onClose={voice.closeCallPanel}
+      controller={voice.controller}
+      presentation={presentation}
+      isDark={isDark}
+      chetDim={chetDim(voice.chet.lifecycle)}
+      onStart={() => {
+        if (!voice.controller.isEngaged) void voice.controller.start();
+      }}
+      onOpenMessage={voice.openCallMessage}
+      onOpenSource={voice.openSourceMessage}
+      onOpenChet={voice.openDetails}
+      onOpenVoiceSettings={() =>
+        openSettingsTarget({ scope: "global", tab: "voice", voiceSection: "realtime" })
+      }
+    >
+      {children}
+    </VoiceCallPanel>
   );
 }

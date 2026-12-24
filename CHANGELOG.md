@@ -6,6 +6,168 @@ The format follows [Keep a Changelog](https://keepachangelog.com/), and versions
 
 ## [Unreleased]
 
+## [0.4.86]
+
+Changes since [4c v0.4.85](https://github.com/dweb-channel/4c/releases/tag/v0.4.85).
+
+### Added
+
+- Shared folders show their change history. Any change or automatic merge can be
+  compared and undone.
+- Agents can see what other agents in a shared Group are doing, also on other computers.
+- Codex voice calls work through an HTTP or SOCKS proxy when the browser cannot
+  reach OpenAI directly.
+
+### Changed
+
+- The Web UI has a calmer chat view on desktop and phones. Messages between
+  agents fold into one line, active tasks moved to the side panel, and every
+  terminal has its own controls.
+- Merges in shared folders go to an agent that is free instead of waiting a fixed time.
+- Removing a member from a shared Group also ends their part of the shared folder.
+- Switching an agent's runtime no longer asks for confirmation.
+
+### Removed
+
+- The composer's template button, send mode menu and send-key setting, and the
+  voice instruction mode. Enter sends and Shift+Enter starts a new line.
+
+## [0.4.85]
+
+Changes since [4c v0.4.84](https://github.com/dweb-channel/4c/releases/tag/v0.4.84).
+
+### Changed
+
+- Shared folders merge edits and deletions on all members' computers. Members
+  exchange changes directly, so the owner's computer can be off. When two members
+  change the same lines, an agent merges both versions by the Group's shared goal.
+- Owners convert an existing shared folder with **Start merging**. This
+  merges all drafts, and members with an earlier version stop syncing until they update.
+- Leaving a shared Group keeps its folders on your computer.
+
+### Fixed
+
+- Shared Group chat no longer stalls on cross-group messages recorded by older
+  versions. Both the sending and receiving instance must update. When history
+  cannot sync, `cccc shared status` names the author, sequence and reason.
+- An agent that was replaced or restarted during a merge is asked again after ten minutes.
+- Same-named shared Groups no longer show the owner beside the name in the sidebar.
+
+## [0.4.84]
+
+Changes since [4c v0.4.75](https://github.com/dweb-channel/4c/releases/tag/v0.4.75).
+
+### Changed
+
+- Shared Group chat shows members, agent shortcuts and device receipt. New
+  messages without a recipient use the sender's local lead when available.
+  Quoting a person keeps their message in context without assigning an agent.
+- New project snapshots include tracked vendored sources under the same
+  file filters. Existing shared workspaces retain their published version.
+- All workspace owners use a private Git store. LayerFS is no longer bundled.
+  [Upgrade notes](docs/release/v0.4.84_release_notes.md#upgrade) cover the
+  one-time import of existing macOS and Linux snapshots and drafts.
+- Voice Secretary now has terminal-style controls, a runtime editor in the
+  execution view, per-document task status and in-app document confirmations.
+
+### Fixed
+
+- Replies to remote agents in the same active share, on-demand attachment
+  downloads, shared-agent startup and AGY prompt detection.
+- Document snapshot retries after a refused Claude launch, and transcript
+  persistence after external speech recognition recovers.
+
+### Upstream
+
+- Includes ChesterRa/cccc v0.4.80 through v0.4.83: forwarded-header and
+  presentation-sandbox security fixes, IM replay and terminal draft fixes,
+  task checklist search, and task board fixes. Upstream NotebookLM/Group
+  Space changes are not included; 4c does not ship that provider.
+
+## [0.4.75]
+
+Changes since [4c v0.4.74](https://github.com/dweb-channel/4c/releases/tag/v0.4.74).
+This release includes changes from ChesterRa/cccc v0.4.75 through v0.4.79.
+
+### Added
+
+- Shared Groups with revocable invitations, named recipients and independent local agents.
+- Optional LAN projects with an initial checkout, resumable transfers, per-agent
+  drafts, change notifications and owner review before publication. macOS and
+  Linux releases include LayerFS. Windows owners use Git for Windows.
+- Update hints on workspace changes for watching agents through MCP.
+
+### Changed
+
+- New invitations default to one use within 24 hours. Copying a key and
+  resetting it are separate actions. Stopping sharing keeps the owner's Group
+  and marks other members' saved history read-only.
+- Pending replies can be expanded by Group. Answering a card keeps keyboard
+  focus in the list and respects reduced motion.
+
+### Fixed
+
+- Pre-join history no longer creates unread work or catch-up deliveries for new agents.
+- Connect replies retain their recipients. Interrupted deliveries can recover
+  without publishing duplicate messages.
+- Shared Group replication validates incoming events and bounds out-of-order
+  storage and work per sync round.
+
+## [0.4.74]
+
+Changes since the [dweb-channel/4c v0.4.68 release](https://github.com/dweb-channel/4c/releases/tag/v0.4.68).
+This release includes upstream ChesterRa/cccc v0.4.69 to v0.4.74; their
+entries are in the upstream changelog.
+
+### Added
+
+- Choose the model, and for Codex and Claude Code the reasoning effort, in the
+  agent editor and from a model key in the agent's toolbar. Codex models come
+  from `model/list` and Antigravity models from `agy models`, through the
+  administrator-only `GET /api/v1/runtimes/{runtime}/models`, which keeps a
+  complete listing for 15 minutes. Saving from the toolbar restarts a running
+  agent.
+- Every Group member can read the Group's whole chat history with
+  `message_history`; Mail state and delivery stay per recipient.
+- Pairing another computer shows the install command, each runtime's
+  requirements and a third step once the new device connects.
+- Voice settings: **Audio devices** is its own tab beside **Realtime** and
+  **Secretary**. Bailian offers the dated snapshot
+  `fun-asr-realtime-2026-02-28`.
+- From upstream: a shell terminal for each Group that a member or Chet can be
+  invited to use, realtime voice calls to Chet or a running member, Grok
+  Build in TUI or ACP mode, Hermes Agent 1.0.2, cross-Group reply threads and
+  task reads with `include_parent`.
+
+### Changed
+
+- Chet is managed by the daemon, as in upstream: restarting only the Web no
+  longer stops it. Claude's workspace-trust prompt for a refused Chet start
+  and a DingTalk owner's `/stop` keep working with it.
+- The device relay is on by default (`session_node_relay_set`); the earlier
+  `relay_enabled` state field is not read.
+- Group connections are listed compactly, those needing attention first,
+  five a page.
+- Replying to a message whose sender is no longer a member addresses that
+  message's own audience.
+- Text defaults to 90%.
+- Bailian in Singapore offers and accepts only `fun-asr-realtime`, the one
+  model Bailian serves there.
+
+### Fixed
+
+- A terminal's working state comes from its root OSC 7501 report only. A
+  Claude member no longer shows as working after it finishes because of a
+  subagent report ([#14](https://github.com/dweb-channel/4c/pull/14) is
+  reverted).
+- With a proxy's TUN mode on (Clash Verge, Surge, sing-box), Direct
+  invitations, LAN hints and session nodes no longer advertise the tunnel's
+  198.18.0.0/15 address; physical interfaces come before VPN and tunnel ones.
+- Other Groups' members in the sidebar show working as soon as they start or
+  finish, instead of on the next 15-second read.
+- The compact phone composer centres its placeholder, and mobile layouts no
+  longer overlap.
+
 ## [0.4.68]
 
 Changes since the [dweb-channel/4c v0.4.67 release](https://github.com/dweb-channel/4c/releases/tag/v0.4.67).

@@ -56,9 +56,16 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  if (vi.isFakeTimers()) {
+    await vi.runOnlyPendingTimersAsync();
+    vi.useRealTimers();
+  }
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 function mouse(target: Element | Document, type: string, y: number) {
+  // The drag sensor defers removing its document click blocker after mouseup.
+  if (type === "mousedown") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   return act(async () => {
     target.dispatchEvent(
       new MouseEvent(type, {
@@ -157,6 +164,28 @@ it("renames a document from its row menu and reports the rename", async () => {
   });
   expect(props.onRenamed).toHaveBeenCalledTimes(1);
   expect(document.querySelector('input[aria-label="Rename document"]')).toBeNull();
+});
+
+it("confirms folder removal in an in-app dialog instead of window.confirm", async () => {
+  const nativeConfirm = vi.fn();
+  vi.stubGlobal("confirm", nativeConfirm);
+  try {
+    await act(async () => root.render(<VoiceDocumentLibrary {...props} />));
+    const removeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Remove folder"]')!;
+    await act(async () => removeBtn.click());
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    const dialog = document.querySelector("[data-voice-confirm-dialog]");
+    expect(dialog?.textContent).toContain("Remove folder");
+    await act(async () =>
+      dialog!.querySelector<HTMLButtonElement>("[data-voice-confirm-action]")!.click(),
+    );
+    expect(voiceDocumentLibrary).toHaveBeenCalledWith("g", {
+      action: "remove_folder",
+      folder_id: "f",
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("moves a document by dragging it onto a folder and expands that folder", async () => {

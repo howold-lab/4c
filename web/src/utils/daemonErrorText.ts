@@ -1,4 +1,5 @@
 import i18n from "i18next";
+import { resumeRefusalErrorText } from "./resumeRefusal";
 
 type DaemonErrorShape = { code?: unknown; message?: unknown; details?: unknown };
 
@@ -21,10 +22,10 @@ const DAEMON_ERROR_KEY_BY_CODE: Record<string, string> = {
   branding_asset_unsupported_type: "common:daemonErrors.branding_asset_unsupported_type",
   group_copy_invalid_package: "common:daemonErrors.group_copy_invalid_package",
   actor_browser_busy: "common:daemonErrors.actor_browser_busy",
+  kilo_terminal_options: "actors:kiloManagedModelHint",
   actor_switch_pending: "common:daemonErrors.actor_switch_pending",
-  // Sign-in codes with a login command in utils/commandError.ts (Antigravity, Copilot, Kimi,
-  // Kiro, Grok) stay unmapped, so the text keeps its leading code, which that file turns into
-  // localized guidance with a copy key for the command.
+  // Keep sign-in codes with a copyable command unmapped. utils/commandError.ts
+  // uses the leading code to select the command and localized guidance.
   qoder_login_required: "common:daemonErrors.qoder_login_required",
   vibe_credentials_required: "common:daemonErrors.vibe_credentials_required",
   droid_login_required: "common:daemonErrors.droid_login_required",
@@ -80,6 +81,11 @@ export function formatDaemonError(
 ): string {
   const code = asString(error?.code).trim();
   const message = asString(error?.message).trim();
+  // Which change refused the start, then what the user can do.
+  const refusal = i18n.isInitialized
+    ? resumeRefusalErrorText((key, options) => String(i18n.t(key, options)), error)
+    : null;
+  if (refusal) return refusal;
   const key = Object.prototype.hasOwnProperty.call(DAEMON_ERROR_KEY_BY_CODE, code)
     ? DAEMON_ERROR_KEY_BY_CODE[code]
     : "";
@@ -94,6 +100,14 @@ export function formatDaemonError(
       if (types) {
         return i18n.t(key, { code, types });
       }
+    } else if (code === "kilo_terminal_options") {
+      // A Group start names the member whose command to fix.
+      const actorId =
+        error?.details && typeof error.details === "object"
+          ? asString((error.details as { actor_id?: unknown }).actor_id).trim()
+          : "";
+      const text = i18n.t(key, { code });
+      return actorId ? `${actorId}: ${text}` : text;
     } else {
       return i18n.t(key, { code });
     }

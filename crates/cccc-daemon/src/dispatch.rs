@@ -44,6 +44,7 @@ pub(crate) fn resolve_operation(request: &DaemonRequest) -> Option<Operation> {
             object(json!({"home": home.root(), "environment": "CCCC_HOME"}))
         }),
         "shutdown" | "shutdown_preserving_agents" => Operation::new(Policy::GlobalWrite, shutdown),
+        "chet_runtime" => Operation::new(Policy::ResourceOwned, crate::session_owner::chet::handle),
         "browser_resources" => Operation::new(
             Policy::Read,
             crate::session_owner::browser_operations::handle,
@@ -83,8 +84,14 @@ fn ping(home: &HomeLayout, _request: &DaemonRequest) -> OpResult {
         "implementation": "rust",
         "compatibility": cccc_contracts::RUST_DAEMON_COMPATIBILITY,
     }))?;
-    if let Some(agents) = crate::session_owner::startup_retained(home) {
-        result.insert("retained_agents".into(), json!(agents));
+    if let Some(retained) = crate::session_owner::startup_retained(home) {
+        result.insert("retained_agents".into(), json!(retained.agents));
+        if !retained.group_terminals.is_empty() {
+            result.insert(
+                "retained_group_terminals".into(),
+                json!(retained.group_terminals),
+            );
+        }
     }
     Ok(result)
 }
@@ -342,7 +349,7 @@ mod tests {
         let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
         home.initialize().expect("initialize");
         crate::session_owner::initialize(&home).expect("empty owner controller");
-        crate::session_owner::prepare_shutdown(&home, Vec::new()).expect("shutdown state");
+        crate::session_owner::prepare_shutdown(&home, Default::default()).expect("shutdown state");
         crate::runtime_start_gate::allow(&home).expect("allow starts");
         let id = uuid::Uuid::new_v4().simple().to_string();
         std::fs::create_dir_all(home.root().join("update").join(&id)).expect("transaction");
@@ -498,7 +505,11 @@ mod tests {
                 // ordinary dispatch in server_connection (with stream regressions).
                 if matches!(
                     op,
-                    "term_attach" | "events_stream" | "voice_secretary_terminal_attach"
+                    "term_attach"
+                        | "events_stream"
+                        | "voice_secretary_terminal_attach"
+                        | cccc_contracts::group_terminal::ATTACH_OP
+                        | cccc_contracts::group_terminal::CHET_LEASE_OP
                 ) {
                     continue;
                 }

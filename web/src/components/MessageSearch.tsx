@@ -17,9 +17,20 @@ import { formatFullTime, formatTime } from "../utils/time";
 import { classNames } from "../utils/classNames";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { useChatObscuringView } from "../hooks/useChatObscuringView";
-import { ChevronDownIcon, CloseIcon, CopyIcon, ExpandIcon, ReplyIcon, SearchIcon } from "./Icons";
+import {
+  ChevronDownIcon,
+  CloseIcon,
+  CopyIcon,
+  ExpandIcon,
+  AttachmentIcon,
+  PinIcon,
+  ReplyIcon,
+  SearchIcon,
+} from "./Icons";
 import { SettingsNotice } from "./modals/settings/SettingsKit";
 import { Button } from "./ui/button";
+import { ScrollFade } from "./ScrollFade";
+import { framedTouchTextKey } from "./ui/toolbarKey";
 import { IconButton } from "./ui/icon-button";
 import { Input } from "./ui/input";
 import { SegmentedChoice } from "./ui/segmented-choice";
@@ -124,6 +135,14 @@ type SearchPanelProps = {
   actors: Actor[];
   /** Group titles by ID, for naming the sender of a copy from another Group. */
   groupLabelById?: Record<string, string>;
+  /** 快捷切到「已固定」视图；未提供时不显示入口。 */
+  onOpenPinned?: () => void;
+  pinnedCount?: number | null;
+  /** 快捷切到「附件」视图；未提供时不显示入口。 */
+  onOpenAttachments?: () => void;
+  /** 主时间线是否默认折叠连续的 Agent 内部协作消息。 */
+  collapseInternalChatter?: boolean;
+  onToggleCollapseInternalChatter?: () => void;
   onReply: (ev: LedgerEvent) => void;
   onJumpToMessage?: (eventId: string) => void;
   onClose: () => void;
@@ -231,6 +250,11 @@ function SearchBody({
   groupId,
   actors,
   groupLabelById,
+  onOpenPinned,
+  pinnedCount,
+  onOpenAttachments,
+  collapseInternalChatter,
+  onToggleCollapseInternalChatter,
   onReply,
   onJumpToMessage,
   onClose,
@@ -559,7 +583,7 @@ function SearchBody({
   return (
     <>
       <form
-        className="shrink-0 space-y-2 border-b border-[var(--glass-border-subtle)] py-2.5"
+        className="shrink-0 space-y-2 border-b border-[var(--glass-border-subtle)] py-2.5 max-sm:space-y-1.5 max-sm:py-2"
         onSubmit={(event) => {
           event.preventDefault();
           runSearch(query.trim(), filters);
@@ -599,7 +623,10 @@ function SearchBody({
                   else onClose();
                 }
               }}
-              className={classNames(control, "w-full min-w-0 pl-8")}
+              className={classNames(
+                control,
+                "w-full min-w-0 pl-8 focus:shadow-none focus-visible:shadow-none",
+              )}
               placeholder={t("searchPlaceholder")}
               aria-busy={busy}
             />
@@ -608,117 +635,191 @@ function SearchBody({
             <CloseIcon size={16} />
           </IconButton>
         </div>
-        <div
-          className="flex min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto max-sm:gap-1"
-          data-search-filters
-          onFocusCapture={(event) => {
-            const row = event.currentTarget;
-            const target = event.target;
-            if (!(target instanceof HTMLElement) || !row.contains(target)) return;
-            if (!target.matches(":focus-visible")) return;
-            requestAnimationFrame(() => {
-              if (document.activeElement !== target) return;
-              const rowRect = row.getBoundingClientRect();
-              const elRect = target.getBoundingClientRect();
-              const overshootRight = elRect.right - rowRect.right;
-              const overshootLeft = rowRect.left - elRect.left;
-              if (overshootRight > 0) row.scrollLeft += overshootRight;
-              else if (overshootLeft > 0) row.scrollLeft -= overshootLeft;
-            });
-          }}
-        >
-          <div className="shrink-0">
-            <SegmentedChoice<KindFilter>
-              ariaLabel={t("kind")}
-              value={filters.kind}
-              fill={false}
-              options={[
-                { value: "all", label: t("kindAll") },
-                { value: "chat", label: t("kindChat") },
-                { value: "notify", label: t("kindNotify") },
-              ]}
-              onChange={(kind) => filterSearch({ kind })}
+        <ScrollFade className="min-w-0" innerClassName="w-full" fadeWidth={20}>
+          <div
+            className="flex min-w-max flex-nowrap items-center gap-1.5 max-sm:gap-1"
+            data-search-filters
+            onFocusCapture={(event) => {
+              const row = event.currentTarget.parentElement;
+              const target = event.target;
+              if (
+                !(row instanceof HTMLElement) ||
+                !(target instanceof HTMLElement) ||
+                !row.contains(target)
+              )
+                return;
+              if (!target.matches(":focus-visible")) return;
+              requestAnimationFrame(() => {
+                if (document.activeElement !== target) return;
+                const rowRect = row.getBoundingClientRect();
+                const elRect = target.getBoundingClientRect();
+                const overshootRight = elRect.right - rowRect.right;
+                const overshootLeft = rowRect.left - elRect.left;
+                if (overshootRight > 0) row.scrollLeft += overshootRight;
+                else if (overshootLeft > 0) row.scrollLeft -= overshootLeft;
+              });
+            }}
+          >
+            <div className="shrink-0">
+              <SegmentedChoice<KindFilter>
+                ariaLabel={t("kind")}
+                value={filters.kind}
+                fill={false}
+                options={[
+                  { value: "all", label: t("kindAll") },
+                  { value: "chat", label: t("kindChat") },
+                  { value: "notify", label: t("kindNotify") },
+                ]}
+                onChange={(kind) => filterSearch({ kind })}
+              />
+            </div>
+            <SelectMenu
+              value={filters.by}
+              options={senderOptions}
+              onChange={(by) => filterSearch({ by })}
+              ariaLabel={t("by")}
+              align="start"
+              className={classNames(
+                control,
+                "shrink-0 px-2.5 text-xs max-sm:px-1.5",
+                filters.by && activeFilter,
+              )}
+              triggerProps={{ "data-search-filter": "by" }}
             />
+            <SelectMenu
+              value={filters.to}
+              options={recipientOptions}
+              onChange={(to) => filterSearch({ to })}
+              ariaLabel={t("searchRecipient")}
+              align="start"
+              className={classNames(
+                control,
+                "shrink-0 px-2.5 text-xs max-sm:px-1.5",
+                filters.to && activeFilter,
+              )}
+              triggerProps={{ "data-search-filter": "to" }}
+            />
+            <SelectMenu
+              value={filters.time}
+              options={timeOptions}
+              onChange={(time) => filterSearch({ time })}
+              ariaLabel={t("searchTime")}
+              align="start"
+              className={classNames(
+                control,
+                "shrink-0 px-2.5 text-xs max-sm:px-1.5",
+                filters.time && activeFilter,
+              )}
+              triggerProps={{ "data-search-filter": "time" }}
+            />
+            <Input
+              value={filters.task}
+              list="message-search-tasks"
+              aria-label={t("searchTask")}
+              onChange={(event) => {
+                const value = event.target.value;
+                // Picking a suggestion or emptying the field applies at once; typed text applies
+                // on Enter.
+                if (!value.trim() || taskIndex.byId.has(value)) filterSearch({ task: value });
+                else setFilters((previous) => ({ ...previous, task: value }));
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  runSearch(query.trim(), filters);
+                }
+              }}
+              placeholder={t("searchTaskPlaceholder")}
+              className={classNames(
+                control,
+                "w-28 shrink-0 px-2.5 py-1 text-xs",
+                filters.task.trim() && activeFilter,
+              )}
+              data-search-filter="task"
+            />
+            <datalist id="message-search-tasks">
+              {taskIndex.entries.map((entry) => (
+                <option key={entry.id} value={entry.id} label={entry.title} />
+              ))}
+            </datalist>
+            {isFiltered(filters) && (
+              <button
+                type="button"
+                className="shrink-0 whitespace-nowrap px-1.5 text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
+                onClick={clearFilters}
+              >
+                {t("searchClearFilters")}
+              </button>
+            )}
           </div>
-          <SelectMenu
-            value={filters.by}
-            options={senderOptions}
-            onChange={(by) => filterSearch({ by })}
-            ariaLabel={t("by")}
-            align="start"
-            className={classNames(
-              control,
-              "shrink-0 px-2.5 text-xs max-sm:px-1.5",
-              filters.by && activeFilter,
-            )}
-            triggerProps={{ "data-search-filter": "by" }}
-          />
-          <SelectMenu
-            value={filters.to}
-            options={recipientOptions}
-            onChange={(to) => filterSearch({ to })}
-            ariaLabel={t("searchRecipient")}
-            align="start"
-            className={classNames(
-              control,
-              "shrink-0 px-2.5 text-xs max-sm:px-1.5",
-              filters.to && activeFilter,
-            )}
-            triggerProps={{ "data-search-filter": "to" }}
-          />
-          <SelectMenu
-            value={filters.time}
-            options={timeOptions}
-            onChange={(time) => filterSearch({ time })}
-            ariaLabel={t("searchTime")}
-            align="start"
-            className={classNames(
-              control,
-              "shrink-0 px-2.5 text-xs max-sm:px-1.5",
-              filters.time && activeFilter,
-            )}
-            triggerProps={{ "data-search-filter": "time" }}
-          />
-          <Input
-            value={filters.task}
-            list="message-search-tasks"
-            aria-label={t("searchTask")}
-            onChange={(event) => {
-              const value = event.target.value;
-              // Picking a suggestion or emptying the field applies at once; typed text applies
-              // on Enter.
-              if (!value.trim() || taskIndex.byId.has(value)) filterSearch({ task: value });
-              else setFilters((previous) => ({ ...previous, task: value }));
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                runSearch(query.trim(), filters);
-              }
-            }}
-            placeholder={t("searchTaskPlaceholder")}
-            className={classNames(
-              control,
-              "w-28 shrink-0 px-2.5 py-1 text-xs",
-              filters.task.trim() && activeFilter,
-            )}
-            data-search-filter="task"
-          />
-          <datalist id="message-search-tasks">
-            {taskIndex.entries.map((entry) => (
-              <option key={entry.id} value={entry.id} label={entry.title} />
-            ))}
-          </datalist>
-          {isFiltered(filters) && (
-            <button
-              type="button"
-              className="shrink-0 whitespace-nowrap px-1.5 text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
-              onClick={clearFilters}
-            >
-              {t("searchClearFilters")}
-            </button>
-          )}
-        </div>
+        </ScrollFade>
+        {(onOpenPinned || onOpenAttachments || onToggleCollapseInternalChatter) && (
+          <div
+            className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:gap-1.5"
+            data-search-quick-views
+          >
+            {onOpenPinned ? (
+              <button
+                type="button"
+                data-search-quick-pinned
+                onClick={() => {
+                  onClose();
+                  onOpenPinned();
+                }}
+                className={classNames(
+                  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)] px-2.5 text-xs text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--glass-tab-bg-hover)] hover:text-[var(--color-text-primary)]",
+                  framedTouchTextKey,
+                )}
+              >
+                <PinIcon size={12} aria-hidden="true" />
+                <span>{t("filterPinned")}</span>
+                {pinnedCount ? (
+                  <span className="tabular-nums text-[var(--color-text-tertiary)]">
+                    {pinnedCount}
+                  </span>
+                ) : null}
+              </button>
+            ) : null}
+            {onOpenAttachments ? (
+              <button
+                type="button"
+                data-search-quick-attachments
+                onClick={() => {
+                  onClose();
+                  onOpenAttachments();
+                }}
+                className={classNames(
+                  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)] px-2.5 text-xs text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--glass-tab-bg-hover)] hover:text-[var(--color-text-primary)]",
+                  framedTouchTextKey,
+                )}
+              >
+                <AttachmentIcon size={12} aria-hidden="true" />
+                <span>{t("filterAttachments")}</span>
+              </button>
+            ) : null}
+            {onToggleCollapseInternalChatter ? (
+              <button
+                type="button"
+                data-search-toggle-internal-chatter
+                aria-pressed={Boolean(collapseInternalChatter)}
+                onClick={onToggleCollapseInternalChatter}
+                className={classNames(
+                  "ml-auto inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors",
+                  framedTouchTextKey,
+                  collapseInternalChatter
+                    ? "border-[var(--color-border-secondary)] bg-[var(--glass-tab-bg-active)] text-[var(--color-text-primary)]"
+                    : "border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)] text-[var(--color-text-secondary)] hover:bg-[var(--glass-tab-bg-hover)] hover:text-[var(--color-text-primary)]",
+                )}
+              >
+                <span>
+                  {collapseInternalChatter
+                    ? t("internalChatter.modeFolded")
+                    : t("internalChatter.modeAll")}
+                </span>
+              </button>
+            ) : null}
+          </div>
+        )}
         {filters.time === "custom" && (
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Input
@@ -924,7 +1025,7 @@ function SearchBody({
   );
 }
 
-type MessageSearchProps = SearchPanelProps & {
+export type MessageSearchProps = SearchPanelProps & {
   top?: number;
   onResultsShownChange?: (shown: boolean) => void;
   /** With no filters row for the bar to lie over, as in a context, it takes its own line. */

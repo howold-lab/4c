@@ -167,7 +167,7 @@ fn resolve_group_catchup(home: &HomeLayout, group_id: &str) {
         }
     };
     complete_group_catchup(group_id, revision);
-    if matches!(group.state, GroupState::Paused | GroupState::Stopped) {
+    if super::delivery_closed(&group) {
         return;
     }
     for actor in &group.actors {

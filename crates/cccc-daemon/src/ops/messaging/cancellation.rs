@@ -24,8 +24,11 @@ fn propagate_inner(home: &HomeLayout, source: &Event, cancel: &Event) -> Result<
     else {
         return Ok(json!({"state":"not_applicable"}));
     };
+    // A copy that cannot be read is not a copy known to be missing: report the
+    // propagation as failed so the same cancel can retry it.
     let Some(destination) =
         super::super::message_idempotency::find_relay(home, group_id, &source.id)
+            .map_err(super::super::message_idempotency::propagation_unconfirmed)?
     else {
         return Ok(json!({"state":"not_applicable"}));
     };
@@ -70,14 +73,9 @@ fn append_destination_cancel(
             "relayed request-reply source does not match the cancellation provenance",
         ));
     }
-    if let Some(existing) = ledger::read_all(&path)
-        .map_err(OpError::io)?
-        .into_iter()
-        .find(|event| {
-            event.kind == "chat.reply_request.cancelled"
-                && event.data.get("source_event_id").and_then(Value::as_str)
-                    == Some(remote_source_event_id)
-        })
+    if let Some(existing) =
+        super::super::message_idempotency::find_cancellation(&path, remote_source_event_id)
+            .map_err(OpError::io)?
     {
         return Ok(existing);
     }

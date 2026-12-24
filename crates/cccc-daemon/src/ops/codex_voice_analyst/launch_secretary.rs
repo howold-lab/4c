@@ -42,12 +42,16 @@ impl AnalystSession {
                 "Secretary requires a supported structured Runtime",
             ));
         }
-        if *cancellation.borrow() {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Secretary cancelled before startup",
-            ));
-        }
+        let check_cancelled = || {
+            if *cancellation.borrow() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Secretary cancelled before startup",
+                ));
+            }
+            Ok(())
+        };
+        check_cancelled()?;
         if task_token.is_empty() {
             return Err(io::Error::other("secretary task grant is missing"));
         }
@@ -61,6 +65,13 @@ impl AnalystSession {
                 "Secretary workspace is not owned by the host",
             ));
         }
+        let binding = launch::bind_workspace(&config.workdir)?;
+        // Finish any in-flight profile cleanup, but never issue a grant or
+        // start ACP for a task cancelled while the Hermes CLI was running.
+        let prepared = launch::prepare_hermes(home, &binding, &mut config).await;
+        check_cancelled()?;
+        prepared?;
+
         let grant_file = store.session_grant_file();
         {
             use std::io::Write;
@@ -97,7 +108,6 @@ impl AnalystSession {
         config
             .environment
             .insert("CCCC_SECRETARY_TASK_TOKEN".into(), task_token.into());
-        let binding = launch::bind_workspace(&config.workdir)?;
         if config.runtime != ActorRuntime::Codex {
             let session = match config.runtime {
                 ActorRuntime::Antigravity => {
@@ -188,7 +198,7 @@ impl AnalystSession {
             // The task owner records the session before cancelling/cleaning it.
             return Ok(session);
         }
-        let prepared = launch_command::prepare(&config.command, &config.environment)?;
+        let prepared = launch_command::codex_prefixes(&config.command, &config.environment, None)?;
         let executable =
             super::super::codex_mcp::configure_actor_cli(home, &mut config.environment)?
                 .ok_or_else(|| {
@@ -202,8 +212,8 @@ impl AnalystSession {
         config
             .environment
             .insert(PROFILE_ENV.into(), profile.clone());
-        let remote_tui_prefix = prepared.remote_tui_prefix.clone();
-        let mut command = prepared.remote_tui_prefix;
+        let remote_tui_prefix = prepared.remote_tui_prefix;
+        let mut command = prepared.app_server;
         let binary = std::fs::canonicalize(&command[0])?;
         // Never grant an arbitrary wrapper's parent: it may contain workspace
         // data. The official npm wrapper alone needs sibling helper packages.
@@ -263,6 +273,7 @@ impl AnalystSession {
             command,
             config.environment,
             config.resume_thread_id,
+            None,
             SessionPurpose::VoiceSecretary,
             Some(cancellation),
         )

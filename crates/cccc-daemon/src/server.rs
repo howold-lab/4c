@@ -146,6 +146,7 @@ async fn serve_tcp(
     let connect_service =
         crate::ops::ConnectService::start(paths.home.clone(), dispatch_locks.clone());
     crate::session_node_host::spawn_restore(&paths.home);
+    crate::shared_group_net::spawn(&paths.home);
     let mut connections = ConnectionTasks::default();
     let signal = shutdown_signal();
     tokio::pin!(signal);
@@ -169,10 +170,19 @@ async fn serve_tcp(
         }
     }
     begin_runtime_shutdown(&paths.home);
+    drain_chet(
+        &paths.home,
+        || listener.accept(),
+        &shutdown_tx,
+        &dispatch_locks,
+        &mut connections,
+    )
+    .await;
     drop(reach_restore);
     drop(connect_service);
     crate::session_node_host::shutdown(&paths.home).await;
     crate::connect_lan::shutdown(&paths.home).await;
+    crate::shared_group_net::shutdown(&paths.home).await;
     automation.finish().await;
     connections.finish().await;
     Ok(())
@@ -221,6 +231,7 @@ async fn serve_platform_default(
     let connect_service =
         crate::ops::ConnectService::start(paths.home.clone(), dispatch_locks.clone());
     crate::session_node_host::spawn_restore(&paths.home);
+    crate::shared_group_net::spawn(&paths.home);
     let mut connections = ConnectionTasks::default();
     let signal = shutdown_signal();
     tokio::pin!(signal);
@@ -244,10 +255,19 @@ async fn serve_platform_default(
         }
     }
     begin_runtime_shutdown(&paths.home);
+    drain_chet(
+        &paths.home,
+        || listener.accept(),
+        &shutdown_tx,
+        &dispatch_locks,
+        &mut connections,
+    )
+    .await;
     drop(reach_restore);
     drop(connect_service);
     crate::session_node_host::shutdown(&paths.home).await;
     crate::connect_lan::shutdown(&paths.home).await;
+    crate::shared_group_net::shutdown(&paths.home).await;
     automation.finish().await;
     connections.finish().await;
     Ok(())
@@ -396,6 +416,40 @@ pub(super) fn validate_endpoint_path(paths: &DaemonPaths) -> Result<()> {
 fn begin_runtime_shutdown(home: &HomeLayout) {
     crate::session_owner::begin_shutdown(home);
     let _ = crate::runtime_start_gate::prevent(home);
+}
+
+/// The owner reports final Chet receipts to this daemon during an ordinary
+/// stop. Keep the listener available solely for those writes until it returns.
+async fn drain_chet<S, A, F>(
+    home: &HomeLayout,
+    accept: impl Fn() -> F,
+    shutdown: &watch::Sender<bool>,
+    locks: &DispatchLocks,
+    connections: &mut ConnectionTasks,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    F: Future<Output = std::io::Result<(S, A)>>,
+{
+    if crate::session_owner::maintenance_selected(home) {
+        return;
+    }
+    shutdown.send_replace(true);
+    let owner_home = home.clone();
+    let mut stop =
+        tokio::task::spawn_blocking(move || crate::session_owner::drain_chet(&owner_home));
+    let result = loop {
+        tokio::select! {
+            biased;
+            result = &mut stop => break result,
+            incoming = accept() => {
+                let Ok((stream, _)) = incoming else { break stop.await };
+                connections.push(spawn_connection(stream, home.clone(), shutdown.clone(), locks.clone()));
+            }
+        }
+    };
+    if !matches!(result, Ok(Ok(()))) {
+        tracing::warn!("Chet drain unconfirmed, checking again during owner shutdown");
+    }
 }
 
 #[cfg(test)]

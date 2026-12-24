@@ -12,6 +12,8 @@ export type VoiceDocumentRowContext = {
   recording?: boolean;
   activeDocumentPath: string;
   captureTargetDocumentPath: string;
+  /** 存在未完成或待处理整理任务的文档路径集合，用于展示轻量状态点。 */
+  attentionDocumentPaths?: ReadonlySet<string>;
   isDark: boolean;
   t: TFunction;
   documentKey: (document: AssistantVoiceDocument) => string;
@@ -48,6 +50,7 @@ export function VoiceDocumentRow({
   const title = document.title || docId;
   const viewing = !!docPath && docPath === ctx.activeDocumentPath;
   const captureTarget = !!docPath && docPath === ctx.captureTargetDocumentPath;
+  const needsAttention = !!docPath && Boolean(ctx.attentionDocumentPaths?.has(docPath));
   const select = () => ctx.onSelectDocument(document);
   return (
     <VoiceDocumentRowMenu
@@ -100,6 +103,18 @@ export function VoiceDocumentRow({
           <span title={title} className="min-w-0 flex-1 truncate">
             {title}
           </span>
+          {needsAttention ? (
+            <span
+              data-voice-document-attention
+              title={t("voiceSecretaryDocumentNeedsAttention", {
+                defaultValue: "Has unfinished document task",
+              })}
+              aria-label={t("voiceSecretaryDocumentNeedsAttention", {
+                defaultValue: "Has unfinished document task",
+              })}
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+            />
+          ) : null}
           {captureTarget ? (
             <span
               data-voice-document-default

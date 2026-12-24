@@ -8,7 +8,7 @@ import type { LibraryDocument, VoiceFolder } from "../../../services/api/voiceDo
 import { VoiceSecretaryDocumentListPanel } from "./VoiceSecretaryDocumentListPanel";
 import { useVoiceDocumentLibrary } from "./useVoiceDocumentLibrary";
 import { VoiceDocumentTree } from "./VoiceDocumentTree";
-import { VoiceArchiveDialog, VoiceFolderDialog } from "./VoiceLibraryDialogs";
+import { VoiceArchiveDialog, VoiceConfirmDialog, VoiceFolderDialog } from "./VoiceLibraryDialogs";
 
 type Props = ComponentProps<typeof VoiceSecretaryDocumentListPanel> & {
   groupId: string;
@@ -26,6 +26,7 @@ function Library(props: Props) {
   const [dialog, setDialog] = useState<ComponentProps<typeof VoiceFolderDialog>["mode"] | null>(
     null,
   );
+  const [removingFolder, setRemovingFolder] = useState<VoiceFolder | null>(null);
   const folders = library.data.folders || [];
   const archived = library.data.documents.filter((document) => document.status === "archived");
   const folderIds = new Map(
@@ -41,18 +42,7 @@ function Library(props: Props) {
       setDialog({ kind: "rename_document", document }),
   };
   const folderTitle = t("voiceFolderCreate", { defaultValue: "New folder" });
-  const removeFolder = async (target: VoiceFolder) => {
-    if (
-      !window.confirm(
-        t("voiceFolderRemoveConfirm", {
-          name: target.name,
-          defaultValue: 'Remove folder "{{name}}"? Documents return to the unfiled list.',
-        }),
-      )
-    )
-      return;
-    await library.mutate({ action: "remove_folder", folder_id: target.folder_id });
-  };
+  const removeFolder = (target: VoiceFolder) => setRemovingFolder(target);
   return (
     <>
       <VoiceSecretaryDocumentListPanel
@@ -112,7 +102,7 @@ function Library(props: Props) {
             library.mutate({ action: "reorder_root", root_order: rootOrder })
           }
           onRenameFolder={(folder) => setDialog({ kind: "rename", folder })}
-          onRemoveFolder={(folder) => void removeFolder(folder)}
+          onRemoveFolder={removeFolder}
         />
       </VoiceSecretaryDocumentListPanel>
       {dialog ? (
@@ -166,6 +156,25 @@ function Library(props: Props) {
               })
             )
               props.onRestored({ ...document, status: "active" });
+          }}
+        />
+      ) : null}
+      {removingFolder ? (
+        <VoiceConfirmDialog
+          title={t("voiceFolderRemove", { defaultValue: "Remove folder" })}
+          description={t("voiceFolderRemoveConfirm", {
+            name: removingFolder.name,
+            defaultValue: 'Remove folder "{{name}}"? Documents return to the unfiled list.',
+          })}
+          cancelLabel={t("common:cancel", { defaultValue: "Cancel" })}
+          tone="danger"
+          busy={busy}
+          onClose={() => setRemovingFolder(null)}
+          onConfirm={() => {
+            const target = removingFolder;
+            void library
+              .mutate({ action: "remove_folder", folder_id: target.folder_id })
+              .finally(() => setRemovingFolder(null));
           }}
         />
       ) : null}

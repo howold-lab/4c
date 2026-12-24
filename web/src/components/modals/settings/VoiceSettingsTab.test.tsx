@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from "react";
+import { createAgent } from "@ui-sdk/react/agent";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { GlobalVoiceSecretaryState } from "../../../services/api";
@@ -23,8 +24,8 @@ vi.mock("../../../services/api", () => ({
   updateProfilePrivateEnv: mocks.updateProfileEnv,
 }));
 vi.mock("../../../features/codexVoice/CodexVoiceSettingsPanel", () => ({
-  CodexVoiceSettingsPanel: ({ analystRequest }: { analystRequest?: number }) => (
-    <div data-analyst-settings data-analyst-request={analystRequest} />
+  CodexVoiceSettingsPanel: ({ active }: { active: boolean }) => (
+    <div data-realtime-settings data-active={String(active)} />
   ),
 }));
 vi.mock("./LocalAsrModels", () => ({ LocalAsrModels: () => null }));
@@ -102,6 +103,7 @@ vi.mock("../../SelectCombobox", () => ({
     </select>
   ),
 }));
+import { SecretaryRuntimeEditor } from "./SecretaryRuntimeEditor";
 import { VoiceSettingsTab } from "./VoiceSettingsTab";
 import { defaultSecretaryPreferences } from "./useVoiceSecretarySettings";
 const state: GlobalVoiceSecretaryState = {
@@ -168,7 +170,7 @@ describe("global voice configuration", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
-  const render = (section: "secretary" | "realtime" = "secretary") =>
+  const render = (section: "secretary" | "realtime" | "audio" = "secretary") =>
     act(async () =>
       root.render(
         <VoiceSettingsTab
@@ -181,6 +183,9 @@ describe("global voice configuration", () => {
         />,
       ),
     );
+  const closeEditor = vi.fn();
+  const renderEditor = () =>
+    act(async () => root.render(<SecretaryRuntimeEditor isDark={false} onClose={closeEditor} />));
   const button = (text: string) =>
     Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
       (item) => item.textContent === text,
@@ -193,9 +198,105 @@ describe("global voice configuration", () => {
       input.value = value;
       input.dispatchEvent(new Event("change", { bubbles: true }));
     });
-  it("switching to a Profile saves its scoped identity without a Save click", async () => {
-    const enumerateDevices = vi.fn().mockResolvedValue([]);
-    vi.stubGlobal("navigator", { mediaDevices: { enumerateDevices } });
+  it("keeps only capture and processing in voice preferences", async () => {
+    await render();
+    const tabs = host.querySelectorAll('[role="tablist"]');
+    expect([...tabs[0].querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual([
+      "voiceSettings.realtime",
+      "voiceSettings.secretary",
+      "voiceAudio.title",
+    ]);
+    expect([...tabs[1].querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual([
+      "voiceSettings.captureTitle",
+      "voiceSettings.processingTitle",
+    ]);
+    expect(select("runtime")).toBeNull();
+    const controls = createAgent()
+      .snapshot()
+      .filter((item) => !item.offPage && item.component === "tabs");
+    expect(controls.map((item) => item.label)).toContain("voiceSettings.secretary");
+  });
+  it("keeps unsaved runtime edits until discard is confirmed", async () => {
+    closeEditor.mockClear();
+    await renderEditor();
+    expect(select("runtime").value).toBe("");
+    await change("runtime", "claude");
+    const close = host.querySelector<HTMLButtonElement>("[data-modal-close]")!;
+    await act(async () => close.click());
+    expect(closeEditor).not.toHaveBeenCalled();
+    expect(select("runtime").value).toBe("claude");
+    vi.mocked(window.confirm).mockReturnValueOnce(true);
+    await act(async () => close.click());
+    expect(closeEditor).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ["pi", "default", "Pi (RPC)"],
+    ["kimi", "acp", "Kimi Code (ACP)"],
+    ["auggie", "acp", "Auggie (Augment) (ACP)"],
+    ["kiro", "acp", "Kiro CLI (ACP)"],
+    ["hermes", "acp", "Hermes Agent (ACP)"],
+    ["droid", "acp", "Droid (ACP)"],
+  ] as const)(
+    "selects and saves the supported %s Secretary surface",
+    async (runtime, runtimeMode, label) => {
+      await renderEditor();
+      const option = [...select("runtime").options].find((item) => item.value === runtime);
+      expect(option?.textContent).toBe(label);
+      await change("runtime", runtime);
+      mocks.save.mockResolvedValueOnce({
+        ok: true,
+        result: {
+          ...state,
+          configured: true,
+          settings: { ...state.settings, runtime, runtime_mode: runtimeMode },
+        },
+      });
+      await act(async () => button("common:save").click());
+      expect(mocks.save).toHaveBeenCalledWith(
+        expect.objectContaining({ runtime, runtime_mode: runtimeMode }),
+        { environment: { set: {}, unset: [], clear: false } },
+      );
+    },
+  );
+  it("shows the audio devices as their own tab, open with nothing to fold", async () => {
+    await render("audio");
+    const panel = host.querySelector<HTMLElement>("#voice-settings-audio-panel")!;
+    expect(panel.hidden).toBe(false);
+    expect(panel.querySelector("[data-voice-audio-settings]")).not.toBeNull();
+    expect(panel.querySelector('[aria-controls="voice-audio-body"]')).toBeNull();
+    expect(host.querySelector<HTMLElement>("#voice-settings-secretary-panel")!.hidden).toBe(true);
+    await render("realtime");
+    expect(host.querySelector<HTMLElement>("#voice-settings-audio-panel")!.hidden).toBe(true);
+  });
+  it("shows Realtime calls with no Chet runtime in it", async () => {
+    await render("realtime");
+    expect(host.querySelector("[data-realtime-settings]")?.getAttribute("data-active")).toBe(
+      "true",
+    );
+    // Chet's runtime has its own settings page; leaving Voice never waits on it.
+    expect(guard()).toBe(true);
+  });
+  it.each([
+    ["owner_unavailable", "ownerUnavailable"],
+    ["invalid_configuration", "invalidConfiguration"],
+  ] as const)("shows %s separately from saved configuration", async (code, title) => {
+    mocks.fetch.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        ...state,
+        settings: { ...state.settings, runtime: "codex" },
+        configured: true,
+        ready: false,
+        readiness_code: code,
+        readiness_error: "Safe fixture diagnostic",
+      },
+    });
+    await renderEditor();
+    expect(host.textContent).toContain(`voiceSettings.readiness.${title}`);
+    expect(host.textContent).toContain("Safe fixture diagnostic");
+    expect(host.textContent).not.toContain("Global Voice Secretary is not configured");
+  });
+  it("preserves a Profile draft across refresh and saves its scoped identity", async () => {
     let resolve!: (value: unknown) => void;
     mocks.fetch.mockImplementationOnce(
       () =>
@@ -203,7 +304,7 @@ describe("global voice configuration", () => {
           resolve = done;
         }),
     );
-    await render();
+    await renderEditor();
     expect(button("common:save").disabled).toBe(true);
     await act(async () => resolve({ ok: true, result: state }));
     mocks.save.mockResolvedValueOnce({
@@ -217,13 +318,12 @@ describe("global voice configuration", () => {
     );
     expect(select("actorProfile").value).toBe(actorProfileIdentityKey(state.profiles[0]));
     expect(button("common:save").disabled).toBe(true);
-    expect(guard()).toBe(true);
     await act(async () => button("voiceSettings.refresh").click());
-    expect(enumerateDevices).toHaveBeenCalledTimes(2);
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
     expect(mocks.save).toHaveBeenCalledTimes(1);
   });
   it("preserves staged secrets and runtime on failure, then clears only after success", async () => {
-    await render();
+    await renderEditor();
     mocks.save.mockResolvedValueOnce({
       ok: false,
       error: { code: "fixture_failure", message: "runtime not saved" },
@@ -234,6 +334,7 @@ describe("global voice configuration", () => {
       expect.anything(),
     );
     expect(select("runtime").value).toBe("copilot");
+    expect(mocks.save.mock.calls[0][0]).not.toHaveProperty("config");
     await act(async () => button("stage-secret").click());
     expect(mocks.save).toHaveBeenCalledTimes(1);
     mocks.save.mockResolvedValueOnce({
@@ -277,7 +378,7 @@ describe("global voice configuration", () => {
     await act(async () => button("voiceSettings.retryPreferences").click());
     expect(mocks.preferences).toHaveBeenLastCalledWith({ recognition_language: "ja-JP" });
   });
-  it("saving Runtime omits preferences and keeps unsaved work rules", async () => {
+  it("keeps unsaved work rules across voice tabs without writing runtime settings", async () => {
     await render();
     const rules = host.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="voiceSettings.workRules"]',
@@ -289,23 +390,10 @@ describe("global voice configuration", () => {
       );
       rules.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    mocks.save.mockResolvedValueOnce({
-      ok: true,
-      result: {
-        ...state,
-        settings: {
-          ...state.settings,
-          runtime: "codex",
-          config: { ...defaultSecretaryPreferences, recognition_language: "ja-JP" },
-        },
-      },
-    });
-    await change("runtime", "codex");
-    expect(mocks.save).toHaveBeenCalledTimes(1);
-    expect(mocks.save.mock.calls[0][0]).not.toHaveProperty("config");
+    await render("realtime");
+    await render();
+    expect(mocks.save).not.toHaveBeenCalled();
     expect(rules.value).toBe("unsaved-rules");
-    expect(select("voiceSettings.defaultLanguage").value).toBe("ja-JP");
-    expect(button("common:save").disabled).toBe(true);
     expect(button("voiceSettings.saveRules").disabled).toBe(false);
     expect(guard()).toBe(false);
     await act(async () => button("voiceSettings.saveRules").click());
@@ -313,7 +401,7 @@ describe("global voice configuration", () => {
     expect(guard()).toBe(true);
   });
   it("copies only Secretary secrets to a new Profile and retains drafts across partial failure", async () => {
-    await render();
+    await renderEditor();
     mocks.save.mockResolvedValueOnce({
       ok: true,
       result: {
@@ -364,7 +452,8 @@ describe("global voice configuration", () => {
     );
     expect(select("actorProfile").value).toContain("new-profile");
     expect(mocks.save).not.toHaveBeenCalled();
-    expect(guard()).toBe(false);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-modal-close]")!.click());
+    expect(window.confirm).toHaveBeenCalledWith("voiceSettings.discardChanges");
   });
   it("saves a valid interval on blur rather than each digit or an invalid input", async () => {
     await render();
@@ -406,7 +495,7 @@ describe("global voice configuration", () => {
   });
   it("requires an explicit backlog decision on first runtime configuration", async () => {
     mocks.fetch.mockResolvedValueOnce({ ok: true, result: { ...state, backlog_sources: 3 } });
-    await render();
+    await renderEditor();
     await change("runtime", "codex");
     expect(button("common:save").disabled).toBe(true);
     expect(mocks.save).not.toHaveBeenCalled();

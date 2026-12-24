@@ -8,6 +8,7 @@ mod direct_channel;
 mod direct_tls;
 mod dispatch;
 mod dispatch_concurrency;
+mod dispatch_timing;
 mod host_status;
 mod ops;
 mod paths;
@@ -26,6 +27,8 @@ mod server_memory;
 mod server_terminal_attach;
 pub mod session_node_host;
 pub mod session_owner;
+pub mod shared_group_net;
+pub mod shared_workspace;
 
 pub use dispatch::dispatch as handle_request;
 pub use paths::DaemonPaths;
@@ -61,7 +64,8 @@ pub mod experimental_codex_voice {
     pub use crate::ops::codex_voice_controller::{
         CodexVoiceAnalyst, CodexVoiceCall, DEFAULT_REALTIME_VOICE, FinalProjection,
         GrokRealtimeConnection, ProviderDelegation, REALTIME_VOICES, RealtimeCallConfig,
-        RealtimeCallError, create_grok_connection, create_realtime_answer, default_realtime_voice,
+        RealtimeCallError, create_grok_connection, create_realtime_answer,
+        create_realtime_answer_with_instructions, default_realtime_voice,
         grok_credentials_available, parse_provider_delegation, parse_provider_delegation_for,
         realtime_greeting_commands, realtime_notice_commands, realtime_voices,
         validate_provider_voice, validate_realtime_voice,
@@ -69,6 +73,10 @@ pub mod experimental_codex_voice {
     pub use crate::ops::codex_voice_lifecycle::{
         AnalystCompletionSource, AnalystLifecycleEvent, AnalystTurnOrigin, GroupWaitDeadline,
         InputCancelReport, VoiceDelegationAdmission,
+    };
+    pub use crate::ops::hermes_runtime::{
+        HermesLaunchFailure, check_hermes_profile,
+        request_terminal_interrupt as request_hermes_terminal_interrupt,
     };
     pub use crate::ops::{GrokWorkspaceKey, grok_provider_cwd};
 }

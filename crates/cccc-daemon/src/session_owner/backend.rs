@@ -1,5 +1,6 @@
 use super::protocol::{
-    ActorRef, ActorSnapshot, Failure, Mutation, PreparedLaunch, TerminalAction, TerminalRead,
+    ActorRef, ActorSnapshot, Failure, GroupTerminalAction, Mutation, PreparedLaunch,
+    TerminalAction, TerminalRead,
 };
 use crate::ops::{actor_runtime, deepseek_runtime, local_headless};
 use cccc_contracts::event::DeliveryEvidence;
@@ -13,7 +14,9 @@ type Key = (String, String);
 
 #[derive(Default)]
 pub(super) struct Backend {
+    pub(super) chet: super::chet_routing::Resource,
     pub(super) browsers: super::browser_backend::Browsers,
+    pub(super) group_terminals: super::group_terminals::GroupTerminals,
     mcp: Mutex<super::mcp::Registry>,
     actors: Mutex<BTreeMap<Key, ActorRef>>,
     cancelled: Mutex<BTreeMap<Key, Arc<AtomicBool>>>,
@@ -23,6 +26,8 @@ pub(super) struct Backend {
     stop_all_pending: AtomicBool,
     stop_pending: Mutex<BTreeSet<Key>>,
     environments: Mutex<BTreeMap<Key, BTreeMap<String, String>>>,
+    /// The controller's resume setting sent with each member's Start.
+    resume_settings: Mutex<BTreeMap<Key, bool>>,
     preambles: Mutex<BTreeMap<Key, Arc<Mutex<Option<String>>>>>,
     provider_exits: Mutex<BTreeMap<Key, String>>,
     detached_work: Mutex<BTreeMap<Key, cccc_runtime::DetachedWork>>,
@@ -69,12 +74,15 @@ impl Backend {
     }
     pub(super) fn owner_snapshot(&self) -> Result<super::protocol::OwnerSnapshot, Failure> {
         Ok(super::protocol::OwnerSnapshot {
+            chet: Some(self.chet.state()),
             actors: self.snapshots()?,
             browsers: self.browsers.snapshots()?,
+            group_terminals: Some(self.group_terminals.snapshots()?),
         })
     }
 
     pub(super) fn control_acquired(&self, epoch: u64) -> Result<(), Failure> {
+        self.chet.detach();
         self.browsers.control_acquired(epoch)
     }
 
@@ -141,6 +149,13 @@ impl Backend {
     }
 
     pub(super) fn validate(&self, mutation: &Mutation) -> Result<(), Failure> {
+        if let Mutation::GroupTerminal { action, .. } = mutation {
+            if self.stopping.load(Ordering::Acquire) && !matches!(action, GroupTerminalAction::Stop)
+            {
+                return Err(Failure::new("owner_stopping", "session owner is stopping"));
+            }
+            return Ok(());
+        }
         if matches!(
             mutation,
             Mutation::BrowserEnsure { .. }
@@ -257,10 +272,17 @@ impl Backend {
             | Mutation::PauseConfirmation { actor }
             | Mutation::RetryConfirmation { actor }
             | Mutation::Terminal { actor, .. } => actor,
+            Mutation::Chet { .. } => {
+                return Err(Failure::new(
+                    "invalid_stream",
+                    "Chet needs an active control stream",
+                ));
+            }
             Mutation::StopAll
             | Mutation::BrowserEnsure { .. }
             | Mutation::BrowserPagesSet { .. }
             | Mutation::BrowserClose { .. }
+            | Mutation::GroupTerminal { .. }
             | Mutation::Acknowledge { .. }
             | Mutation::Retire
             | Mutation::Recovery { .. } => return Ok(()),
@@ -302,6 +324,10 @@ impl Backend {
     /// launches already own their member; StopAll closes their cancellation gate.
     pub(super) fn reserve(&self, mutation: &Mutation) -> Result<(), Failure> {
         match mutation {
+            Mutation::GroupTerminal {
+                target,
+                action: GroupTerminalAction::Start { .. },
+            } => self.group_terminals.reserve_start(target)?,
             Mutation::BrowserEnsure { .. }
             | Mutation::BrowserPagesSet { .. }
             | Mutation::BrowserClose { .. } => {
@@ -338,13 +364,20 @@ impl Backend {
                     .map_err(|_| poisoned())?
                     .insert(actor_key);
                 if let PreparedLaunch::Managed {
-                    host_environment, ..
+                    host_environment,
+                    resume,
+                    ..
                 } = &**launch
                 {
                     self.environments
                         .lock()
                         .map_err(|_| poisoned())?
                         .insert(key(actor), host_environment.clone());
+                    let mut settings = self.resume_settings.lock().map_err(|_| poisoned())?;
+                    match resume {
+                        Some(enabled) => settings.insert(key(actor), *enabled),
+                        None => settings.remove(&key(actor)),
+                    };
                 }
                 if let PreparedLaunch::Pty { preamble, .. } = &**launch {
                     self.preambles
@@ -447,6 +480,13 @@ impl Backend {
         #[cfg(test)]
         tests::pause_validated_submit(&mutation);
         match mutation {
+            Mutation::Chet { .. } => Err(Failure::new(
+                "invalid_stream",
+                "Chet needs a private reply channel",
+            )),
+            Mutation::GroupTerminal { target, action } => {
+                self.group_terminals.execute(home, target, action, epoch)
+            }
             Mutation::BrowserEnsure { spec, programs } => {
                 serde_json::to_value(self.browsers.ensure(spec, programs)?)
                     .map_err(serialization_failure)
@@ -476,10 +516,29 @@ impl Backend {
                 }
                 let launched = match *launch {
                     PreparedLaunch::Managed { group, actor, .. } => {
+                        // The resume setting was kept per member at admission.
                         local_headless::start(home, &group, &actor).map_err(|error| {
                             use crate::ops::codex_voice_analyst::AcpAuthenticationRequired;
                             if let Some(reason) = AcpAuthenticationRequired::from_io(&error) {
                                 Failure::new(reason.code(), reason.guidance())
+                            } else if let Some(conflict) = crate::ops::resume_refused(&error) {
+                                // The controller reconstructs the refusal from its reason code.
+                                Failure::new(conflict.reason(), error.to_string())
+                            } else if let Some(blocked) = error
+                                .get_ref()
+                                .and_then(|cause| cause.downcast_ref::<crate::ops::ResumeBlocked>())
+                            {
+                                Failure::new(
+                                    crate::ops::actor_runtime::RUNTIME_RESUME_FAILED,
+                                    blocked.0.clone(),
+                                )
+                            } else if let Some(blocked) = error.get_ref().and_then(|cause| {
+                                cause.downcast_ref::<crate::ops::ClaudeResumeBlocked>()
+                            }) {
+                                Failure::new(
+                                    crate::ops::actor_runtime::CLAUDE_RESUME_FAILED,
+                                    blocked.0.clone(),
+                                )
                             } else {
                                 io_failure(error)
                             }
@@ -575,7 +634,8 @@ impl Backend {
                 let mut unconfirmed = Vec::new();
                 let timeout = std::time::Duration::from_secs(10);
                 let deadline = std::time::Instant::now() + timeout;
-                let browsers = std::thread::scope(|scope| {
+                let (browsers, group_terminals) = std::thread::scope(|scope| {
+                    let terminals = scope.spawn(|| self.group_terminals.stop_all(timeout));
                     let workers = actors
                         .iter()
                         .map(|actor| {
@@ -593,8 +653,18 @@ impl Backend {
                             Err(member) => unconfirmed.push(member),
                         }
                     }
-                    report
+                    let terminals = terminals
+                        .join()
+                        .map_err(|_| {
+                            Failure::new(
+                                "owner_execution_failed",
+                                "Group terminal cleanup is unconfirmed",
+                            )
+                        })
+                        .and_then(|result| result);
+                    (report, terminals)
                 });
+                let chet_stopped = self.chet.stop().is_ok();
                 let browser_actor = |member: super::receipt::AgentIdentity| ActorRef {
                     group_id: member.group_id,
                     actor_id: member.actor_id,
@@ -620,7 +690,7 @@ impl Backend {
                     }
                 };
                 Ok(
-                    json!({"stopped":stopped,"unconfirmed":unconfirmed,"browsers_stopped":browser_error.is_none(),"browser_error":browser_error}),
+                    json!({"chet_stopped":chet_stopped,"stopped":stopped,"unconfirmed":unconfirmed,"browsers_stopped":browser_error.is_none(),"browser_error":browser_error,"group_terminals":group_terminals?}),
                 )
             }
             Mutation::Submit {
@@ -646,21 +716,7 @@ impl Backend {
                     };
                 };
                 let started = AtomicBool::new(false);
-                if let Some(OwnerIdentity::DeepSeek { generation }) = &verified_owner {
-                    if events.len() != 1 {
-                        return Err(Failure::new(
-                            "invalid_input",
-                            "DeepSeek executes one event per operation",
-                        ));
-                    }
-                    let event = events.first().ok_or_else(|| {
-                        Failure::new("invalid_input", "DeepSeek needs one source event")
-                    })?;
-                    let result = deepseek_runtime::deliver_prepared(
-                        home, &group, &actor, generation, event, &text, &cancelled, &started,
-                    );
-                    Ok(result.owner_result(started.load(Ordering::Acquire)))
-                } else if let Some(OwnerIdentity::Managed {
+                if let Some(OwnerIdentity::Managed {
                     generation: Some(generation),
                 }) = &verified_owner
                 {
@@ -922,7 +978,6 @@ impl Backend {
             cancelled.store(true, Ordering::Release);
         }
         local_headless::stop(&actor.group_id, &actor.actor_id).map_err(io_failure)?;
-        deepseek_runtime::stop_confirmed(&actor.group_id, &actor.actor_id).map_err(io_failure)?;
         match cccc_runtime::stop(&actor.group_id, &actor.actor_id) {
             Ok(_) | Err(cccc_runtime::RuntimeError::NotFound(_, _)) => {}
             Err(error) => return Err(runtime_failure(error)),
@@ -953,6 +1008,10 @@ impl Backend {
             .map_err(|_| poisoned())?
             .remove(&key(actor));
         self.environments
+            .lock()
+            .map_err(|_| poisoned())?
+            .remove(&key(actor));
+        self.resume_settings
             .lock()
             .map_err(|_| poisoned())?
             .remove(&key(actor));
@@ -1118,7 +1177,10 @@ impl Backend {
     }
 
     pub(super) fn is_empty(&self) -> Result<bool, Failure> {
-        Ok(self.actors.lock().map_err(|_| poisoned())?.is_empty() && self.browsers.is_empty()?)
+        Ok(self.chet.state() == super::protocol::ChetState::Empty
+            && self.actors.lock().map_err(|_| poisoned())?.is_empty()
+            && self.browsers.is_empty()?
+            && self.group_terminals.is_empty()?)
     }
 
     pub(super) fn accepting_starts(&self) -> bool {
@@ -1129,7 +1191,7 @@ impl Backend {
         if !self.is_empty()? {
             return Err(Failure::new(
                 "owner_not_empty",
-                "owner still holds member resources",
+                "session owner still holds resources",
             ));
         }
         self.stopping.store(true, Ordering::Release);
@@ -1142,6 +1204,14 @@ impl Backend {
             .ok()?
             .get(&(group.into(), actor.into()))
             .cloned()
+    }
+
+    pub(super) fn resume_setting(&self, group: &str, actor: &str) -> Option<bool> {
+        self.resume_settings
+            .lock()
+            .ok()?
+            .get(&(group.into(), actor.into()))
+            .copied()
     }
 
     pub(super) fn read_terminal(
@@ -1244,17 +1314,7 @@ fn snapshot(actor: &ActorRef) -> Result<ActorSnapshot, Failure> {
             Err(cccc_runtime::RuntimeError::NotFound(_, _)) => (None, None),
             Err(error) => return Err(runtime_failure(error)),
         };
-    let workspace = local_headless::registered_workspace(group, id)
-        .or_else(|| deepseek_runtime::registered_workspace(group, id))
-        .map(|(_, workspace)| workspace);
-    let deepseek_turn = owner.as_ref().and_then(|owner| match &owner.identity {
-        actor_runtime::OwnerIdentity::DeepSeek { generation }
-            if owner.state == actor_runtime::OwnerState::Running =>
-        {
-            deepseek_runtime::owned_turn(group, id, &actor.actor_created_at, generation)
-        }
-        _ => None,
-    });
+    let workspace = local_headless::registered_workspace(group, id).map(|(_, workspace)| workspace);
     Ok(ActorSnapshot {
         actor: ActorRef {
             generation,
@@ -1267,7 +1327,7 @@ fn snapshot(actor: &ActorRef) -> Result<ActorSnapshot, Failure> {
         terminal,
         terminal_program_status,
         managed_status: local_headless::status(group, id),
-        deepseek_turn,
+        deepseek_turn: None,
         provider_exited: false,
         workspace,
         structured: local_headless::structured_state(group, id),
@@ -1650,6 +1710,7 @@ mod tests {
                         group: group.clone(),
                         actor: configured,
                         host_environment: Default::default(),
+                        resume: None,
                     }),
                 })
                 .expect("reserve selected managed path");

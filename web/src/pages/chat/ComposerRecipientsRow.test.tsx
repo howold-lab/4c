@@ -5,6 +5,38 @@ import { expect, it, vi } from "vite-plus/test";
 import { ComposerRecipientsRow } from "./ComposerRecipientsRow";
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
+it("distinguishes a local agent named like a remote ID and addresses each by its own ID", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const select = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        <ComposerRecipientsRow
+          isDark={false}
+          isSmallScreen={false}
+          selectedGroupId="g"
+          busy=""
+          actors={[{ id: "bob-dev", title: "dev", runtime: "codex" }]}
+          sharedPeople={[{ handle: "alice", name: "Alice", removed: false }]}
+          sharedAgents={[{ handle: "alice", id: "dev", title: "", enabled: true }]}
+          toTokens={[]}
+          onToggleRecipient={select}
+          onClearRecipients={vi.fn()}
+        />,
+      ),
+    );
+    for (const id of ["dev", "bob-dev"]) {
+      const target = Array.from(host.querySelectorAll("button")).find((b) => b.textContent === id);
+      await act(async () => target!.click());
+      expect(select).toHaveBeenLastCalledWith(id);
+    }
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it.each([true, false])(
   "dismisses recipient details without relying on a blur (%s)",
   async (isSmallScreen) => {

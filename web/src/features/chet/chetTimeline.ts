@@ -54,6 +54,10 @@ export type ChetRequestItem = {
   resultAt: string;
   /** The outcome is shown with a later request that finished in the same turn. */
   outcomeShownLater: boolean;
+  /** This request's confirmed terminal history record, when it has one. */
+  resultId?: string;
+  /** Every result record whose answer this request shows: one turn can answer several. */
+  shownResultIds?: string[];
   notStartedReason: string;
   /** History shows what followed this request, but not the request itself yet. */
   sourceMissing: boolean;
@@ -101,6 +105,8 @@ const TERMINAL: Record<string, ChetRequestState> = {
   completed: "completed",
   failed: "failed",
   cancelled: "cancelled",
+  canceled: "cancelled",
+  interrupted: "cancelled",
   result_too_large: "too_large",
 };
 
@@ -190,7 +196,7 @@ export function buildChetTimeline(
     string,
     { record: Extract<ChetRecord, { kind: "result" }>; index: number }
   >();
-  const notStarted = new Map<string, { reason: string; index: number }>();
+  const notStarted = new Map<string, { id: string; reason: string; index: number }>();
   records.forEach((record, index) => {
     if (isRequestRecord(record)) {
       if (!sources.has(record.id)) sources.set(record.id, { record, index });
@@ -206,6 +212,7 @@ export function buildChetTimeline(
     } else if (record.kind === "not_started") {
       if (!notStarted.has(record.input_id)) {
         notStarted.set(record.input_id, {
+          id: record.id,
           reason: record.wait_expired === true ? "wait_expired" : record.reason,
           index,
         });
@@ -218,6 +225,7 @@ export function buildChetTimeline(
   const requestItem = (id: string, source: RequestRecord | null): ChetRequestItem => {
     const result = results.get(id)?.record;
     const reason = notStarted.get(id)?.reason;
+    const resultId = result?.id ?? notStarted.get(id)?.id;
     const live = result || reason !== undefined ? null : liveState(id, view);
     const message = groupMessages.get(id) ?? null;
     // Status cannot rule out work it was never given, so it says nothing about a waiting input.
@@ -269,6 +277,7 @@ export function buildChetTimeline(
       outcome: result?.outcome || null,
       resultAt: result?.created_at || "",
       outcomeShownLater: false,
+      ...(resultId ? { resultId } : {}),
       notStartedReason: reason || "",
       sourceMissing: !source,
       group: source?.kind === "group_input" ? { input: source.input, message } : null,
@@ -374,13 +383,56 @@ export function buildChetTimeline(
       lastForTurn.set(`${item.outcome.generation}\n${item.outcome.turn_id}`, index);
     }
   });
+  const resultsForTurn = new Map<string, string[]>();
+  items.forEach((item) => {
+    if (item.kind !== "request" || !item.outcome || !item.resultId) return;
+    const key = `${item.outcome.generation}\n${item.outcome.turn_id}`;
+    resultsForTurn.set(key, [...(resultsForTurn.get(key) ?? []), item.resultId]);
+  });
   items.forEach((item, index) => {
     if (item.kind !== "request" || !item.outcome) return;
     const key = `${item.outcome.generation}\n${item.outcome.turn_id}`;
     if (lastForTurn.get(key) !== index) item.outcomeShownLater = true;
+    else item.shownResultIds = resultsForTurn.get(key) ?? [];
   });
 
   return orderTranscriptRuns(items);
+}
+
+/**
+ * The one Group a shown answer belongs to: every request the turn answered is a message
+ * from that Group whose source can still be read. Otherwise null, and the reader chooses.
+ * The context a typed request carries follows the page, so it never names a target.
+ * A turn writes its results one after another, so with earlier pages unread only the turn
+ * at the start of the loaded history can have requests on them: that one is not named.
+ */
+export function answerGroupId(
+  items: readonly ChetTimelineItem[],
+  item: ChetRequestItem,
+  hasOlder = false,
+): string | null {
+  if (!item.outcome) return null;
+  const key = `${item.outcome.generation}\n${item.outcome.turn_id}`;
+  const first = items[0];
+  if (
+    hasOlder &&
+    first?.kind === "request" &&
+    first.outcome &&
+    `${first.outcome.generation}\n${first.outcome.turn_id}` === key
+  )
+    return null;
+  let groupId: string | null = null;
+  for (const other of items) {
+    if (other.kind !== "request" || !other.outcome) continue;
+    if (`${other.outcome.generation}\n${other.outcome.turn_id}` !== key) continue;
+    const id =
+      other.source === "group" && other.group?.message?.status === "available"
+        ? other.group.input.group_id
+        : "";
+    if (!id || (groupId !== null && id !== groupId)) return null;
+    groupId = id;
+  }
+  return groupId;
 }
 
 /**
@@ -410,14 +462,25 @@ function orderTranscriptRuns(items: ChetTimelineItem[]): ChetTimelineItem[] {
   return ordered;
 }
 
-/** The call's turns that history does not hold yet; a saved turn shows once, from history. */
-export function unsavedLiveTurns(
+/**
+ * Turns the host confirmed it saved to Chet's history but the loaded history does not show yet,
+ * so Chet's conversation holds only its own record. Only a turn spoken with Chet is saved: a line
+ * still being spoken, one spoken with a member, or one whose saving is unconfirmed stays in the
+ * call's own transcript. A saved turn shows once, from history, as soon as history has it.
+ */
+export function savedTurnsNotYetLoaded(
   items: readonly ChetTimelineItem[],
   turns: readonly VoiceConversationTurn[],
 ): readonly VoiceConversationTurn[] {
   if (!turns.length) return turns;
-  const saved = new Set(items.filter((item) => item.kind === "transcript").map((item) => item.id));
-  return turns.filter((turn) => !turn.callId || !saved.has(`${turn.callId}\n${turn.id}`));
+  const loaded = new Set(items.filter((item) => item.kind === "transcript").map((item) => item.id));
+  return turns.filter(
+    (turn) =>
+      Boolean(turn.callId) &&
+      turn.final &&
+      turn.save === "saved" &&
+      !loaded.has(`${turn.callId}\n${turn.id}`),
+  );
 }
 
 /** Requests that live status may still change. */

@@ -11,8 +11,8 @@ function makeBucket(overrides?: Partial<StreamingChatBucket>): StreamingChatBuck
     streamingEvents: [],
     streamingTextByStreamId: {},
     streamingActivitiesByStreamId: {},
-    replySessionsByPendingEventId: {},
-    pendingEventIdByStreamId: {},
+    replySessionsByKey: {},
+    replySessionKeyByStreamId: {},
     ...overrides,
   };
 }
@@ -32,8 +32,8 @@ describe("removeStreamingEventPatch", () => {
           },
         ],
       },
-      replySessionsByPendingEventId: {
-        "evt-1": {
+      replySessionsByKey: {
+        "coder:evt-1": {
           pendingEventId: "evt-1",
           actorId: "coder",
           currentStreamId: "s-stale",
@@ -41,7 +41,7 @@ describe("removeStreamingEventPatch", () => {
           updatedAt: Date.parse("2026-04-06T08:00:00.000Z"),
         },
       },
-      pendingEventIdByStreamId: { "s-stale": "evt-1" },
+      replySessionKeyByStreamId: { "s-stale": "coder:evt-1" },
     });
 
     const patch = removeStreamingEventPatch(bucket, "s-stale");
@@ -49,7 +49,7 @@ describe("removeStreamingEventPatch", () => {
     expect(patch).not.toBeNull();
     expect(patch?.streamingTextByStreamId || {}).not.toHaveProperty("s-stale");
     expect(patch?.streamingActivitiesByStreamId || {}).not.toHaveProperty("s-stale");
-    expect(patch?.pendingEventIdByStreamId || {}).not.toHaveProperty("s-stale");
-    expect(patch?.replySessionsByPendingEventId || {}).not.toHaveProperty("evt-1");
+    expect(patch?.replySessionKeyByStreamId || {}).not.toHaveProperty("s-stale");
+    expect(patch?.replySessionsByKey || {}).not.toHaveProperty("coder:evt-1");
   });
 });

@@ -37,6 +37,7 @@ impl AnalystSnapshot {
 
 impl AnalystRuntime {
     pub(super) fn new(
+        profile_home: Option<HomeLayout>,
         workdir: PathBuf,
         analyst: CodexVoiceAnalyst,
         launch_runtime: ResolvedAgentRuntime,
@@ -45,15 +46,17 @@ impl AnalystRuntime {
         warning: String,
     ) -> Self {
         Self {
+            profile_home,
             workdir,
             analyst: Arc::new(analyst),
             launch_runtime,
             provider_workspace_path,
-            terminal_gate: Mutex::new(()),
+            terminal: Default::default(),
             terminal_retired: AtomicBool::new(false),
             chet_live: StdMutex::new(std::collections::HashMap::new()),
             chet_voice: StdMutex::new(std::collections::HashMap::new()),
             chet_writer: StdMutex::new(None),
+            chet_history_task: StdMutex::new(None),
             snapshot: StdMutex::new(AnalystSnapshot {
                 phase: phase.to_owned(),
                 last_result: String::new(),
@@ -68,7 +71,7 @@ impl AnalystRuntime {
     }
 
     pub(super) fn reusable_for_call(&self) -> bool {
-        if self.terminal_retired.load(Ordering::Acquire) {
+        if self.terminal_retired.load(Ordering::Acquire) || self.analyst.disconnected() {
             return false;
         }
         self.snapshot
@@ -77,8 +80,31 @@ impl AnalystRuntime {
             .reusable_for_call()
     }
 
+    /// Shared Profiles can change outside Chet's own settings transaction.
+    /// Check resolved launch inputs, including private values (a secret-only
+    /// change need not advance the Profile revision). Never start a provider.
+    pub(crate) fn restart_required(&self) -> bool {
+        let Some(home) = &self.profile_home else {
+            return false;
+        };
+        let current = cccc_core::codex_voice_settings::load(home).and_then(|settings| {
+            cccc_core::codex_voice_settings::resolve_existing(home, &settings, &Default::default())
+        });
+        !current.is_ok_and(|runtime| self.matches_launch(runtime.fingerprint()))
+    }
+
+    pub(super) fn require_current_profile(&self) -> Result<(), chet_lifecycle::ChetAdmissionGate> {
+        if self.restart_required() {
+            return Err(chet_lifecycle::ChetAdmissionGate::RestartRequired);
+        }
+        Ok(())
+    }
+
     pub(super) fn matches_launch(&self, fingerprint: [u8; 32]) -> bool {
-        self.launch_runtime.fingerprint() == fingerprint
+        self.analyst.held_launch().map_or_else(
+            || self.launch_runtime.fingerprint(),
+            |held| held.fingerprint,
+        ) == fingerprint
     }
 
     pub(super) fn launch_runtime(&self) -> ResolvedAgentRuntime {
@@ -88,6 +114,7 @@ impl AnalystRuntime {
     pub(super) fn resume_target(&self) -> super::persistence::ResumeTarget {
         super::persistence::ResumeTarget {
             thread_id: self.analyst.thread_id().to_owned(),
+            identity: self.analyst.held_launch().map(|held| held.identity.clone()),
             provider_workspace_path: self.provider_workspace_path.clone(),
         }
     }
@@ -98,7 +125,7 @@ impl AnalystRuntime {
 
     /// Observe the provider's request before passing it to the existing
     /// admission path. Failing to record must not block the live Voice call.
-    pub(crate) fn record_voice_delegation(
+    pub(crate) async fn record_voice_delegation(
         &self,
         provider: cccc_contracts::codex_voice::VoiceProvider,
         call_id: &str,
@@ -111,6 +138,11 @@ impl AnalystRuntime {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .insert(key.clone(), id);
+        }
+        if self.analyst.is_managed()
+            && let chet_events::HistoryCommand::Voice { key, delegation } = command
+        {
+            return self.analyst.record_voice(key, delegation).await.is_ok();
         }
         self.chet_writer
             .lock()
@@ -125,6 +157,7 @@ impl AnalystRuntime {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         AnalystInfo {
+            runtime: self.launch_runtime.runtime,
             generation: self.analyst.generation().to_owned(),
             tui_ready: self.analyst.tui_ready(),
             phase: snapshot.phase.clone(),

@@ -1,8 +1,8 @@
 /* Preview motion: one short, quiet curve for surfaces that open and close. The pixel style
    moves in whole steps (lcdMotion.css) and takes none of this. */
 :root[data-ui-style="preview"] {
-  --preview-motion-fast: 180ms;
-  --preview-ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --preview-motion-fast: var(--motion-duration-base);
+  --preview-ease-out: var(--motion-ease-decelerate);
 }
 
 /* The side panel (Files, Presentation, resources) opens by growing from the edge and closes
@@ -29,7 +29,7 @@
   overflow: hidden;
   border-left: 1px solid var(--glass-border-subtle);
   background: var(--color-bg-secondary);
-  animation: preview-side-panel-out 160ms var(--preview-ease-out) forwards;
+  animation: preview-side-panel-out var(--motion-duration-fast) var(--preview-ease-out) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

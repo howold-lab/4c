@@ -1,11 +1,13 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useGroupStore, useUIStore, useModalStore, selectChatBucketState } from "../stores";
+import { useTerminalPaneLimit } from "../stores/terminalPaneLimit";
 import { requestWorkspaceNavigation } from "../stores/workspaceNavigation";
-import { groupMessagesVisible } from "../stores/useUIStore";
+import { getChatSession, groupMessagesVisible } from "../stores/useUIStore";
 import type { Actor } from "../types";
 import { useShortTouchViewport } from "./useShortTouchViewport";
 import { isLiveChatBottom } from "./chat/chatScrollFocus";
 import { useTypeToFocusComposer } from "./chat/useTypeToFocusComposer";
+import { isCurrentWorkAreaPosition, type WorkAreaPosition } from "./workAreaPosition";
 
 export function isChatViewportAtBottom(
   scrollHeight: number,
@@ -29,7 +31,7 @@ type UseAppTabStateOptions = {
 export type CreatedNativeActorNavigation = {
   groupId: string;
   actorId: string;
-  activeTab: string;
+  origin: WorkAreaPosition;
   runtime: "chatgpt_dots" | "grok_web_model";
 };
 
@@ -65,6 +67,11 @@ export function useAppTabState({
   const actorsRef = useRef<Actor[]>([]);
 
   const messagesVisible = useUIStore((state) => groupMessagesVisible(selectedGroupId, state));
+  const { workView, mobileSurface, terminalPage } = useUIStore((state) =>
+    getChatSession(selectedGroupId, state.chatSessions),
+  );
+  const revealNonce = useUIStore((state) => state.terminalRevealNonce);
+  const paneLimit = useTerminalPaneLimit();
   useTypeToFocusComposer(selectedGroupId, composerRef);
 
   // Creation modals unmount before delayed Actor hydration; this app-level owner remains.
@@ -73,10 +80,7 @@ export function useAppTabState({
     const visit = pending.current;
     if (!visit) return;
     const group = useGroupStore.getState();
-    if (
-      group.selectedGroupId !== visit.groupId ||
-      useUIStore.getState().activeTab !== visit.activeTab
-    ) {
+    if (group.selectedGroupId !== visit.groupId || !isCurrentWorkAreaPosition(visit.origin)) {
       pending.current = null;
       return;
     }
@@ -88,15 +92,14 @@ export function useAppTabState({
       const currentGroup = useGroupStore.getState();
       if (
         currentGroup.selectedGroupId !== visit.groupId ||
-        useUIStore.getState().activeTab !== visit.activeTab
+        !isCurrentWorkAreaPosition(visit.origin)
       )
         return;
       const currentActor = currentGroup.actors.find(
         (item) => item.id === visit.actorId && item.runtime === visit.runtime,
       );
       if (!currentActor) return;
-      useUIStore.getState().setActiveTab(visit.actorId);
-      useUIStore.getState().setChatMobileSurface(visit.groupId, "messages");
+      useUIStore.getState().revealTerminal(visit.groupId, visit.actorId);
       if (visit.runtime === "grok_web_model")
         useModalStore.getState().openActorEditor(currentActor, "chatgpt");
     });
@@ -104,7 +107,16 @@ export function useAppTabState({
 
   useEffect(() => {
     openCreatedNativeActor();
-  }, [runtimeActors, selectedGroupId, activeTab, openCreatedNativeActor]);
+  }, [
+    runtimeActors,
+    selectedGroupId,
+    workView,
+    mobileSurface,
+    terminalPage,
+    revealNonce,
+    paneLimit,
+    openCreatedNativeActor,
+  ]);
 
   const onNativeActorCreated = React.useCallback(
     (visit: CreatedNativeActorNavigation) => {
@@ -146,7 +158,9 @@ export function useAppTabState({
 
   // Arriving at the messages on a wide screen puts the focus in the composer.
   // A viewport change alone, such as turning a phone, moves nobody's focus,
-  // and dialogs, search and its return targets keep their focus.
+  // and dialogs, search and its return targets keep their focus: closing Chet
+  // gives the focus back to its sidebar entry, or to the voice panel opened in
+  // its place, which is a dialog but not a modal one.
   const wideScreenRef = useRef(false);
   useLayoutEffect(() => {
     wideScreenRef.current = !isSmallScreen && !shortTouchViewport;
@@ -155,7 +169,7 @@ export function useAppTabState({
     if (!messagesVisible || !wideScreenRef.current) return;
     const frame = requestAnimationFrame(() => {
       const keepFocus = document.activeElement?.closest(
-        '[aria-modal="true"], [data-message-search], [data-message-search-trigger], [data-group-header-menu]',
+        '[role="dialog"], [aria-modal="true"], [data-message-search], [data-message-search-trigger], [data-group-header-menu], [data-chet-dock-entry]',
       );
       if (keepFocus) return;
       composerRef.current?.focus();

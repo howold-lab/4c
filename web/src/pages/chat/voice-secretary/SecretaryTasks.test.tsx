@@ -227,7 +227,7 @@ describe("Group-owned secretary task controls", () => {
     expect(host.textContent).toContain("voiceSettings.phases.cancelled");
     expect(mocks.retry).not.toHaveBeenCalled();
   });
-  it("uses one history control and preserves a chosen completed task when newer work appears", async () => {
+  it("omits the redundant workspace header row and preserves a selected task when newer work appears", async () => {
     const older: SecretaryTaskSummary = {
       ...task,
       task_id: "older",
@@ -237,22 +237,22 @@ describe("Group-owned secretary task controls", () => {
     };
     mocks.fetch.mockResolvedValue(response([task, older]));
     await act(async () =>
+      root.render(<SecretaryTasks groupId="A" groupTitle="cccc" active isDark={false} workspace />),
+    );
+    expect(host.querySelector("h3")).toBeNull();
+    expect(button("voiceSettings.recentTasks")).toBeUndefined();
+    expect(host.querySelector("[data-secretary-runtime]")).not.toBeNull();
+    await act(async () =>
       root.render(
-        <SecretaryTasks groupId="A" active isDark={false} workspace initialTaskId="a-task" />,
+        <SecretaryTasks groupId="A" active isDark={false} workspace initialTaskId="older" />,
       ),
     );
-    await act(async () => button("voiceSettings.recentTasks").click());
-    const choices = host.querySelectorAll<HTMLButtonElement>("ul button");
-    expect(choices).toHaveLength(2);
-    expect(choices[1].textContent).toContain("Earlier question");
-    expect(choices[1].querySelector("time")?.dateTime).toBe(older.created_at);
-    await act(async () => choices[1].click());
-    expect(host.querySelector("ul")).toBeNull();
-    expect(document.activeElement).toBe(button("voiceSettings.recentTasks"));
+    expect(host.querySelector("[data-secretary-stage] h4")?.textContent).toBe("Earlier question");
     mocks.fetch.mockResolvedValue(response([{ ...task, task_id: "new", phase: "running" }, older]));
     await act(async () => vi.advanceTimersByTime(2000));
     expect(host.querySelector("[data-secretary-stage] h4")?.textContent).toBe("Earlier question");
-    expect(host.querySelector('[role="combobox"]')).toBeNull();
+    await act(async () => button("voiceSettings.resident.backToSecretary").click());
+    expect(host.querySelector("[data-secretary-runtime]")).not.toBeNull();
     expect(mocks.cancel).not.toHaveBeenCalled();
   });
   it("does not apply an old action after navigating A to B to A", async () => {
@@ -418,44 +418,123 @@ describe("secretary task status line", () => {
     host.remove();
   });
 
-  it("keeps the line to the requested kinds and shows the next problem without expanding", async () => {
+  it("keeps routine failures collapsed into one action row, expands only when user input is needed, and scopes by document", async () => {
+    const onAttention = vi.fn();
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      result: {
+        configured: true,
+        ready: true,
+        readiness_code: null,
+        readiness_error: null,
+        unprocessed_document_sources: 5,
+        tasks: [
+          { ...task, task_id: "ask-task", preview: "Ask input", phase: "running" },
+          {
+            ...task,
+            task_id: "doc-failed",
+            preview: "Doc input",
+            phase: "failed",
+            diagnostic: "Document lock was lost",
+            target: { ...task.target, kind: "document", document_path: "voice/finance.md" },
+          },
+          {
+            ...task,
+            task_id: "doc-done",
+            preview: "Done input",
+            phase: "done",
+            target: { ...task.target, kind: "document", document_path: "voice/clean.md" },
+          },
+        ],
+      },
+    });
+    const docs = [
+      {
+        document_id: "d1",
+        document_path: "voice/finance.md",
+        title: "Finance",
+        content: "",
+        status: "active",
+      },
+      {
+        document_id: "d2",
+        document_path: "voice/clean.md",
+        title: "Clean",
+        content: "",
+        status: "active",
+      },
+    ];
+    await act(async () =>
+      root.render(
+        <SecretaryTasks
+          groupId="A"
+          active
+          isDark={false}
+          kinds={["document"]}
+          documents={docs}
+          documentPath="voice/finance.md"
+          onAttentionDocumentsChange={onAttention}
+        />,
+      ),
+    );
+    expect(onAttention).toHaveBeenLastCalledWith(new Set(["voice/finance.md"]));
+    expect(host.textContent).toContain("voiceSettings.sourcesUnprocessed");
+    expect(host.textContent).not.toContain("Ask input");
+    // 普通失败默认收起，不直接摊开报错代码框与重复的「重新发起任务」按钮
+    const visibleBefore = Array.from(host.querySelectorAll("details")).filter(
+      (details) => !details.closest("[hidden]"),
+    );
+    expect(visibleBefore).toHaveLength(0);
+    const toggle = host.querySelector<HTMLButtonElement>("[data-secretary-tasks-toggle]")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const visibleAfter = Array.from(host.querySelectorAll("details")).filter(
+      (details) => !details.closest("[hidden]"),
+    );
+    expect(visibleAfter).toHaveLength(1);
+    expect(visibleAfter[0].textContent).toContain("Finance");
+    expect(visibleAfter[0].textContent).not.toContain("finance.md");
+    expect(visibleAfter[0].textContent).toContain("Document lock was lost");
+
+    // 切到正常文档时，不串入其他文档的未写入提示与报错
+    await act(async () =>
+      root.render(
+        <SecretaryTasks
+          groupId="A"
+          active
+          isDark={false}
+          kinds={["document"]}
+          documents={docs}
+          documentPath="voice/clean.md"
+          onAttentionDocumentsChange={onAttention}
+        />,
+      ),
+    );
+    expect(host.textContent).not.toContain("voiceSettings.sourcesUnprocessed");
+    expect(host.textContent).toContain("voiceSettings.taskLine.recent");
+  });
+
+  it("auto-expands inline when a document task requires user clarification", async () => {
     mocks.fetch.mockResolvedValue(
       response([
-        { ...task, task_id: "ask-task", preview: "Ask input", phase: "running" },
         {
           ...task,
-          task_id: "doc-failed",
-          preview: "Doc input",
-          phase: "failed",
-          diagnostic: "Document lock was lost",
+          task_id: "doc-clarify",
+          preview: "Clarify input",
+          phase: "needs_user",
           target: { ...task.target, kind: "document", document_path: "notes.md" },
-        },
-        {
-          ...task,
-          task_id: "doc-done",
-          preview: "Done input",
-          phase: "done",
-          target: { ...task.target, kind: "document", document_path: "done.md" },
         },
       ]),
     );
     await act(async () =>
       root.render(<SecretaryTasks groupId="A" active isDark={false} kinds={["document"]} />),
     );
-    const line = host.querySelector<HTMLButtonElement>("[data-secretary-tasks] > button")!;
-    expect(line.textContent).toContain("voiceSettings.taskLine.attention");
-    expect(line.getAttribute("aria-expanded")).toBe("false");
-    expect(host.textContent).not.toContain("Ask input");
     const visible = Array.from(host.querySelectorAll("details")).filter(
       (details) => !details.closest("[hidden]"),
     );
     expect(visible).toHaveLength(1);
     expect(visible[0].open).toBe(true);
-    expect(visible[0].textContent).toContain("Document lock was lost");
-    expect(host.querySelectorAll("details")).toHaveLength(2);
-    await act(async () => line.click());
-    expect(line.getAttribute("aria-expanded")).toBe("true");
-    expect(host.querySelectorAll("details")).toHaveLength(2);
   });
 });
 

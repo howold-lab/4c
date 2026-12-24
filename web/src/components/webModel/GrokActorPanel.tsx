@@ -4,6 +4,7 @@ import * as api from "../../services/api";
 import type { GrokActorState } from "../../services/api";
 import { formatMessageTimestamp } from "../../utils/time";
 import { Button } from "../ui/button";
+import { buttonVariants } from "../ui/button-variants";
 import { inputClass } from "../modals/settings/types";
 import {
   ActiveTurnAge,
@@ -25,7 +26,6 @@ type Props = {
   setup?: boolean;
   targetDirty?: boolean;
   targetEditor?: (state: GrokActorState | null, locked: boolean) => ReactNode;
-  onExpand?: () => void;
   onSettings?: () => void;
   onOpenSharedSettings?: () => void;
   onStateChange?: (state: GrokActorState | null) => void;
@@ -53,7 +53,6 @@ function Panel({
   setup = false,
   targetDirty = false,
   targetEditor,
-  onExpand,
   onSettings,
   onOpenSharedSettings,
   onStateChange,
@@ -183,7 +182,7 @@ function Panel({
       href={state.bot_url}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex h-9 shrink-0 items-center rounded-lg border border-[var(--glass-border-subtle)] px-3 text-[var(--color-text-secondary)] hover:bg-[var(--glass-tab-bg)] focus-visible:outline-2"
+      className={buttonVariants({ variant: "outline", className: "shrink-0" })}
     >
       {t("grokWebhook.openBot")} ↗
     </a>
@@ -319,11 +318,6 @@ function Panel({
           )}
         </div>
         <div className="flex flex-wrap gap-2">
-          {compact && onExpand && (
-            <Button variant="outline" onClick={onExpand}>
-              {t("dotsActor.openDetails")}
-            </Button>
-          )}
           {!setup &&
             !readOnly &&
             onSettings &&

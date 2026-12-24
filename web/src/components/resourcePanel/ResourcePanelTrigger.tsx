@@ -9,9 +9,8 @@ const triggerClass =
   "flex h-8 pointer-coarse:h-10 shrink-0 items-center justify-center gap-1 rounded-md px-2 text-sm font-medium tabular-nums hover:bg-[var(--glass-tab-bg)] focus-visible:outline-2 focus-visible:outline-offset-2";
 
 /**
- * Header rail entry: how many resources are open, and the one way to show or hide the panel.
- * It stays with no tab open, dimmed, and opens the empty panel that the next attachment opens
- * in.
+ * 顶栏右侧资源面板开关：按需显示，仅在有已打开的资源标签页或面板当前已展开时出现，
+ * 平时无资源时不占据顶栏位置。
  */
 export function ResourcePanelTrigger({
   ref,
@@ -27,6 +26,7 @@ export function ResourcePanelTrigger({
 }) {
   const { t } = useTranslation("chat");
   const open = useGroupResourcePanel(groupId).tabs.length;
+  if (!shown && open === 0) return null;
   const label = shown
     ? t(open ? "resourcePanel.hide" : "resourcePanel.hideEmpty")
     : open
@@ -45,9 +45,7 @@ export function ResourcePanelTrigger({
         triggerClass,
         shown
           ? "bg-[var(--color-bg-primary)] text-[var(--color-text-primary)] ring-1 ring-inset ring-[var(--glass-tab-border-active)]"
-          : open
-            ? "text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]"
-            : "text-[var(--color-text-tertiary)] opacity-60 hover:text-[var(--color-text-primary)] hover:opacity-100",
+          : "text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]",
       )}
     >
       <LcdIcon icon={AppWindow} glyph="app-windows" className="h-[18px] w-[18px]" />

@@ -73,16 +73,27 @@ pub(super) async fn route(
     if args.contains_key("reviewed_body") {
         return Err("invalid_args: reviewed_body requires a local CCCC workspace".into());
     }
+    let parent_read = name == "cccc_task" && crate::mapping::validate_task_args(args)?;
     let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
     let response =
         cccc_client::session_node::call(&saved, &source.source_id, &source.revision, request)
             .await
             .map_err(|error| format!("Remote-session tool failed: {error}"))?;
-    response
+    checked_result(&response, parent_read).map(Some)
+}
+
+fn checked_result(response: &Value, parent_read: bool) -> Result<Value, ToolCallError> {
+    let result = response
         .get("result")
-        .cloned()
-        .map(Some)
-        .ok_or_else(|| "Remote-session tool returned no result".into())
+        .ok_or("Remote-session tool returned no result")?;
+    // The Hub already projected the reply. A missing field is different from an explicit null.
+    if parent_read
+        && result["isError"] != true
+        && result.pointer("/structuredContent/parent").is_none()
+    {
+        return Err(crate::task_summary::MISSING_PARENT_FIELD.into());
+    }
+    Ok(result.clone())
 }
 
 pub(super) fn append_memberships(
@@ -240,6 +251,26 @@ mod tests {
     use super::*;
     use cccc_core::local_sessions::NativeSession;
 
+    #[test]
+    fn remote_parent_read_preserves_errors_and_requires_a_field_on_success() {
+        let old = json!({"result":{"structuredContent":{"task":{"id":"T001"}}}});
+        assert_eq!(
+            checked_result(&old, false).expect("ordinary read"),
+            old["result"]
+        );
+        assert!(checked_result(&old, true).is_err());
+        for result in [
+            json!({"isError":true,"content":[{"type":"text","text":"access denied"}]}),
+            json!({"structuredContent":{"task":{"id":"T001"},"parent":null}}),
+            json!({"structuredContent":{"task":{"id":"T002"},"parent":{"id":"T001"}}}),
+        ] {
+            assert_eq!(
+                checked_result(&json!({"result":result}), true).expect("Hub reply"),
+                result
+            );
+        }
+    }
+
     fn fixture_source(home: &HomeLayout) -> NativeSession {
         NativeSession {
             source_id: "codex:thread".into(),
@@ -329,8 +360,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn opencode_remote_memberships_require_its_registered_backend() {
+    fn opencode_membership() -> (tempfile::TempDir, HomeLayout, NativeSession) {
         use cccc_contracts::session_node::{SessionNodeEndpoint, SessionNodeMembership};
         use cccc_core::session_nodes::{self, ClientDescriptor};
 
@@ -358,7 +388,7 @@ mod tests {
             memberships: vec![SessionNodeMembership {
                 hub_id: "hub".into(),
                 source_id: source.source_id.clone(),
-                source_revision: source.revision,
+                source_revision: source.revision.clone(),
                 group_id: "g_device".into(),
                 group_title: "Device Group".into(),
                 actor_id: "member".into(),
@@ -369,6 +399,30 @@ mod tests {
             }],
         };
         session_nodes::set_client(&home, &client).expect("connector state");
+        (temp, home, source)
+    }
+
+    #[tokio::test]
+    async fn a_move_with_edits_is_rejected_before_contacting_the_hub() {
+        let (_temp, home, source) = opencode_membership();
+        let args = json!({"group_id":"g_device","action":"move","task_id":"T001",
+            "status":"done","outcome":"B failed"});
+        let error = route(
+            &home,
+            &source,
+            Some("hub"),
+            "cccc_task",
+            args.as_object().expect("args"),
+        )
+        .await
+        .expect_err("local validation");
+        assert_eq!(error.code, "invalid_args");
+        assert!(error.message.starts_with("move changes status only."));
+    }
+
+    #[test]
+    fn opencode_remote_memberships_require_its_registered_backend() {
+        let (_temp, home, source) = opencode_membership();
         let mut listing = json!({"self_memberships":[{"group_id":"g_local"}]});
         let local = listing.clone();
         let other_backend = NativeHost {

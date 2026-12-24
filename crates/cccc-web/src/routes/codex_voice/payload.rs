@@ -2,19 +2,26 @@ use crate::codex_voice::{AnalystInfo, SessionInfo};
 use serde_json::{Value, json};
 
 pub(super) fn info_value(info: SessionInfo) -> Value {
-    json!({
+    let mut value = json!({
         "provider":info.provider,
         "generation":info.generation,
         "analyst_generation":info.analyst_generation,
         "mode":info.mode,
         "voice":info.voice,
         "connected":info.connected,
-    })
+        "transport":if info.bridged { "bridge" } else { "webrtc" },
+    });
+    if let Some((target, revision)) = info.target {
+        value["target"] = json!(target);
+        value["target_revision"] = json!(revision);
+    }
+    value
 }
 
 pub(super) fn analyst_info_value(info: AnalystInfo) -> Value {
     json!({
         "generation":info.generation,
+        "runtime":info.runtime,
         "tui_ready":info.tui_ready,
         "phase":info.phase,
         "last_result":info.last_result,

@@ -292,13 +292,26 @@ impl Active {
     }
 
     /// Places a provider segment on the session timeline. Later tasks restart
-    /// their clocks and ids, so shift their times and tag their ids.
+    /// their clocks and ids, so shift their times and tag their ids. The tag
+    /// stays inside the daemon's safe-id charset (`[A-Za-z0-9_.-]` after the
+    /// `:` in provider ids is replaced at persistence): a `~` here made every
+    /// recovered segment fail `safe_id` and document-mode recording could not
+    /// persist after a provider-busy recovery. Provider ids are `b:<digits>`
+    /// or `v:<start_ms>`, so `-r{n}` cannot collide with a first-task id.
     fn on_timeline(&self, mut segment: super::transcript::Segment) -> super::transcript::Segment {
         if self.generation > 0 {
             segment.start_ms += self.offset_ms;
             segment.end_ms += self.offset_ms;
-            segment.id = format!("{}~r{}", segment.id, self.generation);
+            segment.id = format!("{}-r{}", segment.id, self.generation);
         }
         segment
+    }
+
+    /// Test-only stand-in for a completed `recover()`: the next provider
+    /// task's segments are tagged and shifted as after a real recovery.
+    #[cfg(test)]
+    pub(super) fn simulate_recovery_for_test(&mut self, generation: u32, offset_ms: u64) {
+        self.generation = generation;
+        self.offset_ms = offset_ms;
     }
 }

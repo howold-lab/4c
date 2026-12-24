@@ -2,6 +2,32 @@ use super::*;
 use anyhow::{Context, Result, anyhow, bail};
 
 impl CodexVoiceSessions {
+    /// The current call, if it carries media through this process.
+    pub(crate) async fn bridged_call(&self, generation: &str) -> Option<Arc<ActiveSession>> {
+        let state = self.state.lock().await;
+        state
+            .active
+            .as_ref()
+            .filter(|session| {
+                session.call.generation() == generation
+                    && session.bridge.is_some()
+                    && session.connection_state.load(Ordering::Acquire) != CONNECTION_CLOSING
+            })
+            .cloned()
+    }
+
+    pub(crate) async fn connected_call(&self, generation: &str) -> Option<Arc<ActiveSession>> {
+        let state = self.state.lock().await;
+        state
+            .active
+            .as_ref()
+            .filter(|session| {
+                session.call.generation() == generation
+                    && session.connection_state.load(Ordering::Acquire) == CONNECTION_ATTACHED
+            })
+            .cloned()
+    }
+
     pub(crate) async fn heartbeat_if_unattached(&self, generation: &str) -> Result<bool> {
         let session = {
             let state = self.state.lock().await;
@@ -67,6 +93,7 @@ impl CodexVoiceSessions {
                         .connection_state
                         .store(CONNECTION_CLOSING, Ordering::Release);
                 }
+                session.close_bridge();
                 Arc::clone(session)
             };
             let mut pending = StopRecoveryOnDrop { phase, armed: true };
@@ -84,8 +111,11 @@ impl CodexVoiceSessions {
             {
                 current.active = None;
             }
+            let analyst = session
+                .analyst()
+                .or_else(|| session.realtime().and_then(|_| current.analyst.clone()));
             drop(current);
-            if let Some(analyst) = session.analyst.as_ref() {
+            if let Some(analyst) = analyst {
                 analyst.retire_manual_call(&generation);
             }
             pending.armed = false;
@@ -112,29 +142,37 @@ impl CodexVoiceSessions {
         if state.active.is_some() {
             bail!("Stop the active Codex Voice call before starting a new Analyst session");
         }
+        chet_lifecycle::require_chet_enabled(home)?;
         let previous = state
             .analyst
             .as_ref()
             .filter(|analyst| analyst.analyst.generation() == analyst_generation)
             .cloned()
             .ok_or_else(|| anyhow!("Voice Analyst is no longer active"))?;
-        if previous.analyst.is_busy().await {
+        let settings = cccc_core::codex_voice_settings::load(home)?;
+        let runtime = cccc_core::codex_voice_settings::configured_runtime(home, &settings)?;
+        runtime.require_active()?;
+        previous.require_current_profile()?;
+        if runtime == cccc_contracts::ActorRuntime::Hermes {
+            analyst_settings::preflight(home, &previous.launch_runtime, true).await?;
+            previous.require_current_profile()?;
+        }
+        if previous.analyst.is_busy_for_replacement().await {
             bail!(
                 "Wait for or cancel the current Voice Analyst investigation before starting a new Analyst session"
             );
         }
-        let settings = cccc_core::codex_voice_settings::load(home)?;
-        cccc_core::codex_voice_settings::configured_runtime(home, &settings)?.require_active()?;
         // Reserve the owner before releasing the state lock. Once admitted,
         // finish the reset even if the HTTP caller disconnects; its outcome
         // may then be unknown to that caller, but it must not spawn twice.
         self.reserve_cleanup(false)?;
+        self.chet_admission_epoch.fetch_add(1, Ordering::AcqRel);
         let sessions = Arc::clone(self);
         let home = home.clone();
         drop(state);
         tokio::spawn(async move {
             sessions
-                .cleanup_reserved(restart::PREPARED)
+                .cleanup_reserved(restart::PREPARED, true)
                 .await
                 .map_err(|error| match error {
                     restart::VoiceGateError::RecoveryPending => {
@@ -151,10 +189,20 @@ impl CodexVoiceSessions {
             if state.active.is_some() || state.analyst.is_some() {
                 return Err(restart::VoiceGateError::ResetRecoveryPending.into());
             }
-            let replacement = Arc::new(persistence::launch_fresh_analyst(&home, String::new())
+            if let Err(error) = chet_lifecycle::require_chet_enabled(&home) {
+                sessions.cancel_prepared_restart();
+                return Err(error.into());
+            }
+            let replacement = Arc::new(
+                persistence::launch_fresh_for(
+                    &home,
+                    String::new(),
+                    sessions.daemon_owned.load(Ordering::Acquire),
+                )
                 .await
                 .map_err(|error| {
                     if start_error::authentication_refused(&error).is_some()
+                        || error.is::<cccc_daemon::experimental_codex_voice::HermesLaunchFailure>()
                         || start_error::retired_runtime(&error).is_some()
                     {
                         // Both the old owner and the rejected startup are gone.
@@ -166,10 +214,11 @@ impl CodexVoiceSessions {
                         "[cccc] Voice reset could not launch its replacement; recovery is pending"
                     ));
                     restart::VoiceGateError::ResetRecoveryPending.into()
-                })?);
+                })?,
+            );
             // Retain the new owner before any further fallible operation, so a
             // failed persistence step can be cleaned on the next user retry.
-            state.analyst = Some(Arc::clone(&replacement));
+            sessions.set_chet_owner(&mut state, Some(Arc::clone(&replacement)));
             persistence::persist_analyst(&home, &replacement, false).map_err(|_| {
                 cccc_runtime::diagnostic(format_args!(
                     "[cccc] Voice reset could not persist its replacement; recovery is pending"
@@ -188,10 +237,10 @@ impl CodexVoiceSessions {
         self.begin_shutdown();
         self.chet_confirmation.close();
         let _cleanup = self.cleanup_gate.lock().await;
-        self.cleanup_owned().await
+        self.cleanup_owned(false).await
     }
 
-    pub(super) async fn cleanup_owned(&self) -> Result<()> {
+    pub(super) async fn cleanup_owned(&self, interrupt_terminal: bool) -> Result<()> {
         let (active, analyst) = {
             let state = self.state.lock().await;
             (state.active.clone(), state.analyst.clone())
@@ -204,6 +253,7 @@ impl CodexVoiceSessions {
             session
                 .connection_state
                 .store(CONNECTION_CLOSING, Ordering::Release);
+            session.close_bridge();
             let generation = session.call.generation().to_owned();
             if let Err(error) = session.call.stop_for_web(&generation).await {
                 cccc_runtime::diagnostic(format_args!(
@@ -222,19 +272,23 @@ impl CodexVoiceSessions {
             }
         }
         if let Some(analyst) = analyst {
+            // A Web rebind or shutdown ends this attachment and its microphone
+            // call. Only an explicit reset/stop or the daemon retires Chet.
+            if analyst.analyst.is_managed() && !interrupt_terminal {
+                let _ = analyst.analyst.detach_web().await;
+                return first_error.map_or(Ok(()), Err);
+            }
             cccc_runtime::diagnostic(format_args!(
-                "[cccc] Voice cleanup: stopping Analyst terminal"
+                "[cccc] Voice cleanup: stopping Analyst protocol and terminal"
             ));
-            let terminal = analyst.retire_terminal().await;
+            let (terminal, stopped) = analyst
+                .retire_parts(interrupt_terminal, analyst.analyst.shutdown())
+                .await;
             if terminal.is_err() {
                 cccc_runtime::diagnostic(format_args!(
                     "[cccc] Voice cleanup: Analyst terminal stop failed"
                 ));
             }
-            cccc_runtime::diagnostic(format_args!(
-                "[cccc] Voice cleanup: stopping Analyst protocol and processes"
-            ));
-            let stopped = analyst.analyst.shutdown().await;
             if stopped.is_err() {
                 cccc_runtime::diagnostic(format_args!(
                     "[cccc] Voice cleanup: Analyst protocol or process stop failed"
@@ -247,7 +301,7 @@ impl CodexVoiceSessions {
                     .as_ref()
                     .is_some_and(|current| Arc::ptr_eq(current, &analyst))
                 {
-                    state.analyst = None;
+                    self.set_chet_owner(&mut state, None);
                 }
             }
             if first_error.is_none() {
@@ -270,6 +324,8 @@ impl Default for CodexVoiceSessions {
     fn default() -> Self {
         Self {
             state: Arc::new(Mutex::new(ManagedState::default())),
+            daemon_owned: Arc::new(AtomicBool::new(false)),
+            registration_owner: Arc::new(StdMutex::new(Weak::new())),
             restart_phase: Arc::new(AtomicU8::new(restart::OPEN)),
             cleanup_gate: Arc::new(Mutex::new(())),
             chet_preparing: Arc::new(StdMutex::new(std::collections::HashSet::new())),

@@ -4,7 +4,11 @@ import { ActorRuntimeConfirmationNotice } from "./agentTerminal/ActorRuntimeConf
 import { SettingsNotice } from "./modals/settings/SettingsKit";
 import { useStartupInputWaiting } from "../hooks/useStartupInputWaiting";
 import { isWebModelRuntime } from "../types";
-import { useTerminalTitlePaging } from "./agentTerminal/useTerminalTitlePaging";
+import {
+  compactIdentityClass,
+  compactTitleBarClass,
+  useTerminalTitlePaging,
+} from "./agentTerminal/useTerminalTitlePaging";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -21,6 +25,7 @@ import {
   RUNTIME_INFO,
 } from "../types";
 import { useActorDisplayState } from "../hooks/useActorDisplayState";
+import { manualStartHintShown } from "../utils/manualStartHint";
 import { classNames } from "../utils/classNames";
 import { formatFullTime } from "../utils/time";
 import { ActorUsageSummary } from "./usage/ActorUsageSummary";
@@ -48,9 +53,11 @@ import {
   TerminalIcon,
   PlusIcon,
 } from "./Icons";
-import { ActorQuickControls } from "./agentTerminal/ActorQuickControls";
+import { ActorPaneSizeButton, ActorQuickControls } from "./agentTerminal/ActorQuickControls";
+import { ActorModelSwitch } from "./agentTerminal/ActorModelSwitch";
+import { canSwitchActorModel } from "./modals/runtimeModelCommand";
 import { SessionReplacedMark } from "./agentTerminal/SessionReplacedMark";
-import { ScrollFade } from "./ScrollFade";
+import { TerminalActionBar, TerminalHeader } from "./agentTerminal/TerminalChrome";
 import { Button } from "./ui/button";
 import { getRuntimeIndicatorState } from "../utils/statusIndicators";
 import { UNOBSERVABLE_WORKING_STATE } from "../utils/terminalWorkingState";
@@ -61,6 +68,7 @@ import {
 } from "../utils/terminalProgramStatus";
 import { NATIVE_SESSION_AVAILABLE, nativeSessionStatusKey } from "../utils/nativeSessionStatus";
 import { runtimeConfirmationKeys } from "../utils/runtimeConfirmationKeys";
+import { resumeRefusalReason, resumeRefusalText } from "../utils/resumeRefusal";
 import {
   getEffectiveActorRunner,
   hasManagedRuntimeControls,
@@ -106,8 +114,10 @@ interface AgentTabProps {
   termEpoch?: number;
   agentState: AgentState | null;
   isVisible: boolean;
-  compact?: boolean;
-  onExpand?: () => void;
+  density?: "compact" | "full";
+  onMaximize?: () => void;
+  onRestoreLayout?: () => void;
+  restoreLayout?: 2 | 4;
   navigation?: ReactNode;
   onPage?: (direction: -1 | 1) => void;
   readOnly?: boolean;
@@ -131,8 +141,10 @@ export function AgentTab({
   groupId,
   termEpoch = 0,
   isVisible,
-  compact = false,
-  onExpand,
+  density = "full",
+  onMaximize,
+  onRestoreLayout,
+  restoreLayout,
   navigation,
   onPage,
   readOnly,
@@ -150,6 +162,7 @@ export function AgentTab({
   onStatusChange,
 }: AgentTabProps) {
   const { t } = useTranslation("actors");
+  const compact = density === "compact";
   // Derived state (must be defined before refs that use them)
   const { isRunning, workingState } = useActorDisplayState({
     groupId,
@@ -523,6 +536,28 @@ export function AgentTab({
       ) : null}
     </div>
   ) : null;
+  const resumeRefusal = resumeRefusalReason(actor.runtime_session_refused_reason);
+  // A start its saved conversation refused shows where a failed resume does.
+  const resumeRefusalNotice = resumeRefusal ? (
+    <div
+      className={classNames(
+        "flex w-full max-w-xl flex-col items-center rounded-lg border px-4 py-4 text-center",
+        "border-amber-500/30 bg-amber-500/10 text-amber-700",
+        "dark:border-amber-300/25 dark:bg-amber-300/10 dark:text-amber-100",
+      )}
+      data-status-tone="warning"
+      data-resume-refused={resumeRefusal}
+    >
+      <AlertIcon size={40} />
+      <div className="mt-3 text-lg font-semibold text-[var(--color-text-primary)]">
+        {t("common:resumeRefused.title")}
+      </div>
+      <div className="mt-2 max-w-md text-sm leading-relaxed text-[var(--color-text-secondary)]">
+        {resumeRefusalText(t, resumeRefusal)}
+      </div>
+    </div>
+  ) : null;
+  const sessionNotice = resumeRefusalNotice ?? resumeFailureNotice;
   useEffect(() => {
     terminalOptionsSnapshotRef.current.canControl = canControl;
     if (terminalRef.current) {
@@ -766,27 +801,30 @@ export function AgentTab({
     };
   }, [activated, actor.id, fitTerminalToContainer, groupId, isHeadless, isRunning, isVisible]);
 
-  // UX: when the user switches to an agent tab (ops mode), focus the terminal automatically.
-  // This avoids "typing into nowhere" if the chat composer was previously focused.
+  // A jump can focus the pane before its PTY is ready. Hand focus to the PTY
+  // once it connects only if that pane still has focus.
   useEffect(() => {
-    if (!canControl || compact) return;
+    if (!canControl) return;
     if (!isVisible) return;
     if (!terminalReady || !terminalWritable) return;
     if (isSmallScreen) return;
     const term = terminalRef.current;
     if (!term) return;
-    const t = setTimeout(() => {
+    const pane = termRef.current?.closest("[data-runtime-actor-id]");
+    if (pane && document.activeElement === pane) {
       try {
         term.focus();
       } catch {
         // ignore
       }
-    }, 0);
-    return () => clearTimeout(t);
-  }, [canControl, compact, isVisible, isSmallScreen, terminalReady, terminalWritable]);
+    }
+  }, [canControl, isVisible, isSmallScreen, terminalReady, terminalWritable]);
 
   const actorGroupRole = normalizeActorGroupRole(actor.role);
-  const titlePaging = useTerminalTitlePaging(isVisible && compact ? onPage : undefined);
+  const pageFromTitle = isVisible ? onPage : undefined;
+  const titlePaging = useTerminalTitlePaging(pageFromTitle);
+  const titleTouchAction = pageFromTitle ? { touchAction: "pan-y pinch-zoom" } : undefined;
+  const actorTitle = actor.title || actor.id;
 
   const compactStatusText =
     actor.runtime_confirmation_required || startupWaiting || isNativeSession || isEventActor
@@ -821,20 +859,10 @@ export function AgentTab({
         <div
           {...titlePaging}
           data-terminal-title-bar
-          style={onPage ? { touchAction: "pan-y pinch-zoom" } : undefined}
-          className={classNames(
-            "flex min-h-9 shrink-0 items-center border-b border-[var(--glass-border-subtle)] px-2 text-xs group-focus-within/runtime-pane:bg-[var(--glass-tab-bg-active)] [@media(pointer:coarse)]:min-h-11",
-            navigation
-              ? "flex-wrap @min-[480px]/actor-view:flex-nowrap @min-[480px]/actor-view:gap-2"
-              : "gap-2",
-          )}
+          style={titleTouchAction}
+          className={compactTitleBarClass(Boolean(navigation))}
         >
-          <div
-            className={classNames(
-              "flex min-w-0 flex-1 items-center gap-2",
-              Boolean(navigation) && "basis-full min-h-8 @min-[480px]/actor-view:basis-auto",
-            )}
-          >
+          <div className={compactIdentityClass(Boolean(navigation))}>
             <div className="relative h-7 w-7 shrink-0" title={compactIdentityTitle}>
               <span aria-hidden="true">
                 <ActorAvatar
@@ -863,7 +891,7 @@ export function AgentTab({
               className="min-w-0 flex-1 truncate font-semibold"
               title={compactIdentityTitle}
             >
-              {actor.title || actor.id}
+              {actorTitle}
             </span>
             {compactStatusText ? (
               <span
@@ -878,7 +906,7 @@ export function AgentTab({
           {navigation}
           <ActorQuickControls
             key={String(isVisible)}
-            actorTitle={actor.title || actor.id}
+            actorTitle={actorTitle}
             running={lifecycleActive}
             busy={isBusy}
             readOnly={!canControl}
@@ -901,102 +929,96 @@ export function AgentTab({
             onEdit={onEdit}
             onInbox={onInbox}
             onRemove={onRemove}
-            onExpand={onExpand}
+            onMaximize={onMaximize}
+            onRestoreLayout={onRestoreLayout}
+            restoreLayout={restoreLayout}
           />
         </div>
       ) : null}
-      {/* Agent Header */}
-      <div
+      <TerminalHeader
+        {...titlePaging}
+        style={titleTouchAction}
         data-terminal-expanded-header
-        className={classNames(
-          compact
-            ? "hidden"
-            : "border-b py-2 pl-4 pr-[calc(44px+1.25rem)] sm:pl-5 sm:pr-[calc(44px+1.5rem)]",
-          isDark
-            ? "border-white/8 bg-[linear-gradient(180deg,rgba(255,255,255,0.025),rgba(255,255,255,0.01))]"
-            : "border-black/6 bg-[linear-gradient(180deg,rgba(255,255,255,0.96),rgba(248,250,252,0.88))]",
-        )}
-      >
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex min-w-0 items-center gap-4">
-            <div className="relative flex-shrink-0">
-              <ActorAvatar
-                avatarUrl={actor.avatar_url || undefined}
-                avatarBadge={actor.avatar_badge || undefined}
-                runtime={actor.runtime}
-                title={actor.title || actor.id}
-                isDark={isDark}
-                sizeClassName={isSmallScreen ? "h-8 w-8" : "h-9 w-9"}
-                textClassName="text-xs"
-                className="lcd-tile"
-              />
-            </div>
-
-            <div className="flex min-w-0 items-center gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    id={compact ? undefined : `runtime-inspector-${groupId}-${actor.id}`}
-                    className="min-w-0 truncate font-semibold text-[var(--color-text-primary)]"
-                    title={actor.title || actor.id}
-                  >
-                    {actor.title || actor.id}
-                  </span>
-                  <span className={ACTOR_GROUP_ROLE_BADGE_CLASS} data-role-badge>
-                    {actorGroupRole === "foreman"
-                      ? t("groupRoleForeman", { defaultValue: "Foreman" })
-                      : t("groupRolePeer", { defaultValue: "Peer" })}
-                  </span>
-                </div>
-                {/* Only the text is cut short: the mark beside it keeps the area a finger hits. */}
-                <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-[var(--color-text-tertiary)]">
-                  <span
-                    className="min-w-0 truncate"
-                    title={
-                      reportedStartupWait ||
-                      (!isEventActor && actor.runtime_observation_error) ||
-                      undefined
-                    }
-                  >
-                    {rtInfo?.label || t("custom")} •{" "}
-                    <span
-                      className="lcd-group-symbol"
-                      data-lcd-shape={lcdStatusShape}
-                      aria-hidden="true"
-                    >
-                      {lcdStatusText}
-                    </span>{" "}
-                    {runtimeStatusText}
-                  </span>
-                  {sessionReplacedMark}
-                </div>
-                {/* Mobile-only: the usage summary below the name. */}
-                <ActorUsageSummary
-                  usage={actor.usage_limits}
-                  variant="compact"
-                  className="mt-1 sm:hidden"
-                />
-              </div>
-
-              <div
-                className={classNames(
-                  "hidden sm:block min-w-0 flex-1 rounded-xl border px-3 py-1.5 backdrop-blur-sm",
-                  isDark
-                    ? "max-w-[min(660px,54vw)] border-white/10 bg-white/[0.035]"
-                    : "max-w-[min(660px,54vw)] border-black/8 bg-white/78",
-                )}
-                aria-label={t("usageCardLabel", { defaultValue: "Usage" })}
-                data-terminal-usage
-              >
-                <ActorUsageSummary usage={actor.usage_limits} variant="compact" />
-              </div>
-            </div>
+        className={compact ? "hidden" : undefined}
+        isDark={isDark}
+        runtime={actor.runtime}
+        avatarUrl={actor.avatar_url}
+        avatarBadge={actor.avatar_badge}
+        name={actorTitle}
+        nameId={compact ? undefined : `runtime-inspector-${groupId}-${actor.id}`}
+        badge={
+          <span className={ACTOR_GROUP_ROLE_BADGE_CLASS} data-role-badge>
+            {actorGroupRole === "foreman"
+              ? t("groupRoleForeman", { defaultValue: "Foreman" })
+              : t("groupRolePeer", { defaultValue: "Peer" })}
+          </span>
+        }
+        status={
+          <>
+            <span
+              className="min-w-0 truncate"
+              title={
+                reportedStartupWait ||
+                (!isEventActor && actor.runtime_observation_error) ||
+                undefined
+              }
+            >
+              {rtInfo?.label || t("custom")} •{" "}
+              <span className="lcd-group-symbol" data-lcd-shape={lcdStatusShape} aria-hidden="true">
+                {lcdStatusText}
+              </span>{" "}
+              {runtimeStatusText}
+            </span>
+            {sessionReplacedMark}
+          </>
+        }
+        mobileDetails={
+          <ActorUsageSummary
+            usage={actor.usage_limits}
+            variant="compact"
+            className="mt-1 sm:hidden"
+          />
+        }
+        details={
+          <div
+            className={classNames(
+              "hidden sm:block min-w-0 flex-1 rounded-xl border px-3 py-1.5 backdrop-blur-sm",
+              isDark
+                ? "max-w-[min(660px,54vw)] border-white/10 bg-white/[0.035]"
+                : "max-w-[min(660px,54vw)] border-black/8 bg-white/78",
+            )}
+            aria-label={t("usageCardLabel", { defaultValue: "Usage" })}
+            data-terminal-usage
+          >
+            <ActorUsageSummary usage={actor.usage_limits} variant="compact" />
           </div>
-        </div>
-      </div>
+        }
+        actions={
+          !compact && (navigation || onMaximize || onRestoreLayout) ? (
+            <>
+              {navigation}
+              <ActorPaneSizeButton
+                actorTitle={actorTitle}
+                onMaximize={onMaximize}
+                onRestoreLayout={onRestoreLayout}
+                restoreLayout={restoreLayout}
+              />
+            </>
+          ) : null
+        }
+      />
 
       <ActorRuntimeConfirmationNotice actor={actor} groupId={groupId} readOnly={readOnly} />
       <RuntimeSwitchPendingNotice actor={actor} groupId={groupId} />
+      {manualStartHintShown(actor, isRunning) ? (
+        <div
+          role="status"
+          data-manual-start-required
+          className="shrink-0 border-b border-[var(--glass-border-subtle)] px-4 py-2"
+        >
+          <SettingsNotice tone="warning">{t("runtimeManualStartRequired")}</SettingsNotice>
+        </div>
+      ) : null}
 
       {/* Terminal or Status Area */}
       {/* contain: layout prevents terminal content changes from triggering parent layout recalculation */}
@@ -1036,8 +1058,7 @@ export function AgentTab({
                   isRunning={isRunning}
                   isVisible={isVisible && !settingsOpen}
                   readOnly={readOnly}
-                  compact={compact}
-                  onExpand={onExpand}
+                  compact={compact && Boolean(onMaximize)}
                   onSettings={() => openActorEditor(actor, "chatgpt")}
                   canAccessConnection={canAccessGlobalSettings}
                   onStateChange={receiveEventState}
@@ -1059,7 +1080,6 @@ export function AgentTab({
                   actorId={actor.id}
                   isVisible={isVisible && !settingsOpen}
                   compact={compact}
-                  onExpand={onExpand}
                   readOnly={readOnly}
                   onStateChange={receiveEventState}
                   canAccessConnection={canAccessGlobalSettings}
@@ -1113,11 +1133,11 @@ export function AgentTab({
               )}
               {!isWebModel ? (
                 <div className="min-h-0 flex-1">
-                  {resumeFailureNotice && !isRunning ? (
+                  {sessionNotice && !isRunning ? (
                     <div
                       className={`flex h-full ${compact ? "min-h-0 overflow-y-auto" : "min-h-[420px]"} items-center justify-center`}
                     >
-                      {resumeFailureNotice}
+                      {sessionNotice}
                     </div>
                   ) : (
                     <HeadlessRuntimePanel
@@ -1151,7 +1171,8 @@ export function AgentTab({
                 contain: "layout paint",
                 overflow: terminalWritable ? "hidden" : "auto",
                 overscrollBehavior: terminalWritable ? undefined : "contain",
-                backgroundColor: terminalWritable ? undefined : getTerminalTheme().background,
+                // Also under the last whole row of a fitted writer, where the pane would show.
+                backgroundColor: getTerminalTheme().background,
                 opacity: terminalReady ? 1 : 0,
               }}
             />
@@ -1227,8 +1248,8 @@ export function AgentTab({
                     {t("common:daemonErrors.runtime_retired")}
                   </div>
                 </>
-              ) : resumeFailureNotice ? (
-                <div className="mb-4">{resumeFailureNotice}</div>
+              ) : sessionNotice ? (
+                <div className="mb-4">{sessionNotice}</div>
               ) : (
                 <>
                   <div className="mb-4">
@@ -1274,36 +1295,40 @@ export function AgentTab({
         )}
       </div>
 
-      {/* Action Buttons - Scrollable on mobile with fade edges */}
-      {canControl && !compact ? (
-        <ScrollFade
-          className={classNames("border-t select-none", "glass-header", "terminal-actions")}
-          innerClassName="flex items-center gap-2 px-4 py-3 sm:px-5"
-          fadeWidth={20}
-        >
+      {/* Action Buttons - 网格多窗格与单窗格底部统一展示控制条，紧凑态使用轻薄尺寸。 */}
+      {canControl ? (
+        <TerminalActionBar compact={compact}>
           {lifecycleActive ? (
             <>
               <Button
                 type="button"
                 variant="outline"
+                size={compact ? "sm" : undefined}
                 onClick={onQuit}
                 disabled={isBusy}
                 data-lcd-key
-                className="flex-shrink-0"
+                className={
+                  compact
+                    ? "h-7 min-h-7 flex-shrink-0 gap-1 rounded-lg px-2 text-xs"
+                    : "flex-shrink-0"
+                }
                 aria-label={t(accessOnly ? "dotsPause" : "quitAgent")}
                 title={accessOnly ? t("dotsPauseHint") : undefined}
               >
-                <StopIcon size={16} />
+                <StopIcon size={compact ? 13 : 16} />
                 {!isSmallScreen && t(accessOnly ? "dotsPause" : "quit")}
               </Button>
               {!accessOnly ? (
                 <Button
                   type="button"
                   variant="ghost"
+                  size={compact ? "sm" : undefined}
                   onClick={sendInterrupt}
                   disabled={connectionStatus !== "connected" || !terminalWritable}
                   data-lcd-key
-                  className="flex-shrink-0"
+                  className={
+                    compact ? "h-7 min-h-7 flex-shrink-0 rounded-lg px-2 text-xs" : "flex-shrink-0"
+                  }
                   title={t("sendInterruptTitle")}
                   aria-label={t("sendInterruptLabel")}
                 >
@@ -1314,13 +1339,18 @@ export function AgentTab({
                 <Button
                   type="button"
                   variant="outline"
+                  size={compact ? "sm" : undefined}
                   onClick={onRelaunch}
                   disabled={isBusy}
                   data-lcd-key
-                  className="flex-shrink-0"
+                  className={
+                    compact
+                      ? "h-7 min-h-7 flex-shrink-0 gap-1 rounded-lg px-2 text-xs"
+                      : "flex-shrink-0"
+                  }
                   aria-label={t("relaunchAgent")}
                 >
-                  <RefreshIcon size={16} />
+                  <RefreshIcon size={compact ? 13 : 16} />
                   {!isSmallScreen && t("relaunch")}
                 </Button>
               ) : null}
@@ -1328,26 +1358,36 @@ export function AgentTab({
                 <Button
                   type="button"
                   variant="outline"
+                  size={compact ? "sm" : undefined}
                   onClick={handleNewSession}
                   disabled={isBusy}
                   data-lcd-key
-                  className="flex-shrink-0"
+                  className={
+                    compact
+                      ? "h-7 min-h-7 flex-shrink-0 gap-1 rounded-lg px-2 text-xs"
+                      : "flex-shrink-0"
+                  }
                   aria-label={t("newSessionAgent")}
                 >
-                  <PlusIcon size={16} />
+                  <PlusIcon size={compact ? 13 : 16} />
                   {!isSmallScreen && t("newSession")}
                 </Button>
               ) : null}
               <Button
                 type="button"
                 variant="ghost"
+                size={compact ? "sm" : undefined}
                 onClick={onEdit}
                 disabled={isBusy}
                 data-lcd-key
-                className="flex-shrink-0"
+                className={
+                  compact
+                    ? "h-7 min-h-7 flex-shrink-0 gap-1 rounded-lg px-2 text-xs"
+                    : "flex-shrink-0"
+                }
                 aria-label={t("editAgentConfig")}
               >
-                <EditIcon size={16} />
+                <EditIcon size={compact ? 13 : 16} />
                 {!isSmallScreen && t("common:edit")}
               </Button>
             </>
@@ -1357,13 +1397,18 @@ export function AgentTab({
                 <Button
                   type="button"
                   variant="default"
+                  size={compact ? "sm" : undefined}
                   onClick={onLaunch}
                   disabled={isBusy}
-                  className="flex-shrink-0"
+                  className={
+                    compact
+                      ? "h-7 min-h-7 flex-shrink-0 gap-1 rounded-lg px-2.5 text-xs"
+                      : "flex-shrink-0"
+                  }
                   aria-label={t(accessOnly ? eventStartKey : "launchAgentLabel")}
                   data-lcd-primary
                 >
-                  <PlayIcon size={16} />
+                  <PlayIcon size={compact ? 13 : 16} />
                   {isBusy ? t("common:loading") : t(accessOnly ? eventStartKey : "launch")}
                 </Button>
               ) : null}
@@ -1371,36 +1416,61 @@ export function AgentTab({
                 <Button
                   type="button"
                   variant="outline"
+                  size={compact ? "sm" : undefined}
                   onClick={handleNewSession}
                   disabled={isBusy}
                   data-lcd-key
-                  className="flex-shrink-0"
+                  className={
+                    compact
+                      ? "h-7 min-h-7 flex-shrink-0 gap-1 rounded-lg px-2 text-xs"
+                      : "flex-shrink-0"
+                  }
                   aria-label={t("newSessionAgent")}
                 >
-                  <PlusIcon size={16} />
+                  <PlusIcon size={compact ? 13 : 16} />
                   {t("newSession")}
                 </Button>
               ) : null}
               <Button
                 type="button"
                 variant="ghost"
+                size={compact ? "sm" : undefined}
                 onClick={onEdit}
                 disabled={isBusy}
                 data-lcd-key
-                className="flex-shrink-0"
+                className={
+                  compact
+                    ? "h-7 min-h-7 flex-shrink-0 gap-1 rounded-lg px-2 text-xs"
+                    : "flex-shrink-0"
+                }
                 aria-label={t("editAgentConfig")}
               >
-                <EditIcon size={16} />
+                <EditIcon size={compact ? 13 : 16} />
                 {!isSmallScreen && t("common:edit")}
               </Button>
             </>
           )}
+          {!accessOnly && !retired && canSwitchActorModel(actor) ? (
+            <ActorModelSwitch
+              actor={actor}
+              groupId={groupId}
+              running={lifecycleActive}
+              disabled={isBusy}
+              compact={compact}
+              compactLabel={isSmallScreen}
+              onRestart={onRelaunch}
+              onSaved={onStatusChange}
+            />
+          ) : null}
           <button
             onClick={onInbox}
             data-lcd-key
             data-status-tone="neutral"
             className={classNames(
-              "ml-auto flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm min-h-[44px] pointer-fine:min-h-9 pointer-fine:py-1.5 transition-colors flex-shrink-0 whitespace-nowrap border",
+              "ml-auto flex items-center transition-colors flex-shrink-0 whitespace-nowrap border",
+              compact
+                ? "h-7 min-h-7 gap-1 rounded-lg px-2 text-xs"
+                : "gap-1.5 rounded-xl px-4 py-2.5 text-sm min-h-[44px] pointer-fine:min-h-9 pointer-fine:py-1.5",
               unreadCount > 0
                 ? isDark
                   ? "border-white/12 bg-white/[0.08] text-white hover:bg-white/[0.12]"
@@ -1411,7 +1481,7 @@ export function AgentTab({
             )}
             aria-label={`${t("openInbox")}${unreadCount > 0 ? t("unreadMessages", { count: unreadCount }) : ""}`}
           >
-            <InboxIcon size={16} />
+            <InboxIcon size={compact ? 13 : 16} />
             {!isSmallScreen && t("inbox")}
             {unreadCount > 0 && (
               <span
@@ -1430,16 +1500,19 @@ export function AgentTab({
             onClick={onRemove}
             disabled={isBusy}
             className={classNames(
-              "flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm disabled:opacity-50 min-h-[44px] pointer-fine:min-h-9 pointer-fine:py-1.5 transition-colors flex-shrink-0 whitespace-nowrap",
+              "flex items-center disabled:opacity-50 transition-colors flex-shrink-0 whitespace-nowrap",
+              compact
+                ? "h-7 min-h-7 gap-1 rounded-lg px-2 text-xs"
+                : "gap-1.5 rounded-xl px-4 py-2.5 text-sm min-h-[44px] pointer-fine:min-h-9 pointer-fine:py-1.5",
               "destructive-key text-rose-600 hover:bg-rose-500/10 dark:text-rose-400",
             )}
             title={t("removeAgent")}
             aria-label={t("removeAgent")}
           >
-            <TrashIcon size={16} />
+            <TrashIcon size={compact ? 13 : 16} />
             {!isSmallScreen && t("common:remove")}
           </button>
-        </ScrollFade>
+        </TerminalActionBar>
       ) : null}
     </div>
   );

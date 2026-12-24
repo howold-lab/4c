@@ -20,6 +20,7 @@ export function useChatMessageActions(input: {
   groupSettings: Parameters<typeof buildReplyComposerState>[3];
   /** The selected Group's generation, for messages Chet wrote in it. */
   groupGeneration: string;
+  sharedWire?: string;
   composerRef?: React.RefObject<HTMLTextAreaElement | null>;
   setChatAtBottom: (value: boolean) => void;
   hasForeman: boolean;
@@ -82,6 +83,7 @@ export function useChatMessageActions(input: {
       input.actors,
       input.groupSettings,
       input.groupGeneration,
+      input.sharedWire,
     );
     if (!state) {
       input.showError(

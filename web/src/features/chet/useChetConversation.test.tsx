@@ -14,6 +14,9 @@ vi.mock("../../services/api/chet", async (importOriginal) => {
     fetchChetInput: vi.fn(),
     fetchChetStatus: vi.fn(),
     submitChetInput: vi.fn(),
+    startChet: vi.fn(),
+    stopChet: vi.fn(),
+    restartChet: vi.fn(),
   };
 });
 
@@ -56,6 +59,7 @@ const status = (overrides: Partial<ChetStatus> = {}): ApiResponse<ChetStatus> =>
     history_write_failed: false,
     start_problem: null,
     owner_busy: false,
+    manually_stopped: false,
     ...overrides,
   });
 const inputRecord = (
@@ -532,4 +536,189 @@ it("reads on after a failed read, without starting over", async () => {
   expect(
     vi.mocked(api.fetchChetHistoryAfter).mock.calls.filter(([after]) => after === "1").length,
   ).toBeLessThanOrEqual(3);
+});
+
+it("shows a stop's answer at once and keeps the last keys while the owner is busy", async () => {
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(status({ generation: "g1" }));
+  await render();
+  expect(chet.lifecycle).toBe("running");
+
+  // The read after the stop is slow; the stop's own answer shows meanwhile.
+  const slowRead = deferred<ApiResponse<ChetStatus>>();
+  vi.mocked(api.fetchChetStatus).mockReturnValueOnce(slowRead.promise);
+  vi.mocked(api.stopChet).mockResolvedValueOnce(
+    status({ generation: null, manually_stopped: true }),
+  );
+  await act(async () => chet.stopChet());
+  expect(api.stopChet).toHaveBeenCalledOnce();
+  expect(chet.lifecycle).toBe("stopped");
+  expect(chet.lifecycleAction).toBeNull();
+
+  // A busy owner reports no session; the keys stay as the stop left them.
+  await act(async () =>
+    slowRead.resolve(status({ generation: null, owner_busy: true, manually_stopped: true })),
+  );
+  await flush();
+  expect(chet.lifecycle).toBe("paused_busy");
+  expect(chet.settledLifecycle).toBe("stopped");
+  expect(chet.lifecycleError).toBeNull();
+});
+
+it("says only the start and stop failures the status will not show", async () => {
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(status({ generation: "g1" }));
+  await render();
+  // A stop left to retry shows as an unfinished stop in the status.
+  vi.mocked(api.stopChet).mockResolvedValueOnce({
+    ok: false,
+    error: {
+      code: "chet_stop_failed",
+      message: "m",
+      details: { manually_stopped: true, retryable: true },
+    },
+  });
+  await act(async () => chet.stopChet());
+  expect(chet.lifecycleError).toBeNull();
+  // Without them, nothing says the stop happened.
+  vi.mocked(api.stopChet).mockResolvedValueOnce(fail("chet_stop_failed"));
+  await act(async () => chet.stopChet());
+  expect(chet.lifecycleError).toMatchObject({ action: "stop", code: "chet_stop_failed" });
+  // Once Chet has stopped anyway, the failure no longer shows.
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(
+    status({ generation: null, manually_stopped: true }),
+  );
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(chet.lifecycle).toBe("stopped");
+  expect(chet.lifecycleError).toBeNull();
+
+  // A start whose reason the status shows needs no words of its own; one without does.
+  vi.mocked(api.startChet).mockResolvedValueOnce({
+    ok: false,
+    error: {
+      code: "chet_start_failed",
+      message: "m",
+      details: { start_problem: { code: "start_timeout" } },
+    },
+  });
+  await act(async () => chet.startChet());
+  expect(chet.lifecycleError).toBeNull();
+  vi.mocked(api.startChet).mockResolvedValueOnce({
+    ok: false,
+    error: { code: "chet_start_failed", message: "m", details: { start_problem: null } },
+  });
+  await act(async () => chet.startChet());
+  expect(chet.lifecycleError).toMatchObject({ action: "start", code: "chet_start_failed" });
+  // A failure the status cannot explain keeps its code for the words.
+  vi.mocked(api.startChet).mockResolvedValueOnce(fail("chet_settings_unavailable"));
+  await act(async () => chet.startChet());
+  expect(chet.lifecycleError).toMatchObject({ code: "chet_settings_unavailable" });
+  expect(chet.lifecycle).toBe("stopped");
+});
+
+it("keeps why a status read failed", async () => {
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(fail("chet_settings_unavailable"));
+  await render();
+  expect(chet.statusError).toMatchObject({ code: "chet_settings_unavailable" });
+  expect(chet.lifecycle).toBe("unknown");
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(status({ generation: null }));
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(chet.statusError).toBeNull();
+  expect(chet.lifecycle).toBe("not_started");
+});
+
+const restarted = (generation: string, overrides: Partial<api.ChetApplyOutcome> = {}) =>
+  ok({
+    analyst: { generation, runtime: "hermes" } as NonNullable<api.ChetApplyOutcome["analyst"]>,
+    restarted: true,
+    started_new_session: false,
+    discarded_work: false,
+    ...overrides,
+  });
+
+it("restarts the running session, asking again before it discards work", async () => {
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(status({ generation: "g1" }));
+  await render();
+  vi.mocked(api.restartChet)
+    .mockResolvedValueOnce(fail("codex_voice_settings_busy"))
+    .mockResolvedValueOnce(restarted("g2", { discarded_work: true }));
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(status({ generation: "g2" }));
+  const consent = vi.fn(() => true);
+  await act(async () => chet.restartChet(false, consent));
+  expect(consent).toHaveBeenCalledOnce();
+  expect(vi.mocked(api.restartChet).mock.calls).toEqual([
+    ["g1", false],
+    ["g1", true],
+  ]);
+  await flush();
+  expect(chet.restartOutcome).toMatchObject({ discarded_work: true });
+  expect(chet.lifecycleAction).toBeNull();
+
+  // A later session ends what the restart reported.
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(status({ generation: "g3" }));
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(chet.restartOutcome).toBeNull();
+});
+
+it("leaves Chet alone when the user keeps its work", async () => {
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(status({ generation: "g1" }));
+  await render();
+  vi.mocked(api.restartChet).mockResolvedValueOnce(fail("codex_voice_settings_busy"));
+  await act(async () => chet.restartChet(false, () => false));
+  expect(api.restartChet).toHaveBeenCalledOnce();
+  expect(chet.lifecycleError).toBeNull();
+  expect(chet.restartOutcome).toBeNull();
+});
+
+it("keeps a restart failure while its session or none runs, and drops it for another", async () => {
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(status({ generation: "g1" }));
+  await render();
+  vi.mocked(api.restartChet).mockResolvedValueOnce({
+    ok: false,
+    error: {
+      code: "hermes_mcp_entry_conflict",
+      message: "m",
+      details: { previous_runtime_status: "stopped" },
+    },
+  });
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(status({ generation: null }));
+  await act(async () => chet.restartChet(false, () => true));
+  await flush();
+  // The previous Chet stopped too: the failure is all that says why.
+  expect(chet.lifecycle).toBe("not_started");
+  expect(chet.lifecycleError).toMatchObject({
+    action: "restart",
+    code: "hermes_mcp_entry_conflict",
+    details: { previous_runtime_status: "stopped" },
+  });
+  // A session started later, from saved settings, makes it stale.
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(status({ generation: "g2" }));
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(chet.lifecycleError).toBeNull();
+});
+
+it("keeps the last restart answer while the owner is busy", async () => {
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(
+    status({ generation: "g1", runtime: "grok", restart_required: true }),
+  );
+  await render();
+  expect(chet.status).toMatchObject({ runtime: "grok", restart_required: true });
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(status({ generation: null, owner_busy: true }));
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(chet.status).toMatchObject({ owner_busy: true, runtime: "grok", restart_required: true });
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(status({ generation: "g2", runtime: "hermes" }));
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(chet.status?.restart_required).toBeFalsy();
+  expect(chet.status?.runtime).toBe("hermes");
+});
+
+it("takes a busy answer that names its session as it is", async () => {
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(
+    status({ generation: "g1", runtime: "grok", restart_required: true }),
+  );
+  await render();
+  vi.mocked(api.fetchChetStatus).mockResolvedValue(
+    status({ generation: "g2", owner_busy: true, runtime: "hermes" }),
+  );
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(chet.status).toMatchObject({ generation: "g2", runtime: "hermes" });
+  expect(chet.status?.restart_required).toBeFalsy();
 });

@@ -64,6 +64,64 @@ fn installed_cli_starts_daemon_without_a_sibling_daemon_binary() {
     assert_daemon_lock_released(&home);
 }
 
+#[cfg(unix)]
+#[test]
+fn shared_group_restores_its_process_in_the_saved_directory_without_the_folder_service()
+-> anyhow::Result<()> {
+    use cccc_contracts::{Actor, ActorRuntime, GroupState, RunnerKind};
+    use cccc_core::{
+        GroupStore, HomeLayout, actors, group_scope, scope, shared_group::SharedGroupStore,
+    };
+
+    let temp = tempfile::tempdir()?;
+    let home = HomeLayout::from_path(temp.path().join("home"))?;
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project)?;
+    let store = GroupStore::new(home.clone())?;
+    let id = store.create("Previously running", "")?.group_id;
+    group_scope::attach(&store, &id, scope::detect(&project)?)?;
+    store.mutate(&id, |doc| {
+        let mut actor = Actor::new("worker");
+        actor.runtime = ActorRuntime::Custom;
+        actor.runner = RunnerKind::Pty;
+        actor.command = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "pwd > restored; exec /bin/cat".into(),
+        ];
+        actors::add(doc, actor)?;
+        doc.running = true;
+        doc.state = GroupState::Active;
+        Ok(())
+    })?;
+    SharedGroupStore::share(&home, &id, "owner")?;
+
+    // An unavailable workspace must not prevent restoring the saved local scope.
+    std::fs::write(home.root().join("state/lan_workspace"), "not a directory")?;
+    // Exercise the real restore thread and the binary's registered handler.
+    let cli = Path::new(env!("CARGO_BIN_EXE_cccc"));
+    let start = Command::new(cli)
+        .args(["daemon", "start"])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", temp.path())
+        .env("CCCC_HOME", home.root())
+        .output()?;
+    assert!(start.status.success(), "{}", detail(&start));
+    let marker = project.join("restored");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !marker.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let stop = run(cli, home.root(), &["daemon", "stop"]);
+    assert!(stop.status.success(), "{}", detail(&stop));
+    wait_for_daemon_exit(home.root());
+    let cwd = std::fs::read_to_string(marker).expect("shared agent did not resume");
+    assert_eq!(Path::new(cwd.trim()), project.canonicalize()?);
+    assert!(store.load(&id)?.actors[0].default_scope_key.is_empty());
+    Ok(())
+}
+
 #[test]
 fn daemon_stop_waits_for_the_combined_web_process_to_exit() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -332,32 +390,52 @@ done
         assert_eq!(after_restart["effective_active_task_id"], turn_id);
         assert_eq!(after_restart["effective_working_updated_at"], started_at);
 
-        fs::write(&cleanup.release, b"").expect("release the active prompt");
-        let idle = wait_for_state(&client, &group, "idle").await;
-        assert!(idle["effective_active_task_id"].is_null());
         let journal = home
             .join("groups")
             .join(&group)
             .join("state/headless/events.jsonl");
-        let recorded: Vec<Value> = fs::read_to_string(journal)
-            .expect("headless journal")
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).expect("headless event"))
-            .filter(|event| {
-                event["data"]["event_id"] == event_id
-                    && event["type"]
-                        .as_str()
-                        .is_some_and(|kind| kind.starts_with("headless.turn."))
-            })
-            .collect();
+        let turns = || {
+            fs::read_to_string(&journal)
+                .expect("headless journal")
+                .split_inclusive('\n')
+                .filter(|line| line.ends_with('\n'))
+                .map(|line| serde_json::from_str::<Value>(line).expect("headless event"))
+                .filter(|event| {
+                    event["data"]["event_id"] == event_id
+                        && event["type"]
+                            .as_str()
+                            .is_some_and(|kind| kind.starts_with("headless.turn."))
+                })
+                .collect::<Vec<Value>>()
+        };
+        // Writing the prompt shows work. Only the response will confirm admission.
+        assert!(turns().is_empty());
+        let released_at = cccc_contracts::utc_now();
+        fs::write(&cleanup.release, b"").expect("release the active prompt");
+        let idle = wait_for_state(&client, &group, "idle").await;
+        assert!(idle["effective_active_task_id"].is_null());
+        // The managed session publishes idle just before appending the completion.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let recorded = loop {
+            let rows = turns();
+            if rows.len() >= 2 {
+                break rows;
+            }
+            assert!(Instant::now() < deadline, "missing turn record: {rows:?}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
         assert_eq!(recorded.len(), 2, "{recorded:?}");
         assert_eq!(recorded[0]["type"], "headless.turn.started");
         assert_eq!(recorded[0]["data"]["turn_id"], turn_id);
-        assert_eq!(recorded[0]["ts"], started_at);
+        let admitted_at = recorded[0]["ts"].as_str().expect("admission time");
+        assert!(started_at <= released_at.as_str() && released_at.as_str() <= admitted_at);
         assert_eq!(recorded[1]["type"], "headless.turn.completed");
         assert_eq!(recorded[1]["data"]["turn_id"], turn_id);
-        assert!(recorded[1]["ts"].is_string());
-        assert_eq!(idle["effective_working_updated_at"], recorded[1]["ts"]);
+        let idle_at = idle["effective_working_updated_at"]
+            .as_str()
+            .expect("idle time");
+        let completed_at = recorded[1]["ts"].as_str().expect("completion time");
+        assert!(admitted_at <= idle_at && idle_at <= completed_at);
         let prompts =
             fs::read_to_string(workspace.join("fixture-prompts")).expect("provider prompts");
         assert_eq!(prompts.lines().count(), 1, "{prompts}");
@@ -599,7 +677,7 @@ done
         let node = home.parent().expect("fixture directory").join("node");
         for (file, source) in [
             (&provider, ACP_PROVIDER),
-            (&node, "#!/bin/sh\nprintf 'v24.9.0\\n'\n"),
+            (&node, "#!/bin/sh\nprintf 'v24.22.3\\n'\n"),
         ] {
             fs::write(file, source).expect("fixture executable");
             fs::set_permissions(file, fs::Permissions::from_mode(0o700)).expect("executable mode");

@@ -19,11 +19,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each(["success", "failure", "cancel"])(
-  "deletion %s preserves the document unless the API succeeds",
+it.each(["success", "other document", "failure", "cancel"])(
+  "deletion %s preserves the document unless confirmed and the API succeeds",
   async (outcome) => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    vi.stubGlobal("confirm", vi.fn().mockReturnValue(outcome !== "cancel"));
+    const nativeConfirm = vi.fn();
+    vi.stubGlobal("confirm", nativeConfirm);
     vi.mocked(deleteVoiceAssistantDocument)
       .mockReset()
       .mockResolvedValue(
@@ -36,23 +37,19 @@ it.each(["success", "failure", "cancel"])(
       setViewedDocumentPath = vi.fn(),
       showError = vi.fn(),
       refreshAssistant = vi.fn().mockResolvedValue(undefined);
-    const captureTargetDocumentPathRef = { current: target.document_path };
-    let remove: ReturnType<typeof useVoiceDocumentArchive>;
+    const viewingPath = outcome === "other document" ? "voice/keep.md" : target.document_path;
+    const captureTargetDocumentPathRef = { current: viewingPath };
+    let api!: ReturnType<typeof useVoiceDocumentArchive>;
     function Harness() {
-      remove = useVoiceDocumentArchive({
+      api = useVoiceDocumentArchive({
         selectedGroupId: "group",
-        activeDocumentWritePath: target.document_path,
-        viewedDocumentPath: target.document_path,
+        activeDocumentWritePath: viewingPath,
+        viewedDocumentPath: viewingPath,
         documents: [target],
         archivedDocumentPathsRef: { current: new Set() },
         captureTargetDocumentPathRef,
         isCurrentGroup: () => true,
-        getDraftSnapshot: () => ({
-          path: target.document_path,
-          session: 1,
-          content: "",
-          dirty: false,
-        }),
+        getDraftSnapshot: () => ({ path: viewingPath, session: 1, content: "", dirty: false }),
         preserveUnavailableDraft: vi.fn(),
         loadDocumentDraft: vi.fn(),
         clearReferences,
@@ -73,20 +70,38 @@ it.each(["success", "failure", "cancel"])(
     try {
       await act(async () => root.render(<Harness />));
       await act(async () => {
-        await remove(target, true);
+        api.requestAction(target, true);
       });
-      if (outcome === "cancel") expect(deleteVoiceAssistantDocument).not.toHaveBeenCalled();
-      else
+      expect(nativeConfirm).not.toHaveBeenCalled();
+      expect(api.pendingAction?.remove).toBe(true);
+      expect(api.pendingAction?.documentPath).toBe(target.document_path);
+      if (outcome === "cancel") {
+        await act(async () => {
+          api.cancelPendingAction();
+        });
+        expect(api.pendingAction).toBeNull();
+        expect(deleteVoiceAssistantDocument).not.toHaveBeenCalled();
+      } else {
+        await act(async () => {
+          await api.confirmPendingAction();
+        });
+        expect(api.pendingAction).toBeNull();
         expect(deleteVoiceAssistantDocument).toHaveBeenCalledWith("group", target.document_path, {
           by: "user",
         });
-      if (outcome === "success") {
+      }
+      if (outcome === "success" || outcome === "other document") {
         expect(clearReferences).toHaveBeenCalledWith("group", target);
         expect(
           setDocuments.mock.calls[0][0]([target, { ...target, document_path: "other.md" }]),
         ).toEqual([expect.objectContaining({ document_path: "other.md" })]);
-        expect(setViewedDocumentPath).toHaveBeenCalledWith("");
-        expect(captureTargetDocumentPathRef.current).toBe("");
+        if (outcome === "other document") {
+          expect(setViewedDocumentPath).not.toHaveBeenCalled();
+          expect(captureTargetDocumentPathRef.current).toBe(viewingPath);
+        } else {
+          expect(setViewedDocumentPath).toHaveBeenCalledWith("");
+          expect(captureTargetDocumentPathRef.current).toBe("");
+        }
         expect(refreshAssistant).toHaveBeenCalled();
       } else {
         expect(setDocuments).not.toHaveBeenCalled();
@@ -104,8 +119,6 @@ it.each(["new draft", "new session"])(
   "does not discard %s when an archive response arrives late",
   async (kind) => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    const confirm = vi.fn().mockReturnValue(true);
-    vi.stubGlobal("confirm", confirm);
     let finish!: (value: Awaited<ReturnType<typeof deleteVoiceAssistantDocument>>) => void;
     vi.mocked(deleteVoiceAssistantDocument).mockImplementationOnce(
       () =>
@@ -117,9 +130,9 @@ it.each(["new draft", "new session"])(
     const preserve = vi.fn(),
       load = vi.fn(),
       setPath = vi.fn();
-    let remove: ReturnType<typeof useVoiceDocumentArchive>;
+    let api!: ReturnType<typeof useVoiceDocumentArchive>;
     function Harness() {
-      remove = useVoiceDocumentArchive({
+      api = useVoiceDocumentArchive({
         selectedGroupId: "group",
         activeDocumentWritePath: target.document_path,
         viewedDocumentPath: target.document_path,
@@ -147,11 +160,14 @@ it.each(["new draft", "new session"])(
     const root = createRoot(host);
     try {
       await act(async () => root.render(<Harness />));
+      await act(async () => {
+        api.requestAction(target, true);
+      });
+      expect(api.pendingAction?.warning).toContain("Unsaved edits");
       let pending!: Promise<void>;
       await act(async () => {
-        pending = remove(target, true);
+        pending = api.confirmPendingAction();
       });
-      expect(confirm.mock.calls[0][0]).toContain("Unsaved edits");
       snapshot =
         kind === "new draft"
           ? { ...snapshot, content: "later draft" }

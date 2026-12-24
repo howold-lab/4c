@@ -1,0 +1,33 @@
+/* Motion tokens: one duration scale and a small easing set for the whole web UI.
+   New transitions/animations pick from here instead of inventing a near-duplicate
+   value (the audit found 140/150/160/180/200/240/250/280/300/360ms and six
+   curves doing the same jobs). Ambient loops (skeleton, shimmer, pulses) keep
+   their own long periods; they are not interaction feedback.
+   Enter uses decelerate/emphasized, exit is shorter with the exit curve, and
+   spring is reserved for elements that should overshoot slightly. */
+:root {
+  --motion-duration-instant: 100ms; /* press feedback, tiny state flips */
+  --motion-duration-fast: 150ms; /* hover, color, opacity */
+  --motion-duration-base: 200ms; /* popovers, small enter/exit */
+  --motion-duration-medium: 250ms; /* sheets, list items, lift */
+  --motion-duration-slow: 300ms; /* panels, larger surfaces */
+
+  --motion-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --motion-ease-decelerate: cubic-bezier(0.2, 0, 0, 1);
+  --motion-ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --motion-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* Reduced motion collapses the scale itself, so token-driven motion stops
+   without each component remembering its own override. The global rule in
+   index.css still covers anything that hard-codes a duration. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-duration-instant: 0.01ms;
+    --motion-duration-fast: 0.01ms;
+    --motion-duration-base: 0.01ms;
+    --motion-duration-medium: 0.01ms;
+    --motion-duration-slow: 0.01ms;
+  }
+}

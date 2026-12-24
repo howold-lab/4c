@@ -14,11 +14,14 @@ it("names Hermes's first setup apart from Claude's confirmation and the startup 
   for (const keys of [hermes, claude, qoder, vibe, antigravity, other])
     for (const key of Object.values(keys)) expect(en).toHaveProperty([key]);
   expect(hermes).toMatchObject({ pending: "runtimeSetupPending", paused: "runtimeSetupPaused" });
+  // Claude still waits for its confirmation, but once the terminal has closed it is
+  // named like any other runtime, since the closure does not say why it happened.
   expect(claude).toMatchObject({
     pending: "runtimeConfirmationPending",
-    paused: "runtimeConfirmationPaused",
+    paused: "runtimeStartupInputPaused",
+    pausedHint: "runtimeStartupInputPausedHint",
   });
-  // Only Claude and Hermes wait for a confirmation terminal; others pause at startup input.
+  // Hermes names its own first setup; every other runtime pauses at startup input.
   expect(other.paused).toBe("runtimeStartupInputPaused");
   expect(other.pausedHint).toBe("runtimeStartupInputPausedHint");
   expect(qoder).toMatchObject({
@@ -41,6 +44,7 @@ it.each([
   ["kiro", "kiro_login_required", "runtimeKiroLoginPaused"],
   ["droid", "droid_login_required", "runtimeDroidLoginPaused"],
   ["grok", "grok_login_required", "runtimeGrokLoginPaused"],
+  ["auggie", "auggie_login_required", "runtimeAuggieLoginPaused"],
 ])("names the %s sign-in pause by its code", (runtime, code, paused) => {
   const keys = runtimeConfirmationKeys(runtime, code);
   expect(keys).toMatchObject({ paused, pausedHint: `${paused}Hint` });

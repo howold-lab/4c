@@ -1,4 +1,13 @@
-import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { classNames } from "../../utils/classNames";
 
 export type UnderlineTab = {
@@ -50,9 +59,18 @@ export function UnderlineTabs({
 }: UnderlineTabsProps) {
   const generatedId = useId();
   const stripRef = useRef<HTMLDivElement>(null);
+  const [fadeEdges, setFadeEdges] = useState({ start: false, end: false });
   const baseId = idBase ?? generatedId;
   const available = tabs.filter((tab) => !tab.disabledReason);
   const activeTab = available.find((tab) => tab.id === activeId) ?? available[0];
+
+  const syncFadeEdges = useCallback(() => {
+    const strip = stripRef.current;
+    if (!strip) return;
+    const start = strip.scrollLeft > 2;
+    const end = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2;
+    setFadeEdges((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+  }, []);
 
   const tabId = (id: string) => `${baseId}-tab-${id}`;
   const panelId = (tab: UnderlineTab) => tab.panelId ?? `${baseId}-panel-${tab.id}`;
@@ -71,10 +89,17 @@ export function UnderlineTabs({
     const revealActive = () => {
       const tab = document.getElementById(activeTabElementId);
       if (tab) revealTabHorizontally(strip, tab);
+      syncFadeEdges();
     };
     revealActive();
     const frame = requestAnimationFrame(revealActive);
-    if (typeof ResizeObserver === "undefined") return () => cancelAnimationFrame(frame);
+    strip.addEventListener("scroll", syncFadeEdges, { passive: true });
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        cancelAnimationFrame(frame);
+        strip.removeEventListener("scroll", syncFadeEdges);
+      };
+    }
     const observer = new ResizeObserver(revealActive);
     observer.observe(strip);
     if (strip.firstElementChild) observer.observe(strip.firstElementChild);
@@ -82,9 +107,10 @@ export function UnderlineTabs({
     if (tab) observer.observe(tab);
     return () => {
       cancelAnimationFrame(frame);
+      strip.removeEventListener("scroll", syncFadeEdges);
       observer.disconnect();
     };
-  }, [activeTabElementId]);
+  }, [activeTabElementId, syncFadeEdges]);
 
   if (!activeTab) return null;
 
@@ -110,8 +136,20 @@ export function UnderlineTabs({
     focusTab(next.id);
   };
 
+  const fadeStyle: CSSProperties | undefined =
+    fadeEdges.start || fadeEdges.end
+      ? {
+          maskImage: `linear-gradient(to right, ${fadeEdges.start ? "transparent 0, black 20px" : "black 0"}, ${fadeEdges.end ? "black calc(100% - 20px), transparent 100%" : "black 100%"})`,
+          WebkitMaskImage: `linear-gradient(to right, ${fadeEdges.start ? "transparent 0, black 20px" : "black 0"}, ${fadeEdges.end ? "black calc(100% - 20px), transparent 100%" : "black 100%"})`,
+        }
+      : undefined;
+
   return (
-    <div ref={stripRef} className={classNames("overflow-x-auto scrollbar-hide", className)}>
+    <div
+      ref={stripRef}
+      style={fadeStyle}
+      className={classNames("overflow-x-auto scrollbar-hide", className)}
+    >
       <div
         role="tablist"
         aria-label={ariaLabel}

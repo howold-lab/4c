@@ -51,27 +51,27 @@ describe("useActorActions confirmation", () => {
     vi.useRealTimers();
   });
 
-  it("offers the terminal when the user moved to another tab, and withdraws it once answered", async () => {
+  it("offers the terminal after the user opens another pane, and withdraws it once answered", async () => {
     vi.mocked(api.fetchActors).mockResolvedValue({
       ok: true,
       result: { actors: [{ ...actor, running: true, runtime_confirmation_required: true }] },
     });
     vi.mocked(api.startActor).mockImplementation(async () => {
-      useUIStore.getState().setActiveTab("settings");
+      useUIStore.getState().revealTerminal("g", "another-actor");
       return { ok: true, result: { runtime_confirmation_required: true } };
     });
     await act(async () => actions.toggleActorEnabled(actor));
-    expect(useUIStore.getState().activeTab).toBe("settings");
+    expect(useUIStore.getState().terminalReveal?.actorId).toBe("another-actor");
     const notice = useUIStore.getState().notice!;
     expect(notice.message).toBe("Claude is waiting for your confirmation in its terminal.");
     expect(notice.actionLabel).toBe("Open confirmation terminal");
     // As the pop-up does: run the action, then close.
     await act(async () => notice.onAction!());
     useUIStore.getState().dismissNotice();
-    expect(useUIStore.getState().activeTab).toBe(actor.id);
+    expect(useUIStore.getState().terminalReveal?.actorId).toBe(actor.id);
 
     // Answered in the terminal, the Actor no longer waits and the offer goes with it.
-    useUIStore.getState().setActiveTab("chat");
+    useUIStore.getState().setGroupWorkView("g", "messages");
     await act(async () => actions.toggleActorEnabled(actor));
     const again = useUIStore.getState().notice!;
     expect(again).not.toBe(notice);
@@ -112,7 +112,7 @@ describe("useActorActions confirmation", () => {
         action === "start" ? actions.toggleActorEnabled(actor) : actions.relaunchActor(actor),
       );
       expect(useUIStore.getState().errorMsg).toBe("rollback_failed: Fixture persistence failure");
-      expect(useUIStore.getState().activeTab).toBe(actor.id);
+      expect(useUIStore.getState().terminalReveal?.actorId).toBe(actor.id);
       expect(useGroupStore.getState().actors[0].runtime_confirmation_required).toBe(true);
       expect(useUIStore.getState().actorBusy).toEqual({});
     },
@@ -321,7 +321,8 @@ describe("useActorActions concurrent", () => {
         refreshGroups: vi.fn().mockResolvedValue(undefined),
         clearStreamingEventsForActor: vi.fn(),
       });
-      useUIStore.setState({ activeTab: "a", actorBusy: {} });
+      useUIStore.setState({ actorBusy: {} });
+      useUIStore.getState().revealTerminal("g1", "a");
       vi.stubGlobal(
         "confirm",
         vi.fn(() => true),
@@ -345,18 +346,21 @@ describe("useActorActions concurrent", () => {
       try {
         await act(async () => root.render(<Probe />));
         await act(async () => {
-          pending = actions.removeActor({ id: "a" } as Actor, "a");
+          pending = actions.removeActor({ id: "a" } as Actor);
         });
-        if (nextView === "same-actor-other-group")
+        if (nextView === "same-actor-other-group") {
           useGroupStore.setState({ selectedGroupId: "g2" });
-        if (nextView === "other-actor-same-group") useUIStore.setState({ activeTab: "b" });
+          useUIStore.getState().revealTerminal("g2", "a");
+        }
+        if (nextView === "other-actor-same-group") useUIStore.getState().revealTerminal("g1", "b");
         await act(async () => {
           finish();
           await pending;
         });
-        expect(useUIStore.getState().activeTab).toBe(
-          nextView === "unchanged" ? "chat" : nextView === "other-actor-same-group" ? "b" : "a",
-        );
+        expect(useUIStore.getState().terminalReveal).toMatchObject({
+          groupId: nextView === "same-actor-other-group" ? "g2" : "g1",
+          actorId: nextView === "other-actor-same-group" ? "b" : "a",
+        });
         if (nextView === "same-actor-other-group") expect(loadGroup).not.toHaveBeenCalled();
         else expect(loadGroup).toHaveBeenCalledWith("g1");
         expect(refreshActors).toHaveBeenCalledWith("g1");
@@ -420,93 +424,83 @@ describe("useActorActions concurrent", () => {
     }
   });
 
-  it.each([
-    [
-      "en",
-      'Remove "Native fixture" from this Group? Its unfinished tasks will be unassigned, its unanswered requests in this Group closed, and its collaboration state will not be transferred. Resolve outstanding work first. The native application and session will not be stopped.',
-    ],
-    [
-      "zh",
-      "从本工作组移除“Native fixture”？其未完成任务会解除指派，在本组没得到回答的请求会被关闭，协作状态不会转移，请先处理未结事项。原生应用或会话不会停止。",
-    ],
-    [
-      "ja",
-      "「Native fixture」をこのグループから削除しますか？未完了タスクの担当は解除され、このグループでの未回答のリクエストは閉じられ、作業状態は引き継がれません。先に未処理の作業を済ませてください。元のアプリやセッションは停止しません。",
-    ],
-  ])(
-    "confirms non-terminating native membership removal and respects cancellation in %s",
-    async (language, message) => {
-      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-      await i18nReady;
-      const originalLanguage = i18n.language;
-      await i18n.changeLanguage(language);
-      const originalGroup = useGroupStore.getState();
-      const originalUI = useUIStore.getState();
-      const refreshActors = vi.fn().mockResolvedValue(undefined);
-      const clearStreamingEventsForActor = vi.fn();
-      useGroupStore.setState({
-        selectedGroupId: "g_native",
-        refreshActors,
-        refreshGroups: vi.fn().mockResolvedValue(undefined),
-        loadGroup: vi.fn().mockResolvedValue(undefined),
-        clearStreamingEventsForActor,
-      });
-      useUIStore.setState({ activeTab: "native", actorBusy: {} });
-      const confirm = vi.fn().mockReturnValue(false);
-      vi.stubGlobal("confirm", confirm);
-      const remove = vi
-        .spyOn(api, "removeActor")
-        .mockResolvedValue({ ok: true, result: {} } as Awaited<ReturnType<typeof api.removeActor>>);
-      const start = vi
-        .spyOn(api, "startActor")
-        .mockResolvedValue({ ok: true, result: {} } as Awaited<ReturnType<typeof api.startActor>>);
-      const stop = vi
-        .spyOn(api, "stopActor")
-        .mockResolvedValue({ ok: true, result: {} } as Awaited<ReturnType<typeof api.stopActor>>);
-      const restart = vi
-        .spyOn(api, "restartActor")
-        .mockResolvedValue({ ok: true, result: {} } as Awaited<
-          ReturnType<typeof api.restartActor>
-        >);
-      let actions!: ReturnType<typeof useActorActions>;
-      function Probe() {
-        actions = useActorActions("g_native");
-        return null;
+  it("warns that removing native membership keeps the session running and respects cancellation", async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    await i18nReady;
+    const originalLanguage = i18n.language;
+    const originalGroup = useGroupStore.getState();
+    const originalUI = useUIStore.getState();
+    const refreshActors = vi.fn().mockResolvedValue(undefined);
+    const clearStreamingEventsForActor = vi.fn();
+    useGroupStore.setState({
+      selectedGroupId: "g_native",
+      refreshActors,
+      refreshGroups: vi.fn().mockResolvedValue(undefined),
+      loadGroup: vi.fn().mockResolvedValue(undefined),
+      clearStreamingEventsForActor,
+    });
+    useUIStore.setState({ activeTab: "native", actorBusy: {} });
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal("confirm", confirm);
+    const remove = vi
+      .spyOn(api, "removeActor")
+      .mockResolvedValue({ ok: true, result: {} } as Awaited<ReturnType<typeof api.removeActor>>);
+    const start = vi
+      .spyOn(api, "startActor")
+      .mockResolvedValue({ ok: true, result: {} } as Awaited<ReturnType<typeof api.startActor>>);
+    const stop = vi
+      .spyOn(api, "stopActor")
+      .mockResolvedValue({ ok: true, result: {} } as Awaited<ReturnType<typeof api.stopActor>>);
+    const restart = vi
+      .spyOn(api, "restartActor")
+      .mockResolvedValue({ ok: true, result: {} } as Awaited<ReturnType<typeof api.restartActor>>);
+    let actions!: ReturnType<typeof useActorActions>;
+    function Probe() {
+      actions = useActorActions("g_native");
+      return null;
+    }
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const actor: Actor = {
+      id: "native",
+      title: "Native fixture",
+      external_session_id: "codex:fixture",
+      enabled: true,
+      running: true,
+    };
+    try {
+      await act(async () => root.render(<Probe />));
+      for (const [language, warning] of [
+        ["en", "native application and session will not be stopped"],
+        ["zh", "原生应用或会话不会停止"],
+        ["ja", "元のアプリやセッションは停止しません"],
+      ]) {
+        await i18n.changeLanguage(language);
+        await act(async () => actions.removeActor(actor));
+        const prompt = confirm.mock.lastCall?.[0];
+        expect(prompt).toContain(actor.title);
+        expect(prompt).toContain(warning);
       }
-      const host = document.createElement("div");
-      const root = createRoot(host);
-      const actor: Actor = {
-        id: "native",
-        title: "Native fixture",
-        external_session_id: "codex:fixture",
-        enabled: true,
-        running: true,
-      };
-      try {
-        await act(async () => root.render(<Probe />));
-        await act(async () => actions.removeActor(actor, actor.id));
-        expect(confirm).toHaveBeenLastCalledWith(message);
-        expect(remove).not.toHaveBeenCalled();
-        expect(refreshActors).not.toHaveBeenCalled();
-        expect(useUIStore.getState().activeTab).toBe("native");
-        confirm.mockReturnValue(true);
-        await act(async () => actions.removeActor(actor, actor.id));
-        expect(remove).toHaveBeenCalledExactlyOnceWith("g_native", "native");
-        expect(clearStreamingEventsForActor).toHaveBeenCalledExactlyOnceWith("native", "g_native");
-        expect(refreshActors).toHaveBeenCalledExactlyOnceWith("g_native");
-        expect(start).not.toHaveBeenCalled();
-        expect(stop).not.toHaveBeenCalled();
-        expect(restart).not.toHaveBeenCalled();
-        expect(useUIStore.getState().actorBusy).toEqual({});
-      } finally {
-        await act(async () => root.unmount());
-        host.remove();
-        vi.restoreAllMocks();
-        vi.unstubAllGlobals();
-        useGroupStore.setState(originalGroup);
-        useUIStore.setState(originalUI);
-        await i18n.changeLanguage(originalLanguage);
-      }
-    },
-  );
+      expect(remove).not.toHaveBeenCalled();
+      expect(refreshActors).not.toHaveBeenCalled();
+      expect(useUIStore.getState().activeTab).toBe("native");
+      confirm.mockReturnValue(true);
+      await act(async () => actions.removeActor(actor));
+      expect(remove).toHaveBeenCalledExactlyOnceWith("g_native", "native");
+      expect(clearStreamingEventsForActor).toHaveBeenCalledExactlyOnceWith("native", "g_native");
+      expect(refreshActors).toHaveBeenCalledExactlyOnceWith("g_native");
+      expect(start).not.toHaveBeenCalled();
+      expect(stop).not.toHaveBeenCalled();
+      expect(restart).not.toHaveBeenCalled();
+      expect(useUIStore.getState().actorBusy).toEqual({});
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      useGroupStore.setState(originalGroup);
+      useUIStore.setState(originalUI);
+      await i18n.changeLanguage(originalLanguage);
+    }
+  });
 });

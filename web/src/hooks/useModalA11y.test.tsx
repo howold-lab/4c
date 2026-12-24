@@ -261,3 +261,72 @@ it("lets Tab walk a media player's own controls and enters them from the end on 
   expect(guard.dataset.focusPassThrough).toBe("true");
   await act(async () => root.unmount());
 });
+
+it("returns focus to the page launcher when a secondary modal outlives the menu that opened it", async () => {
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    callback(0);
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+
+  function HandoffFixture() {
+    const [menuOpen, setMenuOpen] = useState(false);
+    const [detailOpen, setDetailOpen] = useState(false);
+    const menu = useModalA11y(menuOpen, () => setMenuOpen(false));
+    const detail = useModalA11y(detailOpen, () => setDetailOpen(false));
+    return (
+      <div>
+        <button id="launcher" onClick={() => setMenuOpen(true)}>
+          Menu
+        </button>
+        {detailOpen ? (
+          <div ref={detail.modalRef} role="dialog">
+            <button id="detail-close" onClick={() => setDetailOpen(false)}>
+              Close detail
+            </button>
+          </div>
+        ) : null}
+        {menuOpen ? (
+          <div ref={menu.modalRef} role="dialog">
+            <button
+              id="open-detail"
+              onClick={() => {
+                // 模拟二级弹窗先挂载记录菜单内按钮焦点，随后菜单卸载的交接顺序。
+                setDetailOpen(true);
+              }}
+            >
+              Open files
+            </button>
+            <button id="close-menu-only" onClick={() => setMenuOpen(false)}>
+              Close menu
+            </button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => root.render(<HandoffFixture />));
+
+  const launcher = host.querySelector<HTMLButtonElement>("#launcher")!;
+  launcher.focus();
+  await act(async () => launcher.click());
+  const openDetail = host.querySelector<HTMLButtonElement>("#open-detail")!;
+  expect(document.activeElement).toBe(openDetail);
+
+  // 打开二级弹窗，然后卸载下层菜单（原触发按钮 #open-detail 从 DOM 移除）。
+  await act(async () => openDetail.click());
+  const closeMenuOnly = host.querySelector<HTMLButtonElement>("#close-menu-only")!;
+  await act(async () => closeMenuOnly.click());
+  expect(host.querySelector("#open-detail")).toBeNull();
+
+  // 按 Escape 关闭二级弹窗，焦点应回到最初的页面触发键 #launcher，而不是掉入 document.body。
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+  });
+  expect(document.activeElement).toBe(launcher);
+  await act(async () => root.unmount());
+});

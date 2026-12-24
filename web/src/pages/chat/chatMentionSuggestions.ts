@@ -1,4 +1,4 @@
-import type { Actor, GroupMeta } from "../../types";
+import type { Actor, GroupMeta, SharedGroupAgent } from "../../types";
 import type { ConnectMentionGroup } from "../../hooks/useConnectMentionGroups";
 import type { GroupTaskIndexEntry } from "../../hooks/chat/useGroupTaskIndex";
 
@@ -37,11 +37,46 @@ function matchesMentionFilter(item: ComposerMentionSuggestion, needle: string): 
     .some((part) => String(part).toLowerCase().includes(needle));
 }
 
+/** Recipient selectors offered after "@" alongside the Group's agents. */
+export const MENTION_SELECTORS = ["@all", "@foreman", "@peers"];
+
+/** An explicit menu selection, not a string parsed from the message body. */
+export function sharedMentionSuggestions({
+  filter,
+  local,
+  remote,
+  allLabel,
+  agentCount,
+  chet,
+}: {
+  filter: string;
+  local: Pick<Actor, "id" | "title">[];
+  remote: SharedGroupAgent[];
+  allLabel: string;
+  agentCount: string;
+  chet: boolean;
+}): ComposerMentionSuggestion[] {
+  const choices: ComposerMentionSuggestion[] = [];
+  const add = (value: string, label: string, description?: string) =>
+    choices.push({ kind: "agent", value, label, description });
+  for (const actor of local)
+    add(actor.id, actor.title || actor.id, actor.title ? actor.id : undefined);
+  for (const agent of remote) add(agent.id, agent.title || agent.id, agent.handle);
+  if (chet) add("@chet", "Chet");
+  if (local.length + remote.length) add("@all", allLabel, agentCount);
+  const needle = filter.trim().toLowerCase();
+  const matches = choices.filter((item) => matchesMentionFilter(item, needle));
+  if (!needle) return matches;
+  const exact = (item: ComposerMentionSuggestion) =>
+    [item.value.replace(/^@/, ""), item.label].some((text) => text.toLowerCase() === needle);
+  return matches.sort((a, b) => Number(exact(b)) - Number(exact(a)));
+}
+
 function buildAgentMentionSuggestions(
   recipientActors: Pick<Actor, "id" | "title">[],
   needle: string,
 ): ComposerMentionSuggestion[] {
-  const base = ["@all", "@foreman", "@peers"];
+  const base = MENTION_SELECTORS;
   const actorItems = recipientActors
     .map((actor) => {
       const id = String(actor.id || "").trim();

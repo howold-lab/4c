@@ -44,15 +44,15 @@ describe("buildLiveWorkCards", () => {
       latestActorActivitiesByActorId: {
         helper: [{ id: "queued-1", kind: "queued", status: "started", summary: "queued" }],
       },
-      replySessionsByPendingEventId: {
-        "evt-complete": {
+      replySessionsByKey: {
+        "reviewer:evt-complete": {
           pendingEventId: "evt-complete",
           actorId: "reviewer",
           currentStreamId: "stream-complete",
           phase: "completed",
           updatedAt: Date.parse("2025-01-02T12:00:00Z"),
         },
-        "evt-pending": {
+        "helper:evt-pending": {
           pendingEventId: "evt-pending",
           actorId: "helper",
           currentStreamId: "stream-pending",
@@ -92,7 +92,7 @@ describe("buildLiveWorkCards", () => {
       latestActorPreviewByActorId: {},
       latestActorTextByActorId: {},
       latestActorActivitiesByActorId: {},
-      replySessionsByPendingEventId: {},
+      replySessionsByKey: {},
     });
 
     expect(cards).toEqual([]);
@@ -180,8 +180,8 @@ describe("buildLiveWorkCards", () => {
           },
         ],
       },
-      replySessionsByPendingEventId: {
-        "evt-2": {
+      replySessionsByKey: {
+        "coder:evt-2": {
           pendingEventId: "evt-2",
           actorId: "coder",
           currentStreamId: "stream-2",

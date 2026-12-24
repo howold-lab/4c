@@ -1,6 +1,51 @@
-use super::{apply_actor_context, remove_untrusted_authority, with_post_message_context};
+use super::{
+    apply_actor_context, apply_request_context, remove_untrusted_authority,
+    with_post_message_context,
+};
 use crate::RequestContext;
 use serde_json::{Map, Value, json};
+
+#[test]
+fn group_terminal_uses_the_bound_session_instead_of_tool_arguments() {
+    use cccc_contracts::{
+        group_terminal::{CHET_INSTANCE_ARG, MEMBER_GENERATION_ARG, MEMBER_INSTANCE_ARG},
+        local_session::LocalSessionBinding,
+    };
+    let binding = LocalSessionBinding {
+        group_id: "g_fixture".into(),
+        actor_id: "member".into(),
+        actor_generation: "member-generation".into(),
+        source_id: "pi:fixture".into(),
+        session_revision: "native-launch".into(),
+    };
+    let context = RequestContext {
+        group_id: &binding.group_id,
+        actor_id: &binding.actor_id,
+        binding: None,
+        native_binding: Some(&binding),
+    };
+    let mut args = Map::from_iter([("group_id".into(), json!("g_fixture"))]);
+    for key in [
+        "by",
+        "actor_id",
+        "_cccc_native_source_binding",
+        cccc_core::voice_notifications::ORIGIN_ARG,
+        CHET_INSTANCE_ARG,
+        MEMBER_GENERATION_ARG,
+        MEMBER_INSTANCE_ARG,
+    ] {
+        args.insert(key.into(), json!("model value"));
+    }
+    super::bind_group_terminal_caller(&mut args, Some(context)).expect("valid local target");
+    assert_eq!(
+        args,
+        Map::from_iter([("group_id".into(), json!("g_fixture"))])
+    );
+    apply_request_context("cccc_group_terminal", &mut args, context);
+    assert_eq!(args["by"], "member");
+    args.insert("group_id".into(), json!("g_other"));
+    assert!(super::bind_group_terminal_caller(&mut args, Some(context)).is_err());
+}
 
 #[tokio::test]
 async fn message_tools_reject_model_supplied_im_provenance() {
@@ -998,6 +1043,7 @@ fn model_arguments_cannot_supply_human_profile_authority() {
         "caller_id":"profile-owner",
         "is_admin":true,
         "allowed_groups":["g_other"],
+        "by_group_id":"g_forged",
         "view":"all"
     })
     .as_object()
@@ -1009,7 +1055,52 @@ fn model_arguments_cannot_supply_human_profile_authority() {
     assert!(!args.contains_key("caller_id"));
     assert!(!args.contains_key("is_admin"));
     assert!(!args.contains_key("allowed_groups"));
+    assert!(!args.contains_key("by_group_id"));
     assert_eq!(args["view"], "all");
+}
+
+#[test]
+fn caller_group_is_bound_only_for_actor_sessions_and_preserves_target_group() {
+    let mut actor_args = json!({
+        "action":"stop",
+        "group_id":"g_target",
+        "actor_id":"target-worker"
+    })
+    .as_object()
+    .expect("args")
+    .clone();
+    apply_actor_context(&mut actor_args, Some("lead-a"));
+    super::apply_caller_group(
+        "cccc_actor",
+        &mut actor_args,
+        Some("lead-a"),
+        Some("g_source"),
+    );
+    assert_eq!(actor_args["group_id"], "g_target");
+    assert_eq!(actor_args["actor_id"], "target-worker");
+    assert_eq!(actor_args["by"], "lead-a");
+    assert_eq!(actor_args["by_group_id"], "g_source");
+
+    let mut notify_args = json!({"group_id":"g_target","title":"hi","message":"ok"})
+        .as_object()
+        .expect("args")
+        .clone();
+    apply_actor_context(&mut notify_args, Some("lead-a"));
+    super::apply_caller_group(
+        "cccc_notify",
+        &mut notify_args,
+        Some("lead-a"),
+        Some("g_source"),
+    );
+    assert!(!notify_args.contains_key("by_group_id"));
+
+    let mut user_args = json!({"group_id":"g_target"})
+        .as_object()
+        .expect("args")
+        .clone();
+    apply_actor_context(&mut user_args, Some("user"));
+    super::apply_caller_group("cccc_group", &mut user_args, Some("user"), Some("g_source"));
+    assert!(!user_args.contains_key("by_group_id"));
 }
 
 #[test]
@@ -1041,6 +1132,7 @@ fn pending_mail_context_preserves_message_outcome() {
         "peer1",
         "cccc_message_send",
         &fields,
+        None,
     );
     assert_eq!(success["structuredContent"]["event"]["id"], "event-1");
     assert!(
@@ -1073,9 +1165,38 @@ fn pending_mail_context_preserves_message_outcome() {
         "peer1",
         "cccc_message_send",
         &Default::default(),
+        None,
     );
     assert!(incomplete["structuredContent"]["post_message_nudge"].is_null());
     assert_eq!(incomplete["structuredContent"]["mail_pending"]["count"], 1);
+    assert_eq!(
+        incomplete["structuredContent"]["mail_pending"]["action"],
+        "cccc_inbox_read()"
+    );
+
+    let stale = cccc_contracts::local_session::LocalSessionBinding {
+        group_id: group.group_id.clone(),
+        actor_id: "peer1".into(),
+        actor_generation: "previous".into(),
+        source_id: "claude:fixture".into(),
+        session_revision: "retired".into(),
+    };
+    let original = super::tool_result(json!({"partial_failure":true}));
+    let native = with_post_message_context(
+        &home,
+        original.clone(),
+        &group.group_id,
+        "peer1",
+        "cccc_message_send",
+        &Default::default(),
+        Some(RequestContext {
+            group_id: &stale.group_id,
+            actor_id: &stale.actor_id,
+            binding: None,
+            native_binding: Some(&stale),
+        }),
+    );
+    assert_eq!(native, original);
 }
 
 #[tokio::test]
@@ -1201,5 +1322,101 @@ async fn delegated_and_direct_external_results_preserve_skipped_verification() {
             server.abort();
             let _ = server.await;
         }
+    }
+}
+
+#[test]
+fn only_direct_user_sends_and_replies_include_continuation() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = cccc_core::HomeLayout::from_path(temp.path().join("home")).expect("home");
+    let message = json!({"event":{"id":"e1", "group_id":"g", "kind":"chat.message", "by":"lead",
+        "data":{"message_mode":"send","to":["user"],"sender_runtime":"codex"}}});
+    let project = |name: &str, receipt: &Value| {
+        let result = with_post_message_context(
+            &home,
+            super::tool_result(receipt.clone()),
+            "g",
+            "lead",
+            name,
+            &Default::default(),
+            None,
+        );
+        let text: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().expect("text"))
+                .expect("receipt JSON");
+        assert_eq!(text, result["structuredContent"]);
+        text
+    };
+    for name in ["cccc_message_send", "cccc_message_reply"] {
+        for duplicate in [false, true] {
+            let mut receipt = message.clone();
+            if duplicate {
+                receipt["duplicate"] = json!(true);
+            }
+            let mut expected = receipt.clone();
+            expected["continuation"] = json!(super::CONTINUATION);
+            assert_eq!(project(name, &receipt), expected);
+        }
+        for (path, value) in [
+            ("/event/group_id", json!("remote")),
+            ("/event/by", json!("user")),
+            ("/event/by", json!("svc:chet")),
+            ("/event/data/sender_runtime", Value::Null),
+            ("/event/data/to", json!(["peer"])),
+            ("/event/data/to", json!(["@all"])),
+            ("/event/data/message_mode", json!("request_reply")),
+        ] {
+            let mut receipt = message.clone();
+            *receipt.pointer_mut(path).expect("fixture field") = value;
+            assert_eq!(project(name, &receipt), receipt, "{path}");
+        }
+        for key in ["dst_group_id", "src_group_id", "connect_message", "answer"] {
+            let mut receipt = message.clone();
+            receipt["event"]["data"][key] = json!("other");
+            assert_eq!(project(name, &receipt), receipt, "{key}");
+        }
+        for key in ["partial_failure", "error"] {
+            let mut failed = message.clone();
+            failed[key] = json!(true);
+            assert_eq!(project(name, &failed), failed);
+        }
+        let mut failed = super::tool_result(message.clone());
+        failed["isError"] = json!(true);
+        let result =
+            with_post_message_context(&home, failed, "g", "lead", name, &Default::default(), None);
+        assert_eq!(result["structuredContent"], message);
+    }
+    for name in ["cccc_file_send", "cccc_tracked_send"] {
+        assert_eq!(project(name, &message), message);
+    }
+}
+
+#[test]
+fn incomplete_receipts_and_errors_do_not_prompt_continuation() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = cccc_core::HomeLayout::from_path(temp.path().join("home")).expect("home");
+    for payload in [
+        json!({"event":{"id":"event-1"}}),
+        json!({"receipt":{"status":"retrying"}}),
+        json!({"sent":true,"result":{"event":{"id":"event-2"}}}),
+        json!({"partial_failure":true,"event":{"id":"event-1"}}),
+        json!({"message_sent":false}),
+        json!({"receipt":{"status":"failed"}}),
+        json!({"error":{"code":"invalid_recipient","message":"unknown actor"}}),
+    ] {
+        let result = with_post_message_context(
+            &home,
+            super::tool_result(payload.clone()),
+            "",
+            "",
+            "cccc_message_send",
+            &Default::default(),
+            None,
+        );
+        assert_eq!(result["structuredContent"], payload);
+        let text: serde_json::Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().expect("text"))
+                .expect("payload JSON");
+        assert_eq!(text, payload);
     }
 }

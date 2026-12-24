@@ -33,6 +33,7 @@ type PresentationAttentionState = Record<string, Record<string, boolean>>;
 type VisiblePresentationResource = { groupId: string; slotId: string };
 
 interface ModalState {
+  cancelPendingJump: (() => void) | null;
   // Modal visibility state
   modals: {
     context: boolean;
@@ -51,6 +52,7 @@ interface ModalState {
   contextTaskId: string | null;
   groupConnectionsId: string | null;
   existingSessionsGroupId: string | null;
+  createGroupInitialTab: "blank" | "join";
   /** The Group the capability center was opened for; "" opens it without one, null keeps it closed. */
   capabilityCenterGroupId: string | null;
   presentationViewer: PresentationViewerState | null;
@@ -68,7 +70,6 @@ interface ModalState {
     imSection?: "authorized";
     voiceSection?: "secretary" | "realtime";
     voiceAudio?: boolean;
-    voiceAnalyst?: boolean;
     checkRelease?: boolean;
     nonce: number;
   } | null;
@@ -76,6 +77,7 @@ interface ModalState {
   // Actions
   openModal: (name: keyof ModalState["modals"]) => void;
   closeModal: (name: keyof ModalState["modals"]) => void;
+  openCreateGroup: (tab?: "blank" | "join") => void;
   openExistingSessions: (groupId: string) => void;
   openSettingsTarget: (target: {
     scope?: "group" | "global";
@@ -85,11 +87,9 @@ interface ModalState {
     imSection?: "authorized";
     voiceSection?: "secretary" | "realtime";
     voiceAudio?: boolean;
-    voiceAnalyst?: boolean;
     checkRelease?: boolean;
   }) => void;
   clearSettingsTarget: () => void;
-  openCodexVoiceSettings: () => void;
   setRecipientsModal: (eventId: string | null) => void;
   setRelayModal: (eventId: string | null, groupId?: string, event?: LedgerEvent | null) => void;
   openContextTask: (taskId: string) => void;
@@ -109,7 +109,26 @@ interface ModalState {
   setEditingActor: (actor: Actor | null) => void;
 }
 
+// These editors act on the selected Group. A notification must not change it
+// underneath a draft, even if another editor is covering the first one.
+export function hasGroupEditor({ modals, editingActor }: ModalState): boolean {
+  return modals.settings || modals.groupEdit || modals.addActor || !!editingActor;
+}
+
+// A Group may also disappear or lose access during editing. Retire the old
+// forms before a different Group (possibly with the same Actor IDs) takes over.
+export function retireGroupEditors(): void {
+  const { modals, editingActor, closeModal, setEditingActor } = useModalStore.getState();
+  if (modals.groupEdit) closeModal("groupEdit");
+  if (editingActor) setEditingActor(null);
+  if (modals.addActor) {
+    closeModal("addActor");
+    useFormStore.getState().resetAddActorForm();
+  }
+}
+
 export const useModalStore = create<ModalState>((set) => ({
+  cancelPendingJump: null,
   modals: {
     context: false,
     settings: false,
@@ -127,6 +146,7 @@ export const useModalStore = create<ModalState>((set) => ({
   contextTaskId: null,
   groupConnectionsId: null,
   existingSessionsGroupId: null,
+  createGroupInitialTab: "blank",
   capabilityCenterGroupId: null,
   presentationViewer: null,
   presentationPin: null,
@@ -140,6 +160,7 @@ export const useModalStore = create<ModalState>((set) => ({
     set((state) => ({
       modals: { ...state.modals, [name]: true },
       ...(name === "addActor" ? { existingSessionsGroupId: null } : {}),
+      ...(name === "createGroup" ? { createGroupInitialTab: "blank" as const } : {}),
     })),
 
   closeModal: (name) =>
@@ -148,6 +169,13 @@ export const useModalStore = create<ModalState>((set) => ({
       ...(name === "context" ? { contextTaskId: null } : {}),
       ...(name === "settings" ? { settingsTarget: null } : {}),
       ...(name === "addActor" ? { existingSessionsGroupId: null } : {}),
+      ...(name === "createGroup" ? { createGroupInitialTab: "blank" as const } : {}),
+    })),
+
+  openCreateGroup: (tab = "blank") =>
+    set((state) => ({
+      modals: { ...state.modals, createGroup: true },
+      createGroupInitialTab: tab,
     })),
 
   openExistingSessions: (groupId) =>
@@ -168,26 +196,11 @@ export const useModalStore = create<ModalState>((set) => ({
         imSection: target.imSection,
         voiceSection: target.voiceSection,
         voiceAudio: target.voiceAudio,
-        voiceAnalyst: target.voiceAnalyst,
         checkRelease: target.checkRelease,
         nonce: Date.now(),
       },
     })),
   clearSettingsTarget: () => set({ settingsTarget: null }),
-  // Chet's gear opens Chet's own Runtime tab. The call tabs only apply during voice calls,
-  // and someone who only types to Chet should land on what runs it; a call problem still
-  // opens the call preferences through openSettingsTarget.
-  openCodexVoiceSettings: () =>
-    set((state) => ({
-      modals: { ...state.modals, settings: true },
-      settingsTarget: {
-        scope: "global",
-        tab: "voice",
-        voiceSection: "realtime",
-        voiceAnalyst: true,
-        nonce: Date.now(),
-      },
-    })),
   setGroupConnections: (groupId) => set({ groupConnectionsId: groupId }),
   setCapabilityCenter: (groupId) =>
     set({ capabilityCenterGroupId: groupId === null ? null : String(groupId || "").trim() }),

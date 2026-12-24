@@ -1,3 +1,4 @@
+import type { ChatDisplayEvent } from "../../hooks/chat/chatInternalChatter";
 import type { ChatMessageData, LedgerEvent } from "../../types";
 import { projectMessageMode } from "../../utils/crossGroupRecipients";
 
@@ -15,11 +16,14 @@ function messageAuthor(message: LedgerEvent): string {
 }
 
 export function getMessageRowGrouping(
-  previousMessage: LedgerEvent | undefined,
-  message: LedgerEvent | undefined,
+  previousMessage: ChatDisplayEvent | undefined,
+  message: ChatDisplayEvent | undefined,
 ): { collapseHeader: boolean; compactSpacing: boolean; sameSender: boolean } {
   const separate = { collapseHeader: false, compactSpacing: false, sameSender: false };
   if (!previousMessage || !message) return separate;
+  if (previousMessage._chatterGroup || message._chatterGroup || message._chatterExpandedHeader) {
+    return separate;
+  }
   if (previousMessage.kind !== "chat.message" || message.kind !== "chat.message") {
     return separate;
   }

@@ -29,6 +29,15 @@ fn request(op: &str, args: Value) -> DaemonRequest {
 }
 #[tokio::test]
 async fn two_homes_pair_and_exchange_files_replies_reconnect_and_revoke_without_web_or_account() {
+    exercise_direct_delivery(false).await;
+}
+
+#[tokio::test]
+async fn direct_between_shared_groups_delivers_messages_and_replies_once_after_reconnect() {
+    exercise_direct_delivery(true).await;
+}
+
+async fn exercise_direct_delivery(shared: bool) {
     let temp = tempfile::tempdir().expect("temp");
     let a = HomeLayout::from_path(temp.path().join("a")).expect("home");
     let b = HomeLayout::from_path(temp.path().join("b")).expect("home");
@@ -54,6 +63,10 @@ async fn two_homes_pair_and_exchange_files_replies_reconnect_and_revoke_without_
     let id = direct::join(&b, &gb.group_id, &text).expect("join");
     let ka = InstanceIdentity::load(&a).expect("key");
     let kb = InstanceIdentity::load(&b).expect("key");
+    if shared {
+        cccc_core::shared_group::SharedGroupStore::share(&a, &ga.group_id, "Alice").unwrap();
+        cccc_core::shared_group::SharedGroupStore::share(&b, &gb.group_id, "Bob").unwrap();
+    }
     assert!(
         !cccc_core::membership::load(&a)
             .expect("membership")
@@ -121,6 +134,7 @@ async fn two_homes_pair_and_exchange_files_replies_reconnect_and_revoke_without_
     );
     let sent = crate::dispatch::dispatch(&a, &send);
     assert!(sent.ok, "{sent:?}");
+    assert_eq!(sent.result["source_projected"], true);
     let delivery = sent.result["delivery_id"].as_str().expect("id");
     let mut interrupted = cccc_core::connect_delivery::load(&a, &kb.peer_id, delivery)
         .expect("outbox")
@@ -134,6 +148,7 @@ async fn two_homes_pair_and_exchange_files_replies_reconnect_and_revoke_without_
         .iter()
         .find(|e| e.kind == "chat.message")
         .expect("message");
+    assert!(!received.data.contains_key("sg"));
     let blob = received.data["attachments"][0]["path"]
         .as_str()
         .expect("blob");

@@ -21,15 +21,19 @@ impl WorkspaceUntrusted {
         workspace: &Path,
         launch: ConfirmationLaunch,
     ) -> Option<io::Error> {
-        detail.contains(REFUSAL).then(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                Self {
-                    workspace: workspace.to_path_buf(),
-                    launch,
-                },
-            )
-        })
+        detail
+            .contains(REFUSAL)
+            .then(|| Self::error(workspace, launch))
+    }
+
+    pub(super) fn error(workspace: &Path, launch: ConfirmationLaunch) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            Self {
+                workspace: workspace.to_owned(),
+                launch,
+            },
+        )
     }
 }
 

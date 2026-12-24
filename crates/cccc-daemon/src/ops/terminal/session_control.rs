@@ -10,16 +10,16 @@ pub(super) fn ready(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     }
     let (group, actor) = ids(request)?;
     let generation = required_arg(request, "generation")?;
-    let doc = load_pty_target(home, &group, &actor).map_err(|error| {
-        if error.code == "not_pty_actor" {
-            stale_startup_input()
-        } else {
-            error
-        }
-    })?;
-    if let Some(member) = cccc_core::actors::find(&doc, &actor)
-        && let Some(retired) =
-            crate::ops::actor_runtime::retirement(home, &group, member).map_err(OpError::io)?
+    // The next launch may be headless while the live Codex viewer still
+    // owns a gate. The runtime checks gate support and generation together.
+    let doc = GroupStore::new(home.clone())
+        .map_err(OpError::io)?
+        .load(&group)
+        .map_err(|_| OpError::new("group_not_found", format!("group not found: {group}")))?;
+    let member = cccc_core::actors::find(&doc, &actor)
+        .ok_or_else(|| OpError::new("actor_not_found", format!("actor not found: {actor}")))?;
+    if let Some(retired) =
+        crate::ops::actor_runtime::retirement(home, &group, member).map_err(OpError::io)?
     {
         return Err(retired.into());
     }
@@ -40,14 +40,16 @@ fn stale_startup_input() -> OpError {
     )
 }
 
-pub(super) fn status(request: &DaemonRequest) -> OpResult {
+pub(super) fn status(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let (group_id, actor_id) = ids(request)?;
+    load_pty_target(home, &group_id, &actor_id)?;
     let status = cccc_runtime::status(&group_id, &actor_id).map_err(runtime_error)?;
     object(json!({"session": status}))
 }
 
-pub(super) fn attachment_status(request: &DaemonRequest) -> OpResult {
+pub(super) fn attachment_status(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let (group_id, actor_id) = ids(request)?;
+    load_pty_target(home, &group_id, &actor_id)?;
     let attachment_id = request
         .args
         .get("attachment_id")
@@ -64,11 +66,12 @@ pub(super) fn attachment_status(request: &DaemonRequest) -> OpResult {
     object(status)
 }
 
-pub(super) fn write(_home: &HomeLayout, request: &DaemonRequest) -> OpResult {
+pub(super) fn write(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let (group_id, actor_id) = ids(request)?;
     let data = string_arg(request, "data")
         .filter(|value| !value.is_empty())
         .ok_or_else(|| OpError::new("invalid_args", "data is required"))?;
+    load_pty_target(home, &group_id, &actor_id)?;
     cccc_runtime::write(&group_id, &actor_id, data.as_bytes()).map_err(runtime_error)?;
     object(json!({"written": data.len()}))
 }

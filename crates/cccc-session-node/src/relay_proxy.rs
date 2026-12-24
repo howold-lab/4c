@@ -2,6 +2,23 @@
 use hyper_util::client::proxy::matcher::Matcher;
 use url::Url;
 
+/// The proxy that the operating system has set for a destination.
+pub enum SystemProxy {
+    Direct,
+    /// An `http`, `https` or `socks5` address without credentials.
+    Proxy(Url),
+    Unavailable,
+}
+
+/// Read the current system setting for one destination, without network traffic.
+pub fn system_proxy(target: &Url) -> SystemProxy {
+    match super::relay_proxy_system::select(target) {
+        Selection::Direct => SystemProxy::Direct,
+        Selection::Proxy(url) => SystemProxy::Proxy(url),
+        Selection::Unavailable => SystemProxy::Unavailable,
+    }
+}
+
 pub(crate) enum Selection {
     Direct,
     Proxy(Url),
@@ -13,7 +30,11 @@ fn variable(upper: &str, lower: &str) -> Option<String> {
 }
 
 pub(crate) fn select(relay: &Url) -> Selection {
-    select_with_system(relay, super::relay_proxy_system::select)
+    match select_with_system(relay, super::relay_proxy_system::select) {
+        // iroh relays cannot use a SOCKS proxy.
+        Selection::Proxy(proxy) if proxy.scheme() == "socks5" => Selection::Unavailable,
+        selected => selected,
+    }
 }
 
 pub(crate) fn select_with_system(relay: &Url, system: impl FnOnce(&Url) -> Selection) -> Selection {

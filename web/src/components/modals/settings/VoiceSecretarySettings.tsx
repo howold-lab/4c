@@ -6,30 +6,19 @@ import { Button } from "../../ui/button";
 import { PillTabs } from "../../ui/pill-tabs";
 import { LcdIcon } from "../../Icons";
 import { SelectCombobox } from "../../SelectCombobox";
-import {
-  SettingsCard,
-  SettingsNotice,
-  SettingsRow,
-  SettingsSaveBar,
-  SettingsSwitch,
-} from "./SettingsKit";
-import { VoiceRuntimeProfileActions } from "../../../features/voice/VoiceRuntimeProfileActions";
-import { secretaryReadinessIssue } from "../../../features/voice/secretaryReadiness";
-import { StructuredRuntimeSettingsFields } from "../StructuredRuntimeSettingsFields";
-import { secretaryRuntimes } from "../../../features/voice/voiceRuntimeOptions";
+import { SettingsCard, SettingsNotice, SettingsRow, SettingsSwitch } from "./SettingsKit";
 import { LocalAsrModels } from "./LocalAsrModels";
 import { ExternalAsrSettings } from "./ExternalAsrSettings";
 import type { useVoiceSecretarySettings } from "./useVoiceSecretarySettings";
 import { inputClass } from "./types";
 
-type SecretarySection = "runtime" | "capture" | "processing";
+type SecretarySection = "capture" | "processing";
 
 export function VoiceSecretarySettings({
   active,
   visible,
   form,
   leaveError,
-  onProfileEditingChange,
   onAsrEditingChange,
   onModelsBusyChange,
 }: {
@@ -37,22 +26,15 @@ export function VoiceSecretarySettings({
   visible: boolean;
   form: ReturnType<typeof useVoiceSecretarySettings>;
   leaveError: string;
-  onProfileEditingChange: (editing: boolean) => void;
   onAsrEditingChange: (dirty: boolean, busy: boolean) => void;
   onModelsBusyChange: (busy: boolean) => void;
 }) {
   const { t } = useTranslation("settings");
   const { t: tChat } = useTranslation("chat");
-  const { t: tModals } = useTranslation("modals");
-  const [subSection, setSubSection] = useState<SecretarySection>("runtime");
+  const [subSection, setSubSection] = useState<SecretarySection>("capture");
   const preferences = form.preferences;
-  const secretaryIssue = secretaryReadinessIssue(form.state);
   const external = preferences.recognition_backend === "external_provider_asr";
   const local = preferences.recognition_backend === "assistant_service_local_asr";
-  const effectiveRuntime =
-    form.mode === "profile" ? form.selectedProfile?.runtime : form.settings.runtime;
-  const hasRuntimeDraft = Boolean(form.runtimeChanged || form.backlogAction);
-
   return (
     <section
       id="voice-settings-secretary-panel"
@@ -61,140 +43,17 @@ export function VoiceSecretarySettings({
       aria-labelledby="voice-settings-tab-secretary"
       className="min-w-0"
     >
+      {form.settingsLoadFailed && form.error && (
+        <SettingsNotice tone="warning" role="alert">
+          {form.error}
+        </SettingsNotice>
+      )}
       <PillTabs
         ariaLabel={t("voiceSettings.secretary")}
         idBase="voice-secretary-settings"
         value={subSection}
         onChange={setSubSection}
         items={[
-          {
-            id: "runtime",
-            label: tModals("chet.runtime"),
-            panelClassName: "space-y-4",
-            content: (
-              <>
-                <StructuredRuntimeSettingsFields
-                  form={form}
-                  allowUnconfigured
-                  availableRuntimes={secretaryRuntimes}
-                  runtimeHint={t("voiceSettings.runtimeHint")}
-                  commandHint={t("voiceSettings.commandHint")}
-                />
-                {effectiveRuntime === "claude" && (
-                  <SettingsNotice
-                    tone="info"
-                    className="text-xs text-[var(--color-text-secondary)]"
-                  >
-                    {t("voiceSettings.claudeTrustHint")}
-                  </SettingsNotice>
-                )}
-                {secretaryIssue && secretaryIssue.code !== "not_configured" && (
-                  <SettingsNotice tone="warning" role="status">
-                    <span>{t(secretaryIssue.titleKey)}</span>
-                    {secretaryIssue.detail && (
-                      <span className="block">{secretaryIssue.detail}</span>
-                    )}
-                  </SettingsNotice>
-                )}
-                {!!form.state?.invalid_sources && (
-                  <SettingsNotice tone="warning" role="status">
-                    {t("voiceSettings.sourcesInvalid", { count: form.state.invalid_sources })}
-                  </SettingsNotice>
-                )}
-                {form.configured && !!form.state?.backlog_sources && (
-                  <fieldset
-                    className="space-y-2 border-t border-[var(--glass-border-subtle)] pt-4"
-                    disabled={form.preferencesDisabled}
-                  >
-                    <legend className="text-sm font-medium">
-                      {t("voiceSettings.backlogTitle", { count: form.state?.backlog_sources })}
-                    </legend>
-                    <p className="text-xs leading-5 text-[var(--color-text-muted)]">
-                      {t("voiceSettings.backlogHint")}
-                    </p>
-                    {(["process", "hold"] as const).map((action) => (
-                      <label key={action} className="flex items-start gap-2 text-xs leading-5">
-                        <input
-                          type="radio"
-                          name="secretary-backlog"
-                          className="mt-1"
-                          checked={form.backlogAction === action}
-                          onChange={() => form.setBacklogAction(action)}
-                        />
-                        {t(
-                          action === "process"
-                            ? "voiceSettings.processBacklog"
-                            : "voiceSettings.holdBacklog",
-                        )}
-                      </label>
-                    ))}
-                    {!form.runtimeChanged ? (
-                      <Button
-                        size="sm"
-                        disabled={form.saveDisabled}
-                        onClick={() => void form.save()}
-                      >
-                        {t("voiceSettings.applyBacklog")}
-                      </Button>
-                    ) : (
-                      <p className="text-xs leading-5 text-[var(--color-text-muted)]">
-                        {t("voiceSettings.backlogWithRuntime")}
-                      </p>
-                    )}
-                  </fieldset>
-                )}
-                <div className="space-y-3 pt-1">
-                  <div className="min-w-0 text-xs leading-5 break-words">
-                    {form.error ? (
-                      <p
-                        role="alert"
-                        className="text-rose-600 dark:text-rose-300"
-                        data-status-tone="error"
-                      >
-                        {form.error}
-                      </p>
-                    ) : form.notice ? (
-                      <p
-                        role="status"
-                        className="text-emerald-700 dark:text-emerald-300"
-                        data-status-tone="ok"
-                      >
-                        {form.notice}
-                      </p>
-                    ) : (
-                      <p className="text-[var(--color-text-muted)]">
-                        {t("voiceSettings.applyHint")}
-                      </p>
-                    )}
-                  </div>
-                  <SettingsSaveBar
-                    label={t("common:save")}
-                    busy={form.saving}
-                    onSave={() => void form.save()}
-                    disabled={form.saveDisabled || !form.runtimeChanged}
-                    actions={
-                      <>
-                        {hasRuntimeDraft && (
-                          <Button
-                            variant="secondary"
-                            disabled={form.editingDisabled}
-                            onClick={form.discard}
-                          >
-                            {t("voiceSettings.discardRuntime")}
-                          </Button>
-                        )}
-                        <VoiceRuntimeProfileActions
-                          form={form}
-                          name="Voice Secretary"
-                          onEditingChange={onProfileEditingChange}
-                        />
-                      </>
-                    }
-                  />
-                </div>
-              </>
-            ),
-          },
           {
             id: "capture",
             label: t("voiceSettings.captureTitle"),

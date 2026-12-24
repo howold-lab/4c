@@ -139,8 +139,8 @@ before removing the executable:
      `agy mcp remove cccc`.
    - Cursor (earlier versions): the `cccc` server in `~/.cursor/mcp.json`. Kimi Code: the `cccc`
      server in `~/.kimi-code/mcp.json` (or under `KIMI_CODE_HOME`).
-     Grok: the `[mcp_servers.cccc]` table in `~/.grok/config.toml` (or under
-     `GROK_HOME`). Cline: the `cccc` server in its
+     Grok: the `[mcp_servers.cccc]` table, with its `env` table, in
+     `~/.grok/config.toml` (or under `GROK_HOME`). Cline: the `cccc` server in its
      `cline_mcp_settings.json`, by default under `~/.cline/data/settings/`
      (`CLINE_MCP_SETTINGS_PATH`, `CLINE_DATA_DIR` or `CLINE_DIR` move it).
 
@@ -265,7 +265,8 @@ again.
 ### Agent isn't responding to my messages?
 
 1. Check if the agent is running (green indicator in Web UI)
-2. Check the inbox: `cccc inbox --actor-id <agent-id>`
+2. If you sent Mail, [check the Inbox summary](best-practices.md#messages-not-delivered).
+   Running `cccc inbox` marks the returned Mail as read for the agent.
 3. Look at the terminal tab for errors
 4. Try restarting the agent
 

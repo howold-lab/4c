@@ -1,14 +1,17 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo } from "react";
+import i18n from "i18next";
 import { reloadPage } from "./features/connect/reloadPage";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { DropOverlay } from "./components/DropOverlay";
-const AppModals = lazy(() =>
-  import("./components/AppModals").then((m) => ({ default: m.AppModals })),
-);
+const loadAppModals = () =>
+  import("./components/AppModals").then((m) => ({ default: m.AppModals }));
 import { ReleaseUpdateNotice, WebUpdateNotice } from "./components/app/WebUpdateNotice";
 import { AppFeedback } from "./components/app/AppFeedback";
 import { DaemonVersionNotice } from "./components/app/DaemonVersionNotice";
 import { useCodexVoiceShell } from "./features/codexVoice/useCodexVoiceShell";
+import { useChetAttention } from "./features/chet/useChetAttention";
+import { VoiceMenuKey } from "./features/codexVoice/VoiceMenuKey";
+import { VoiceStatusBar } from "./features/codexVoice/VoiceStatusBar";
 import { AppShell } from "./components/app/AppShell";
 import { useTextScale } from "./hooks/useTextScale";
 import { useTheme } from "./hooks/useTheme";
@@ -45,7 +48,7 @@ import { useChatOutboxStore } from "./stores/chatOutboxStore";
 import { requestWorkspaceNavigation } from "./stores/workspaceNavigation";
 import type { LedgerEvent } from "./types";
 import type { ComposerMentionKind } from "./pages/chat/chatMentionSuggestions";
-import { shouldMountAppModals } from "./utils/appLazyMount";
+import { dismissAppModals, shouldMountAppModals } from "./utils/appLazyMount";
 import { publishCapabilityChanged } from "./utils/capabilityEvents";
 import { filterVisibleRuntimeActors } from "./utils/runtimeVisibility";
 import { getEffectiveComposerDestGroupId } from "./stores/useComposerStore";
@@ -59,6 +62,7 @@ import { PendingReplyProvider } from "./features/pendingReplies/PendingReplyProv
 import { usePageSoundController } from "./features/pageSound/controller";
 import { useComposerDraftKeep } from "./hooks/useComposerDraftKeep";
 import { CenteredMediaViewer } from "./components/messageBubble/CenteredMediaViewer";
+import { usePendingGroupTerminal } from "./features/groupTerminal/usePendingGroupTerminal";
 
 // Body already reserves the top safe area. Keep this flow box inside the
 // visual viewport; fixed overlays still use the complete VISUAL_VIEWPORT_BOX.
@@ -144,6 +148,7 @@ export default function App({
   const sseStatus = useUIStore((s) => s.sseStatus);
 
   const openModal = useModalStore((s) => s.openModal);
+  const openCreateGroup = useModalStore((s) => s.openCreateGroup);
   const openSettingsTarget = useModalStore((s) => s.openSettingsTarget);
   const groupEditOpen = useModalStore((s) => s.modals.groupEdit);
   const searchOpen = useModalStore((s) => s.modals.search);
@@ -203,6 +208,16 @@ export default function App({
 
   const [showMentionMenu, setShowMentionMenu] = React.useState(false);
   const [mentionFilter, setMentionFilter] = React.useState("");
+  // React.lazy 会缓存失败的动态 import Promise；通过递增版本号让 ErrorBoundary「重试」真正重新拉取模块。
+  const [appModalsRetryKey, setAppModalsRetryKey] = React.useState(0);
+  const AppModalsComponent = useMemo(() => {
+    void appModalsRetryKey;
+    return lazy(loadAppModals);
+  }, [appModalsRetryKey]);
+  const dismissBrokenAppModals = useCallback(() => {
+    dismissAppModals(useModalStore.getState());
+    setAppModalsRetryKey((k) => k + 1);
+  }, []);
   const [mentionKind, setMentionKind] = React.useState<ComposerMentionKind>("agent");
   const [mentionActorScope, setMentionActorScope] = React.useState<"selected" | "destination">(
     "selected",
@@ -268,12 +283,6 @@ export default function App({
   });
 
   useEffect(() => {
-    if (activeTab === "chat") return;
-    if (visibleRuntimeActors.some((actor) => String(actor.id || "") === activeTab)) return;
-    setActiveTab("chat");
-  }, [activeTab, setActiveTab, visibleRuntimeActors]);
-
-  useEffect(() => {
     const gid = String(selectedGroupId || "").trim();
     if (!gid) {
       return undefined;
@@ -323,7 +332,10 @@ export default function App({
         groupSettings,
         groupDoc?.group_id === selectedGroupId ? chetGeneration(groupDoc) : "",
       );
-      if (!replyComposerState) return;
+      if (!replyComposerState) {
+        showError(i18n.t("chat:replyTargetUnavailable"));
+        return;
+      }
 
       if (replyComposerState.destGroupId) {
         setDestGroupId(replyComposerState.destGroupId);
@@ -341,6 +353,7 @@ export default function App({
       setDestGroupId,
       setReplyTarget,
       setReplyToText,
+      showError,
     ],
   );
 
@@ -397,7 +410,7 @@ export default function App({
   const localWorkspaceHidden = remoteSelected || pendingInboxOpen;
   const navigationGroupId = localWorkspaceHidden ? "" : selectedGroupId;
   const { selectLocal } = connect;
-  const showLocalGroup = useCallback(
+  const applyLocalGroup = useCallback(
     (groupId: string) => {
       selectLocal();
       useUIStore.getState().setPendingInboxOpen(false);
@@ -405,6 +418,27 @@ export default function App({
     },
     [selectLocal, setSelectedGroupId],
   );
+  const { dropOverlayOpen, handleAppendComposerFiles, resetDragDrop, WEB_MAX_FILE_MB } =
+    useDragDrop({ selectedGroupId: navigationGroupId });
+
+  const {
+    parseUrlDeepLink: parseMessageLink,
+    openMessageWindow,
+    selectGroup: showLocalGroup,
+  } = useDeepLink({
+    groups,
+    groupsLoaded,
+    setGroups,
+    getGroupsSnapshot,
+    selectedGroupId: navigationGroupId,
+    setSelectedGroupId: applyLocalGroup,
+    localWorkspaceHidden,
+    setActiveTab,
+    openChatWindow,
+    showError,
+  });
+  parseUrlDeepLinkRef.current = parseMessageLink;
+
   const [pendingMember, setPendingMember] = React.useState<{
     groupId: string;
     actorId: string;
@@ -421,22 +455,6 @@ export default function App({
     },
     [showLocalGroup],
   );
-  const { dropOverlayOpen, handleAppendComposerFiles, resetDragDrop, WEB_MAX_FILE_MB } =
-    useDragDrop({ selectedGroupId: navigationGroupId });
-
-  const { parseUrlDeepLink: parseMessageLink, openMessageWindow } = useDeepLink({
-    groups,
-    groupsLoaded,
-    setGroups,
-    getGroupsSnapshot,
-    selectedGroupId: navigationGroupId,
-    setSelectedGroupId: showLocalGroup,
-    localWorkspaceHidden,
-    setActiveTab,
-    openChatWindow,
-    showError,
-  });
-  parseUrlDeepLinkRef.current = parseMessageLink;
 
   const { handleTouchStart, handleTouchEnd } = useSwipeNavigation({
     tabs: allTabs,
@@ -480,8 +498,8 @@ export default function App({
     cleanupSSE,
   });
 
-  // The Group change resets the active tab. Wait for that Group's member list
-  // before opening a member, since IDs can repeat in different Groups.
+  // Wait for that Group's member list before locating a member, since IDs can
+  // repeat in different Groups.
   useEffect(() => {
     if (!pendingMember) return;
     const inTargetGroup = navigationGroupId === pendingMember.groupId;
@@ -492,9 +510,7 @@ export default function App({
       !selectedGroupActorStatusProvisional &&
       visibleRuntimeActors.some((actor) => actor.id === pendingMember.actorId)
     ) {
-      const ui = useUIStore.getState();
-      ui.setChatMobileSurface(pendingMember.groupId, "messages");
-      ui.setActiveTab(pendingMember.actorId);
+      useUIStore.getState().revealTerminal(pendingMember.groupId, pendingMember.actorId);
     }
   }, [
     navigationGroupId,
@@ -503,8 +519,28 @@ export default function App({
     selectedGroupActorsHydrating,
     visibleRuntimeActors,
   ]);
+  // A command brought from Chet's panel opens its Group's terminal once that Group is visible.
+  const openGroupTerminal = usePendingGroupTerminal(navigationGroupId, showLocalGroup);
 
-  const codexVoice = useCodexVoiceShell(!webReadOnly && canManageGroups && !connectEmbedded);
+  const voiceAllowed = !webReadOnly && canManageGroups && !connectEmbedded;
+  const codexVoice = useCodexVoiceShell(voiceAllowed, { openMessage: openMessageWindow });
+  // Chet takes no work after a failed start or while saved settings wait for a restart.
+  const chetAttention = useChetAttention(
+    codexVoice.controller,
+    Boolean(codexVoice.chet.status?.start_problem || codexVoice.chet.status?.restart_required),
+  );
+  const showChetAttention = voiceAllowed && chetAttention;
+  const voiceMenuKey = voiceAllowed ? (
+    <div className="shrink-0 border-r border-[var(--glass-border-subtle)] md:hidden">
+      <VoiceMenuKey controller={codexVoice.controller} onOpenPanel={codexVoice.openCallPanel} />
+    </div>
+  ) : null;
+  const voiceStatusBar =
+    voiceAllowed && codexVoice.controller.isEngaged ? (
+      <div className="shrink-0 md:hidden">
+        <VoiceStatusBar controller={codexVoice.controller} />
+      </div>
+    ) : null;
   // Whole-host figures are for a confirmed administrator of this private Web. Settings access
   // alone is not enough: a remote Web that still awaits its first administrator grants it.
   const hostStatusAllowed = webModeKnown && !webReadOnly && isWebAdmin === true && !connectEmbedded;
@@ -593,11 +629,20 @@ export default function App({
           connect={connectEmbedded ? undefined : connect}
           remoteWorkspace={
             remoteSelected ? (
-              <ConnectRemotePanel workbench={connect} onOpenSidebar={() => setSidebarOpen(true)} />
+              <ConnectRemotePanel
+                workbench={connect}
+                onOpenSidebar={() => setSidebarOpen(true)}
+                chetAttention={showChetAttention}
+                voiceMenuKey={voiceMenuKey}
+                voiceStatusBar={voiceStatusBar}
+              />
             ) : undefined
           }
-          canUseVoice={canManageGroups && !connectEmbedded}
-          onOpenVoiceSource={openMessageWindow}
+          canUseVoice={voiceAllowed}
+          chetAttention={showChetAttention}
+          voiceMenuKey={voiceMenuKey}
+          voiceStatusBar={voiceStatusBar}
+          onOpenGroupTerminal={openGroupTerminal}
           onOpenMessage={openMessageWindow}
           orderedGroups={orderedGroups}
           archivedGroupIds={archivedGroupIds}
@@ -609,7 +654,6 @@ export default function App({
           recipientActors={recipientActors}
           recipientActorsBusy={recipientActorsBusy}
           destGroupScopeLabel={destGroupScopeLabel}
-          activeTab={activeTab}
           busy={busy}
           isTransitioning={isTransitioning}
           sidebarOpen={sidebarOpen}
@@ -647,6 +691,13 @@ export default function App({
                 }
               : undefined
           }
+          onJoinGroup={
+            !webReadOnly && canManageGroups && isWebAdmin === true
+              ? () => {
+                  openCreateGroup("join");
+                }
+              : undefined
+          }
           onCloseSidebar={() => setSidebarOpen(false)}
           onToggleSidebar={toggleSidebarCollapsed}
           onResizeSidebar={setSidebarWidth}
@@ -670,9 +721,17 @@ export default function App({
           searchOpen={searchOpen && !isSmallScreen}
           onOpenSearch={() => {
             // Search is a mode of the message area; the header button opens and closes it.
-            if (useModalStore.getState().modals.search)
+            if (useModalStore.getState().modals.search) {
               useModalStore.getState().closeModal("search");
-            else openModal("search");
+              return;
+            }
+            // 从终端视图或手机全屏覆盖面板（任务/文件/演示）进入搜索时，先切回消息视图，避免点了无反应。
+            if (selectedGroupId) {
+              const ui = useUIStore.getState();
+              ui.setGroupWorkView(selectedGroupId, "messages");
+              ui.setChatMobileSurface(selectedGroupId, "messages");
+            }
+            openModal("search");
           }}
           onOpenContext={() => {
             if (selectedGroupId && !groupContext) void fetchContext(selectedGroupId);
@@ -685,7 +744,6 @@ export default function App({
           accountLabel={connectEmbedded ? embeddedAccountLabel : connect.accountLabel}
           onOpenAccount={() => openSettingsTarget({ scope: "global", tab: "account" })}
           onOpenMobileMenu={() => openModal("mobileMenu")}
-          onTabChange={handleTabChange}
           appendComposerFiles={handleAppendComposerFiles}
           setMentionFilter={setMentionFilter}
           setMentionKind={setMentionKind}
@@ -715,10 +773,15 @@ export default function App({
       />
 
       {shouldRenderAppModals ? (
-        <ErrorBoundary overlay>
+        <ErrorBoundary
+          overlay
+          onReset={() => setAppModalsRetryKey((k) => k + 1)}
+          onDismiss={dismissBrokenAppModals}
+        >
           <Suspense fallback={null}>
-            <AppModals
+            <AppModalsComponent
               codexVoice={codexVoice}
+              voiceHeaderKey={voiceAllowed}
               isDark={isDark}
               theme={theme}
               textScale={textScale}

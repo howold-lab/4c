@@ -273,6 +273,13 @@ it("grows a member's hover label into the usage its runtime reported", async () 
   }
 });
 
+it("keeps +N's box tile-sized when its hidden members carry no marks", async () => {
+  await render([actor("alpha"), actor("beta"), actor("gamma")]);
+  await relayout(1);
+  expect(more()?.textContent).toBe("+2");
+  expect(more()?.hasAttribute("data-more-marks")).toBe(false);
+});
+
 it("lists the hidden members in +N and opens the chosen one", async () => {
   await render([actor("alpha"), actor("beta"), actor("gamma")]);
   await relayout(1);

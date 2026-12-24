@@ -20,6 +20,16 @@ export function secretaryTaskNeedsAttention(task: SecretaryTaskSummary): boolean
   return ATTENTION_PHASES.has(task.phase) || !!task.projection_error;
 }
 
+/** 仅在需要用户输入、文档冲突对比或提案转发时默认展开卡片，普通失败收在单行状态栏与详情中。 */
+export function secretaryTaskRequiresInlineAction(task: SecretaryTaskSummary): boolean {
+  if (!secretaryTaskNeedsAttention(task)) return false;
+  return (
+    task.phase === "needs_user" ||
+    task.phase === "conflict" ||
+    Boolean(task.receipt?.output.handoff_text)
+  );
+}
+
 export function summarizeSecretaryTasks(
   tasks: SecretaryTaskSummary[],
   coverage: Pick<SecretaryTaskCoverage, "unprocessed">,

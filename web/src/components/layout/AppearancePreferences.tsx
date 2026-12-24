@@ -10,7 +10,7 @@ import {
   useStatusBarPrefs,
   type StatusBarItem,
 } from "../../features/hostStatus/statusBarPrefs";
-import { ChevronDownIcon } from "../Icons";
+import { CheckIcon, ChevronDownIcon } from "../Icons";
 
 const STATUS_BAR_ITEM_LABEL: Record<StatusBarItem, string> = {
   memory: "statusBarMemory",
@@ -128,7 +128,7 @@ export function AppearancePreferences({
               role="group"
               aria-labelledby={statusBarLabelId}
               data-statusbar-items
-              className="grid rounded-[10px] bg-[var(--glass-tab-bg)] p-[3px]"
+              className="grid gap-1.5"
               style={{ gridTemplateColumns: `repeat(${STATUS_BAR_ITEMS.length}, minmax(0, 1fr))` }}
             >
               {STATUS_BAR_ITEMS.map((item) => {
@@ -139,13 +139,16 @@ export function AppearancePreferences({
                     type="button"
                     aria-pressed={shown}
                     onClick={() => setStatusBarItem(item, !shown)}
-                    className={`h-[30px] min-w-0 truncate rounded-lg px-3 text-[13px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-text-secondary)] pointer-fine:h-8 pointer-coarse:h-10 ${
+                    className={`inline-flex h-[30px] min-w-0 items-center justify-center gap-1 rounded-lg border px-2 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-text-secondary)] pointer-fine:h-8 pointer-coarse:h-10 ${
                       shown
-                        ? "bg-[var(--color-bg-primary)] font-semibold text-[var(--color-text-primary)]"
-                        : "text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]"
+                        ? "border-[var(--preview-selected-border)] bg-[var(--preview-selected-bg)] font-medium text-[var(--color-text-primary)]"
+                        : "border-[var(--glass-border-subtle)] bg-transparent text-[var(--color-text-tertiary)] hover:border-[var(--glass-border)] hover:bg-[var(--glass-tab-bg)] hover:text-[var(--color-text-primary)]"
                     }`}
                   >
-                    {t(STATUS_BAR_ITEM_LABEL[item])}
+                    {shown ? (
+                      <CheckIcon size={12} className="shrink-0 opacity-80" aria-hidden="true" />
+                    ) : null}
+                    <span className="truncate">{t(STATUS_BAR_ITEM_LABEL[item])}</span>
                   </button>
                 );
               })}

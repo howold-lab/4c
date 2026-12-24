@@ -43,6 +43,8 @@ const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30000;
 const MAX_RECONNECT_ATTEMPTS = 10;
 const STARTUP_RACE_RECONNECT_DELAY_MS = 750;
+// A member still starting gets its first retries sooner; later ones back off like any other.
+const STARTUP_RACE_QUICK_ATTEMPTS = 2;
 
 export function useAgentTerminalConnection(args: AgentTerminalConnectionArgs) {
   const framePaused = useFrameAccessPaused();
@@ -68,6 +70,8 @@ export function useAgentTerminalConnection(args: AgentTerminalConnectionArgs) {
     takeoverOnAttach = true,
     resizeReadOnly = false,
     followSizeRef,
+    transformInputRef,
+    onCollaboration,
   } = args;
 
   const [connectionStatus, setConnectionStatus] =
@@ -94,6 +98,10 @@ export function useAgentTerminalConnection(args: AgentTerminalConnectionArgs) {
     visibleRef.current = isVisible;
   }, [isVisible]);
   const onStatusChangeRef = useRef(onStatusChange);
+  const onCollaborationRef = useRef(onCollaboration);
+  useLayoutEffect(() => {
+    onCollaborationRef.current = onCollaboration;
+  }, [onCollaboration]);
   const setTerminalSignalRef = useRef(setTerminalSignal);
   const clearTerminalSignalRef = useRef(clearTerminalSignal);
   const updateTerminalWritable = useCallback((writable: boolean) => {
@@ -201,6 +209,9 @@ export function useAgentTerminalConnection(args: AgentTerminalConnectionArgs) {
     terminalAttachStartupRaceRef.current = false;
 
     let disposed = false;
+    // The socket closed for a reason worth retrying and has not come back yet, whether a
+    // retry is waiting or the retries ran out.
+    let resumable = false;
     let disposable: { dispose: () => void } | null = null;
     let resizeDisposable: { dispose: () => void } | null = null;
     // Absolute raw PTY offsets. A snapshot is committed only after xterm has
@@ -280,7 +291,7 @@ export function useAgentTerminalConnection(args: AgentTerminalConnectionArgs) {
           setConnectionStatus("connected");
           setConnectionFailed(false);
           updateTerminalWritable(false);
-          reconnectAttemptRef.current = 0;
+          resumable = false;
           terminalSignalBufferRef.current = "";
           // The first attach is rebuilt from either a negotiated snapshot or a
           // legacy raw replay. Tail-only reconnects keep the current viewport.
@@ -359,8 +370,14 @@ export function useAgentTerminalConnection(args: AgentTerminalConnectionArgs) {
           outputWriter,
           getTerminal: () => terminalRef.current,
           isCurrentGeneration: () => generation === connectionGeneration,
+          // An open socket is not an attachment: the host can still refuse it and close. Only an
+          // accepted attach on the current connection restores the retry budget.
+          onAttached: () => {
+            if (!disposed && generation === connectionGeneration) reconnectAttemptRef.current = 0;
+          },
           canControl: () => canControlRef.current,
           onDecoded: handleDecoded,
+          onCollaboration: (collaboration) => onCollaborationRef.current?.(collaboration),
           setWritable: (writable) => {
             const gainedControl = writable && !terminalWritableRef.current;
             const lostControl = !writable && terminalWritableRef.current;
@@ -478,25 +495,26 @@ export function useAgentTerminalConnection(args: AgentTerminalConnectionArgs) {
             closeCode: event.code,
           });
 
+          resumable = shouldRetry;
           if (shouldRetry) {
+            // A member still starting retries sooner at first, from the same budget, so a terminal
+            // that never comes up stops instead of retrying forever.
             const startupRace = terminalAttachStartupRaceRef.current;
-            const attempt = startupRace ? 0 : reconnectAttemptRef.current;
-            if (!startupRace && attempt >= MAX_RECONNECT_ATTEMPTS) {
+            const attempt = reconnectAttemptRef.current;
+            if (attempt >= MAX_RECONNECT_ATTEMPTS) {
               setConnectionStatus("disconnected");
               return;
             }
 
-            const delay = startupRace
-              ? STARTUP_RACE_RECONNECT_DELAY_MS
-              : Math.min(RECONNECT_BASE_DELAY_MS * Math.pow(2, attempt), RECONNECT_MAX_DELAY_MS);
+            const delay =
+              startupRace && attempt < STARTUP_RACE_QUICK_ATTEMPTS
+                ? STARTUP_RACE_RECONNECT_DELAY_MS
+                : Math.min(RECONNECT_BASE_DELAY_MS * Math.pow(2, attempt), RECONNECT_MAX_DELAY_MS);
             setConnectionStatus("reconnecting");
 
             reconnectTimeoutRef.current = setTimeout(() => {
-              if (startupRace) {
-                terminalAttachStartupRaceRef.current = false;
-              } else {
-                reconnectAttemptRef.current++;
-              }
+              if (startupRace) terminalAttachStartupRaceRef.current = false;
+              reconnectAttemptRef.current++;
               void connect();
             }, delay);
           } else {
@@ -519,7 +537,8 @@ export function useAgentTerminalConnection(args: AgentTerminalConnectionArgs) {
             )
               return;
             const runtime = runtimeRef.current;
-            const input = filterTerminalInputForRuntime(data, runtime, {
+            const typed = transformInputRef?.current ? transformInputRef.current(data) : data;
+            const input = filterTerminalInputForRuntime(typed, runtime, {
               replaying: replayWriteGuard.isReplaying(),
               serverResponses: serverOwnsTerminalResponses,
             });
@@ -565,8 +584,30 @@ export function useAgentTerminalConnection(args: AgentTerminalConnectionArgs) {
     setConnectionFailed(false);
     void connect();
 
+    // A phone back from its lock screen or a network that returns retries now, with a fresh
+    // budget, instead of waiting out the back-off or staying down after the last retry. It
+    // reconnects through connect(), so the delivered offset carries over and the screen and
+    // scroll position stay. A close not worth retrying, and a socket open or opening, are left.
+    const resume = () => {
+      if (disposed || document.visibilityState === "hidden" || !resumable) return;
+      const ws = wsRef.current;
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING))
+        return;
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
+      reconnectAttemptRef.current = 0;
+      setConnectionStatus("reconnecting");
+      void connect();
+    };
+    window.addEventListener("online", resume);
+    document.addEventListener("visibilitychange", resume);
+
     return () => {
       disposed = true;
+      window.removeEventListener("online", resume);
+      document.removeEventListener("visibilitychange", resume);
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
         reconnectTimeoutRef.current = null;
@@ -599,6 +640,7 @@ export function useAgentTerminalConnection(args: AgentTerminalConnectionArgs) {
     buildCustomWebSocketUrl,
     resizeReadOnly,
     followSizeRef,
+    transformInputRef,
     requestReconnect,
     inspectActorTail,
     takeoverOnAttach,

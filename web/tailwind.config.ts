@@ -45,14 +45,31 @@ export default {
           danger: "var(--color-accent-danger)",
         },
       },
+      // Motion tokens live in src/styles/motion.css; utilities reference them
+      // so class-based and stylesheet motion share one scale.
       animation: {
-        "fade-in": "fade-in 0.2s ease-out",
-        "slide-up": "slide-up 0.25s ease-out",
-        "scale-in": "scale-in 0.2s ease-out",
-        "codex-voice-drawer-in": "codex-voice-drawer-in 0.18s ease-out",
+        "fade-in": "fade-in var(--motion-duration-base) var(--motion-ease-decelerate)",
+        "slide-up": "slide-up var(--motion-duration-medium) var(--motion-ease-decelerate)",
+        "scale-in": "scale-in var(--motion-duration-base) var(--motion-ease-decelerate)",
+        "codex-voice-drawer-in":
+          "codex-voice-drawer-in var(--motion-duration-base) var(--motion-ease-decelerate)",
         "pulse-slow": "pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite",
       },
-      transitionTimingFunction: { "out-expo": "cubic-bezier(0.16, 1, 0.3, 1)" },
+      transitionDuration: {
+        instant: "var(--motion-duration-instant)",
+        fast: "var(--motion-duration-fast)",
+        base: "var(--motion-duration-base)",
+        medium: "var(--motion-duration-medium)",
+        slow: "var(--motion-duration-slow)",
+      },
+      transitionTimingFunction: {
+        standard: "var(--motion-ease-standard)",
+        decelerate: "var(--motion-ease-decelerate)",
+        emphasized: "var(--motion-ease-emphasized)",
+        exit: "var(--motion-ease-exit)",
+        spring: "var(--motion-ease-spring)",
+        "out-expo": "var(--motion-ease-emphasized)",
+      },
       fontFamily: {
         sans: [
           "system-ui",

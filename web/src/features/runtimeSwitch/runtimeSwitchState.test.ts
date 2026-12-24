@@ -34,13 +34,13 @@ it("joins translated switch notices with the punctuation conventions of each lan
   const en = (await import("../../i18n/locales/en/actors.json")).default.runtimeSwitch;
   const zh = (await import("../../i18n/locales/zh/actors.json")).default.runtimeSwitch;
   const ja = (await import("../../i18n/locales/ja/actors.json")).default.runtimeSwitch;
-  expect(joinRuntimeSentences([en.oldManaged, en.clearCustomManaged, en.profileHint])).toBe(
-    `${en.oldManaged} ${en.clearCustomManaged} ${en.profileHint}`,
+  expect(joinRuntimeSentences([en.completed, en.stopped, en.accessPaused])).toBe(
+    `${en.completed} ${en.stopped} ${en.accessPaused}`,
   );
   for (const locale of [zh, ja]) {
-    expect(
-      joinRuntimeSentences([locale.oldManaged, locale.clearCustomManaged, locale.profileHint]),
-    ).toBe(`${locale.oldManaged}${locale.clearCustomManaged}${locale.profileHint}`);
+    expect(joinRuntimeSentences([locale.completed, locale.stopped, locale.accessPaused])).toBe(
+      `${locale.completed}${locale.stopped}${locale.accessPaused}`,
+    );
     expect(joinRuntimeSentences([locale.completed, locale.accessPaused])).toBe(
       `${locale.completed}${locale.accessPaused}`,
     );

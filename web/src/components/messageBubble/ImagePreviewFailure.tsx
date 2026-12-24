@@ -31,6 +31,7 @@ export function ImagePreviewFailure({
     return (
       <AuthenticatedDownloadLink
         href={href}
+        iconOnly
         className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-dashed border-[var(--glass-border-subtle)] text-[var(--color-text-tertiary)] hover:bg-[var(--glass-tab-bg)]"
         title={`${unavailableLabel} · ${title}`}
         download={downloadName}

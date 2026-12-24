@@ -15,6 +15,31 @@ fn pty_group(home: &HomeLayout, actor_id: &str) -> String {
 }
 
 #[test]
+fn member_terminal_operations_reject_a_missing_member() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = HomeLayout::from_path(temp.path()).expect("home");
+    let group_id = pty_group(&home, "peer1");
+    for op in [
+        "terminal_write",
+        "terminal_status",
+        "term_attachment_status",
+    ] {
+        let request = DaemonRequest {
+            v: 1,
+            op: op.into(),
+            args:
+                json!({"group_id":group_id,"actor_id":"missing","data":"input","attachment_id":1})
+                    .as_object()
+                    .expect("args")
+                    .clone(),
+        };
+        let response = crate::dispatch::dispatch(&home, &request);
+        let error = response.error.expect("non-member must be rejected");
+        assert_eq!(error.code, "actor_not_found", "{op}");
+    }
+}
+
+#[test]
 fn write_rejects_empty_data() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = HomeLayout::from_path(temp.path()).expect("home");

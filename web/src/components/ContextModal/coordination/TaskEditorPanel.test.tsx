@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { Task } from "../../../types";
 import { evaluateTaskWorkflow, getTaskTypeDefinition } from "../../../utils/taskWorkflow";
-import { taskToDraft, type TaskDraft } from "../model";
+import { emptyTaskDraft, taskToDraft, type TaskDraft } from "../model";
 import { createContextModalUi } from "../ui";
 import { TaskEditorPanel } from "./TaskEditorPanel";
 
@@ -27,6 +27,7 @@ const task: Task = {
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 let current: TaskDraft | null;
+let replaceDraft: (draft: TaskDraft | null) => void;
 
 beforeEach(() => {
   host = document.createElement("div");
@@ -44,6 +45,8 @@ type Props = Partial<ComponentProps<typeof TaskEditorPanel>>;
 function Editor({ initial = task, ...props }: Props & { initial?: Task }) {
   const [draft, setDraft] = useState<TaskDraft | null>(() => taskToDraft(initial));
   current = draft;
+  // The modal rebuilds the draft from the saved task after a save.
+  replaceDraft = setDraft;
   return (
     <TaskEditorPanel
       tr={tr}
@@ -168,6 +171,93 @@ it("edits the checklist as items that keep their ids", () => {
   ]);
 });
 
+it("folds only completed rows with text and leaves new checks available to undo", () => {
+  render(
+    {},
+    {
+      ...task,
+      checklist: [
+        ...task.checklist!,
+        { id: "blank", status: "done", text: " " },
+        { id: "legal", status: "blocked", text: "Review" },
+        { id: "send", status: "pending", text: "Send" },
+      ],
+    },
+  );
+  const initial = current?.checklist;
+  act(() => button("Hide completed").click());
+  expect(current?.checklist).toBe(initial);
+  expect(host.textContent).toContain("1 of 4 done");
+  expect(host.querySelectorAll("fieldset li")).toHaveLength(4);
+  expect(itemInput(2).value).toBe("Test on iPhone");
+  expect(itemInput(3).value).toBe(" ");
+  expect(itemInput(4).value).toBe("Review");
+  const check = () => host.querySelector<HTMLInputElement>('input[aria-label="Done: Send"]')!;
+  const box = check();
+  act(() => box.click());
+  expect(host.textContent).toContain("2 of 4 done");
+  expect(check()).toBe(box);
+  act(() => box.click());
+  act(() => button("Show all (1 hidden)").click());
+  expect(itemInput(1).value).toBe("Write the sender");
+  expect(current?.checklist).toEqual(initial);
+});
+
+it("edits the complete array by original position and skips folded rows when focusing", () => {
+  render(
+    {},
+    {
+      ...task,
+      checklist: [
+        ...task.checklist!,
+        { id: "built", status: "done", text: "Build" },
+        { id: "ship", status: "pending", text: "Ship" },
+      ],
+    },
+  );
+  act(() => button("Hide completed").click());
+  type(itemInput(2), "Test again");
+  act(() => {
+    itemInput(2).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(document.activeElement).toBe(itemInput(3));
+  type(itemInput(3), "New test");
+  expect(current?.checklist.map((item) => item.text)).toEqual([
+    "Write the sender",
+    "Test again",
+    "New test",
+    "Build",
+    "Ship",
+  ]);
+  act(() => button("Remove item 3").click());
+  expect(document.activeElement).toBe(itemInput(2));
+  type(itemInput(4), "");
+  act(() => {
+    itemInput(4).dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+  });
+  expect(document.activeElement).toBe(itemInput(2));
+  expect(current?.checklist).toEqual([
+    { id: "item-1", status: "done", text: "Write the sender" },
+    { id: "item-3", status: "in_progress", text: "Test again" },
+    { id: "built", status: "done", text: "Build" },
+  ]);
+  act(() => button("Remove item 2").click());
+  expect(document.activeElement).toBe(button("Add item"));
+  expect(host.querySelectorAll("fieldset li")).toHaveLength(2);
+  expect(host.querySelector("legend button")).toBeNull();
+});
+
+it("does not persist the filter when the editor is reopened, even for the same task", () => {
+  render({ syncBusy: true });
+  act(() => button("Hide completed").click());
+  expect(host.querySelectorAll("fieldset li")).toHaveLength(1);
+  expect(itemInput(2).readOnly).toBe(true);
+  act(() => root.render(null));
+  render();
+  expect(host.querySelectorAll("fieldset li")).toHaveLength(2);
+  expect(itemInput(1).value).toBe("Write the sender");
+});
+
 it("keeps a status it does not show until the item is ticked", () => {
   render(
     {},
@@ -236,6 +326,10 @@ it("edits status as a draft without saving it immediately", () => {
   const status = host.querySelector<HTMLElement>("[data-task-editor-status]")!;
   const done = [...status.querySelectorAll("button")].find((item) => item.textContent === "Done")!;
   expect(status.querySelector('[aria-pressed="true"]')?.textContent).toBe("Active");
+  expect(status.className).toContain("grid");
+  expect(done.className).toContain("border");
+  const activeBefore = status.querySelector<HTMLButtonElement>('[aria-pressed="true"]')!;
+  expect(activeBefore.className).not.toBe(done.className);
   act(() => done.click());
   expect(current?.status).toBe("done");
   expect(done.getAttribute("aria-pressed")).toBe("true");
@@ -301,6 +395,84 @@ it("says a save went through when it could not be read back, and saves again onl
   expect(alert).not.toContain("changed since");
   expect(button("Save task").disabled).toBe(true);
   expect(button("Reload latest version").disabled).toBe(false);
+});
+
+it("holds still while saving", () => {
+  render({ syncBusy: true, hasTaskUnsaved: true });
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.readOnly).toBe(true);
+  expect(itemInput(1).readOnly).toBe(true);
+  expect(button("Add item").disabled).toBe(true);
+  expect(button("Saving…").disabled).toBe(true);
+});
+
+it("suggests a result for a finished task without requiring one", () => {
+  render({ hasTaskUnsaved: true }, { ...task, status: "done" });
+  expect(host.textContent).toContain("Add a short result");
+  expect(button("Save task").disabled).toBe(false);
+  const outcome = host.querySelector<HTMLTextAreaElement>(
+    'textarea[placeholder="The result, in a sentence or two"]',
+  );
+  if (!outcome) throw new Error("Missing outcome");
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  act(() => {
+    setter?.call(outcome, "Shipped to all three platforms");
+    outcome.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(current?.outcome).toBe("Shipped to all three platforms");
+  expect(host.textContent).not.toContain("Add a short result");
+});
+
+async function chooseHandoff(name: string) {
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Hand off to"]')!
+      .click(),
+  );
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (item) => item.textContent === name,
+  );
+  if (!option) throw new Error(`Missing hand-off option ${name}`);
+  await act(async () => option.click());
+}
+
+const handoffHint = "Handing off doesn't automatically send a message";
+
+it("says what a hand-off does only while a new choice is unsaved", async () => {
+  const assigned = { ...task, handoff_to: "claude-1" };
+  render({ selectedTask: assigned }, assigned);
+  expect(host.textContent).not.toContain(handoffHint);
+  await chooseHandoff("codex-1");
+  expect(current?.handoffTo).toBe("codex-1");
+  expect(host.textContent).toContain(handoffHint);
+  // Choosing the saved target again leaves nothing to explain.
+  await chooseHandoff("claude-1");
+  expect(host.textContent).not.toContain(handoffHint);
+  await chooseHandoff("codex-1");
+  expect(host.textContent).toContain(handoffHint);
+  // A task deleted elsewhere cannot be saved.
+  render({ selectedTask: assigned, taskGone: true }, assigned);
+  expect(host.textContent).not.toContain(handoffHint);
+  // After a save the modal rebuilds the draft from the saved task.
+  const saved = { ...task, handoff_to: "codex-1", rev: 5 };
+  render({ selectedTask: saved }, assigned);
+  act(() => replaceDraft(taskToDraft(saved)));
+  expect(current?.handoffTo).toBe("codex-1");
+  expect(host.textContent).not.toContain(handoffHint);
+});
+
+it("does not explain a hand-off that changed elsewhere", () => {
+  // The draft keeps the target it was made from; another member changed the task's.
+  render({ selectedTask: { ...task, handoff_to: "codex-1" } }, { ...task, handoff_to: "claude-1" });
+  expect(current?.handoffTo).toBe("claude-1");
+  expect(host.textContent).not.toContain(handoffHint);
+});
+
+it("explains a hand-off chosen for a new task, whatever task was open before", async () => {
+  render({ taskEditorMode: "create", selectedTask: { ...task, handoff_to: "codex-1" } });
+  act(() => replaceDraft(emptyTaskDraft()));
+  expect(host.textContent).not.toContain(handoffHint);
+  await chooseHandoff("codex-1");
+  expect(host.textContent).toContain(handoffHint);
 });
 
 it("offers the task's conversation for an existing task only", () => {

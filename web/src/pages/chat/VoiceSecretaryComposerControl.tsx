@@ -76,7 +76,9 @@ import { AnimatedShinyText } from "../../registry/magicui/animated-shiny-text";
 import { copyTextToClipboard } from "../../utils/copy";
 import { downloadVoiceDocument } from "./voice-secretary/downloadVoiceDocument";
 import { VoiceDocumentLibrary as VoiceSecretaryDocumentListPanel } from "./voice-secretary/VoiceDocumentLibrary";
+import { VoiceConfirmDialog } from "./voice-secretary/VoiceLibraryDialogs";
 import { VoiceSecretaryWorkspacePanel } from "./voice-secretary/VoiceSecretaryWorkspacePanel";
+import { SecretaryRuntimeEditor } from "../../components/modals/settings/SecretaryRuntimeEditor";
 import { SecretaryTasks } from "./voice-secretary/SecretaryTasks";
 import { useSecretaryTasks } from "./voice-secretary/useSecretaryTasks";
 import { VoiceAskThread } from "./voice-secretary/VoiceAskThread";
@@ -197,6 +199,7 @@ import {
 import { resolveVoiceServiceReadiness } from "./voice-secretary/voiceServiceReadiness";
 import {
   voiceRecordingLeaseConflictFromDetails,
+  voiceRecordingLeaseConflictMessage,
   voiceRecordingLeaseIsDefinitelyLost,
   type VoiceRecordingLeaseConflict,
 } from "./voice-secretary/voiceRecordingLease";
@@ -667,6 +670,7 @@ export function VoiceSecretaryComposerControl({
   openRef.current = open;
   const [showAssistantModeMenu, setShowAssistantModeMenu] = useState(false);
   const [showAssistantLanguageMenu, setShowAssistantLanguageMenu] = useState(false);
+  const [showVoiceMobileMenu, setShowVoiceMobileMenu] = useState(false);
   const assistantModeTriggerRef = useRef<HTMLButtonElement>(null);
   const assistantLanguageTriggerRef = useRef<HTMLButtonElement>(null);
   const [loading, setLoading] = useState(false);
@@ -3707,17 +3711,33 @@ export function VoiceSecretaryComposerControl({
   const closePanel = useCallback(() => {
     setOpen(false);
   }, []);
-  const settingsOpen = useModalStore((state) => state.modals.settings);
+  const [editingRuntime, setEditingRuntime] = useState(false);
+  const [runtimeSavedRevision, setRuntimeSavedRevision] = useState(0);
+  const [attentionDocumentPaths, setAttentionDocumentPaths] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const globalSettingsOpen = useModalStore((state) => state.modals.settings);
   const openSettingsTarget = useModalStore((state) => state.openSettingsTarget);
   const canAccessGlobalSettings = useUIStore((state) => state.canAccessGlobalSettings);
+  const runtimeEditorOpen = open && editingRuntime && canAccessGlobalSettings === true;
+  // 仅全局大设置弹窗会临时隐藏工作台；编辑运行环境弹窗直接浮于 PTY 之上，不关闭或断开终端
+  const workspaceHidden = globalSettingsOpen;
+  const settingsOpen = globalSettingsOpen || runtimeEditorOpen;
+  useEffect(() => {
+    if (!open || !canAccessGlobalSettings) setEditingRuntime(false);
+  }, [open, canAccessGlobalSettings]);
   const settingsTriggerRef = useRef<HTMLElement | null>(null);
-  const openVoiceSettings = useCallback(() => {
-    // Hiding the workspace blurs its button before the settings effect runs.
-    // Capture the actual trigger while it still owns focus (gear or Configure).
-    settingsTriggerRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    openSettingsTarget({ scope: "global", tab: "voice", voiceSection: "secretary" });
-  }, [openSettingsTarget]);
+  const openVoiceSettings = useCallback(
+    (target: "runtime" | "preferences") => {
+      // Hiding the workspace blurs its button before the settings effect runs.
+      // Keep the actual trigger for the return from either editor.
+      settingsTriggerRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (target === "runtime") setEditingRuntime(true);
+      else openSettingsTarget({ scope: "global", tab: "voice", voiceSection: "secretary" });
+    },
+    [openSettingsTarget],
+  );
   const askTasks = useSecretaryTasks(
     selectedGroupId,
     open && !settingsOpen && !executionOpen && panelView === "ask",
@@ -3726,8 +3746,8 @@ export function VoiceSecretaryComposerControl({
   // Keep the parent in the modal stack while its settings are open. Its trigger
   // stays mounted, so the existing stack can restore focus on the way back.
   const { modalRef } = useModalA11y(open, closePanel, { preserveTerminalKeys: true });
-  useChatObscuringView(open && !settingsOpen);
-  const panelScrimRef = useScrimEntry<HTMLDivElement>(open && !settingsOpen);
+  useChatObscuringView(open && !workspaceHidden);
+  const panelScrimRef = useScrimEntry<HTMLDivElement>(open && !workspaceHidden);
   const previousSettingsOpenRef = useRef(settingsOpen);
   useEffect(() => {
     const closed = previousSettingsOpenRef.current && !settingsOpen;
@@ -3897,13 +3917,7 @@ export function VoiceSecretaryComposerControl({
         if (activeLease) {
           failStart();
           releaseVoiceRecordingGuards(gid);
-          showError(
-            t("voiceSecretaryAnotherRecording", {
-              groupId: activeLease.groupTitle || activeLease.groupId,
-              defaultValue:
-                "Voice Secretary is already recording in group {{groupId}}. Stop that recording before starting another one.",
-            }),
-          );
+          showError(voiceRecordingLeaseConflictMessage(t, activeLease));
           return;
         }
       } catch (error) {
@@ -4437,13 +4451,7 @@ export function VoiceSecretaryComposerControl({
         if (activeLease) {
           failStart();
           releaseVoiceRecordingGuards(gid);
-          showError(
-            t("voiceSecretaryAnotherRecording", {
-              groupId: activeLease.groupTitle || activeLease.groupId,
-              defaultValue:
-                "Voice Secretary is already recording in group {{groupId}}. Stop that recording before starting another one.",
-            }),
-          );
+          showError(voiceRecordingLeaseConflictMessage(t, activeLease));
           return;
         }
       } catch (error) {
@@ -5830,7 +5838,12 @@ export function VoiceSecretaryComposerControl({
     t,
   });
 
-  const archiveDocument = useVoiceDocumentArchive({
+  const {
+    requestAction: requestArchiveOrDeleteDocument,
+    pendingAction: pendingDocumentAction,
+    confirmPendingAction: confirmPendingDocumentAction,
+    cancelPendingAction: cancelPendingDocumentAction,
+  } = useVoiceDocumentArchive({
     selectedGroupId,
     activeDocumentWritePath,
     viewedDocumentPath,
@@ -5853,6 +5866,10 @@ export function VoiceSecretaryComposerControl({
     t,
   });
 
+  useEffect(() => {
+    if (!open) cancelPendingDocumentAction();
+  }, [open, cancelPendingDocumentAction]);
+
   const downloadCurrentDocument = () =>
     downloadVoiceDocument(activeDocument, documentDisplayTitle, documentDraft, showNotice, t);
 
@@ -5864,11 +5881,7 @@ export function VoiceSecretaryComposerControl({
       ? t("voiceSecretaryPromptModeStartHint", {
           defaultValue: "Click to quickly polish speech into a ready-to-send prompt",
         })
-      : composerCaptureMode === "instruction"
-        ? t("voiceSecretaryInstructionModeStartHint", {
-            defaultValue: "Record a request for Voice Secretary to handle directly",
-          })
-        : t("voiceSecretaryStartDictation", { defaultValue: "Start recording" });
+      : t("voiceSecretaryStartDictation", { defaultValue: "Start recording" });
   const assistantRowModeOptions: Array<{
     key: VoiceSecretaryCaptureMode;
     label: string;
@@ -5886,11 +5899,6 @@ export function VoiceSecretaryComposerControl({
         description: t("voiceSecretaryModeDocumentDesc", {
           defaultValue: "Record into working docs",
         }),
-      },
-      {
-        key: "instruction",
-        label: t("voiceSecretaryModeInstruction", { defaultValue: "Ask" }),
-        description: t("voiceSecretaryModeInstructionDesc", { defaultValue: "Handle directly" }),
       },
     ],
     [t],
@@ -6608,6 +6616,17 @@ export function VoiceSecretaryComposerControl({
   );
   return (
     <div className={classNames("relative", isAssistantRow ? "w-auto shrink-0" : "self-end")}>
+      {runtimeEditorOpen &&
+        createPortal(
+          <div className="fixed inset-0 z-[190]">
+            <SecretaryRuntimeEditor
+              isDark={isDark}
+              onSaved={() => setRuntimeSavedRevision((value) => value + 1)}
+              onClose={() => setEditingRuntime(false)}
+            />
+          </div>,
+          document.body,
+        )}
       {open && typeof document !== "undefined"
         ? createPortal(
             <div
@@ -6615,7 +6634,7 @@ export function VoiceSecretaryComposerControl({
               style={{
                 ...VISUAL_VIEWPORT_BOX,
                 bottom: "auto",
-                display: settingsOpen ? "none" : undefined,
+                display: workspaceHidden ? "none" : undefined,
               }}
               aria-hidden={settingsOpen || undefined}
             >
@@ -6636,7 +6655,8 @@ export function VoiceSecretaryComposerControl({
                 aria-labelledby="voice-secretary-sheet-title"
                 aria-describedby="voice-secretary-sheet-description"
                 className={classNames(
-                  "relative z-[181] flex h-[min(92dvh,58rem)] max-h-[calc(var(--app-viewport-height,100dvh)-0.75rem)] w-full max-w-[88rem] flex-col overflow-hidden rounded-t-[28px] border p-3 pt-6 shadow-2xl glass-modal sm:w-[min(94vw,88rem)] sm:rounded-[30px]",
+                  "relative z-[181] flex h-[min(92dvh,58rem)] max-h-[calc(var(--app-viewport-height,100dvh)-0.75rem)] w-full max-w-[88rem] flex-col overflow-hidden rounded-t-[28px] border shadow-2xl glass-modal sm:w-[min(94vw,88rem)] sm:rounded-[30px]",
+                  executionOpen ? "pt-2" : "p-3 pt-6",
                   isDark ? "border-white/10 bg-slate-950/96" : "border-black/10 bg-white/96",
                 )}
                 onPointerDown={(event) => event.stopPropagation()}
@@ -6654,7 +6674,7 @@ export function VoiceSecretaryComposerControl({
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pr-10">
                     <h2
                       id="voice-secretary-sheet-title"
-                      className="min-w-0 text-lg font-semibold tracking-[-0.02em] text-[var(--color-text-primary)]"
+                      className="min-w-0 truncate text-lg font-semibold tracking-[-0.02em] text-[var(--color-text-primary)]"
                     >
                       {t("voiceSecretaryTitle")}
                       <span className="ml-2 text-sm font-normal text-[var(--color-text-muted)]">
@@ -6664,7 +6684,12 @@ export function VoiceSecretaryComposerControl({
                         {loading ? ` · ${t("loadingContext")}` : ""}
                       </span>
                     </h2>
-                    <div className="flex min-w-0 flex-1 items-center gap-2 max-sm:basis-full">
+                    <div
+                      className={classNames(
+                        "flex min-w-0 flex-1 items-center gap-2",
+                        !executionOpen && "max-sm:basis-full",
+                      )}
+                    >
                       {/* The views swap the panel's content, so they are tabs, not a switch. */}
                       {!executionOpen ? (
                         <UnderlineTabs
@@ -6720,7 +6745,7 @@ export function VoiceSecretaryComposerControl({
                           className="inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-lg text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-tertiary)] focus-visible:outline-2 focus-visible:outline-[var(--color-border-focus)]"
                           aria-label={t("settings:voiceSettings.title")}
                           title={t("settings:voiceSettings.title")}
-                          onClick={openVoiceSettings}
+                          onClick={() => openVoiceSettings("preferences")}
                         >
                           <SettingsIcon size={17} aria-hidden="true" />
                         </button>
@@ -6760,7 +6785,8 @@ export function VoiceSecretaryComposerControl({
                   ) : null}
                 </div>
 
-                {secretaryNotReadyReason ? (
+                {secretaryNotReadyReason &&
+                (!executionOpen || executionTaskId || !canAccessGlobalSettings) ? (
                   <div
                     role="status"
                     data-voice-readiness={secretaryIssue?.code}
@@ -6793,7 +6819,7 @@ export function VoiceSecretaryComposerControl({
                           if (secretaryIssue?.action === "execution") {
                             setExecutionTaskId("");
                             setExecutionOpen(true);
-                          } else openVoiceSettings();
+                          } else openVoiceSettings("runtime");
                         }}
                         className="min-h-9 shrink-0 rounded-lg border border-current/30 px-3 font-semibold hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-[var(--color-border-focus)] dark:hover:bg-white/10"
                       >
@@ -6824,14 +6850,23 @@ export function VoiceSecretaryComposerControl({
                   aria-labelledby={
                     executionOpen ? undefined : `${panelViewsIdBase}-tab-${panelView}`
                   }
-                  className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-4 [overflow-anchor:none] sm:px-5 sm:py-5"
+                  className={classNames(
+                    "flex min-h-0 flex-1 flex-col overflow-hidden [overflow-anchor:none]",
+                    !executionOpen && "px-4 py-4 sm:px-5 sm:py-5",
+                  )}
                 >
                   {executionOpen ? (
                     <SecretaryTasks
                       key={executionTaskId || "latest"}
                       groupId={selectedGroupId}
                       groupTitle={executionGroupLabel}
-                      active={open && !settingsOpen}
+                      onEdit={
+                        canAccessGlobalSettings === true
+                          ? () => openVoiceSettings("runtime")
+                          : undefined
+                      }
+                      active={open && !workspaceHidden}
+                      runtimeSavedRevision={runtimeSavedRevision}
                       isDark={isDark}
                       workspace
                       documents={documents}
@@ -6903,14 +6938,19 @@ export function VoiceSecretaryComposerControl({
                             onRenamed={() => void refreshAssistant({ quiet: true })}
                             actionBusy={actionBusy}
                             recording={recording}
-                            onArchiveDocument={(document) => void archiveDocument(document)}
-                            onDeleteDocument={(document) => void archiveDocument(document, true)}
+                            onArchiveDocument={(document) =>
+                              requestArchiveOrDeleteDocument(document)
+                            }
+                            onDeleteDocument={(document) =>
+                              requestArchiveOrDeleteDocument(document, true)
+                            }
                             activeDocumentPath={String(
                               activeDocumentWritePath || viewedDocumentPath || "",
                             ).trim()}
                             captureTargetDocumentPath={String(
                               captureTargetDocumentPath || "",
                             ).trim()}
+                            attentionDocumentPaths={attentionDocumentPaths}
                             creatingDocument={creatingDocument}
                             documents={documents}
                             isDark={isDark}
@@ -6938,11 +6978,16 @@ export function VoiceSecretaryComposerControl({
                             statusLine={
                               <SecretaryTasks
                                 groupId={selectedGroupId}
-                                active={open && !settingsOpen}
+                                active={open && !workspaceHidden}
                                 isDark={isDark}
                                 kinds={["document"]}
+                                documents={documents}
+                                documentPath={String(
+                                  activeDocumentWritePath || viewedDocumentPath || "",
+                                ).trim()}
                                 hideReadinessError={!!secretaryNotReadyReason}
                                 onShowExecution={showExecution}
+                                onAttentionDocumentsChange={setAttentionDocumentPaths}
                               />
                             }
                             footer={
@@ -7041,7 +7086,7 @@ export function VoiceSecretaryComposerControl({
                             livePreview={currentLiveTranscript}
                             view={voiceWorkspaceView}
                             onChangeView={setVoiceWorkspaceView}
-                            onArchiveDocument={() => void archiveDocument(activeDocument)}
+                            onArchiveDocument={() => requestArchiveOrDeleteDocument(activeDocument)}
                             onClearTranscript={() => {
                               liveTranscriptPreviewRef.current = null;
                               setLiveTranscriptPreview(null);
@@ -7144,6 +7189,24 @@ export function VoiceSecretaryComposerControl({
                   <CloseIcon size={16} aria-hidden="true" />
                 </button>
               </section>
+              {pendingDocumentAction ? (
+                <VoiceConfirmDialog
+                  title={t(
+                    pendingDocumentAction.remove
+                      ? "voiceSecretaryDocumentDeleteAction"
+                      : "voiceSecretaryDocumentArchiveAction",
+                    { defaultValue: pendingDocumentAction.remove ? "Delete" : "Archive" },
+                  )}
+                  description={pendingDocumentAction.description}
+                  warning={pendingDocumentAction.warning}
+                  documentPath={pendingDocumentAction.documentPath}
+                  cancelLabel={t("common:cancel", { defaultValue: "Cancel" })}
+                  tone={pendingDocumentAction.remove ? "danger" : "default"}
+                  busy={actionBusy === "archive_doc"}
+                  onClose={cancelPendingDocumentAction}
+                  onConfirm={() => void confirmPendingDocumentAction()}
+                />
+              ) : null}
             </div>,
             document.body,
           )
@@ -7248,7 +7311,7 @@ export function VoiceSecretaryComposerControl({
                 ? isDark
                   ? "border-rose-400/30 bg-rose-500/10"
                   : "border-rose-200 bg-rose-50/70"
-                : "border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)]",
+                : "border-transparent bg-transparent",
             )}
             role="group"
             aria-label={t("voiceSecretaryTitle", { defaultValue: "Voice Secretary" })}
@@ -7270,6 +7333,11 @@ export function VoiceSecretaryComposerControl({
                       : "text-[var(--color-text-secondary)] hover:bg-black/5 hover:text-gray-900",
               )}
               onClick={(event) => void handleAssistantRowRecordClick(event)}
+              onContextMenu={(event) => {
+                if (controlDisabled) return;
+                event.preventDefault();
+                setShowVoiceMobileMenu(true);
+              }}
               disabled={
                 !!actionBusy ||
                 recordingStarting ||
@@ -7297,6 +7365,8 @@ export function VoiceSecretaryComposerControl({
               key={selectedGroupId}
               disabled={controlDisabled}
               settingsLocked={recording || recordingStarting || recordingFinishing}
+              open={showVoiceMobileMenu}
+              onOpenChange={setShowVoiceMobileMenu}
               promptAutoRefine={promptAutoRefine}
               onPromptAutoRefineChange={updatePromptAutoRefine}
               mode={composerCaptureMode}
@@ -7400,19 +7470,13 @@ export function VoiceSecretaryComposerControl({
                                     ? isDark
                                       ? "bg-slate-700 text-slate-200"
                                       : "bg-gray-100 text-gray-700"
-                                    : option.key === "instruction"
-                                      ? isDark
-                                        ? "bg-emerald-500/20 text-emerald-100"
-                                        : "bg-emerald-50 text-emerald-700"
-                                      : isDark
-                                        ? "bg-indigo-500/25 text-indigo-200"
-                                        : "bg-indigo-100 text-indigo-700",
+                                    : isDark
+                                      ? "bg-indigo-500/25 text-indigo-200"
+                                      : "bg-indigo-100 text-indigo-700",
                                 )}
                               >
                                 {option.key === "document" ? (
                                   <MicrophoneIcon size={13} />
-                                ) : option.key === "instruction" ? (
-                                  <span className="text-[12px] font-black leading-none">?</span>
                                 ) : (
                                   <span className="text-[11px] font-black italic leading-none">
                                     P

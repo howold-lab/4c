@@ -36,7 +36,10 @@ import {
 } from "./messageBubble/quickReplies";
 import { MessageFooter } from "./messageBubble/MessageBubbleChrome";
 import { getGroupBlobUrl } from "../services/api/groups";
-import type { WebModelDeliveryStatus } from "../utils/webModelDeliveryStatus";
+import {
+  browserGroupRecipientIds,
+  type WebModelDeliveryStatus,
+} from "../utils/webModelDeliveryStatus";
 import {
   buildToLabel,
   buildVisibleReadStatusEntries,
@@ -63,6 +66,8 @@ import { effectiveReplyTemplates } from "../features/quickReplies/effective";
 import { PinIcon } from "./Icons";
 import { messageBlobAttachments } from "./messageBubble/attachmentPreviewItems";
 import { useGroupStore, useUIStore } from "../stores";
+import { SharedRevokedMark } from "../features/sharedGroups/SharedRevokedMark";
+import { useGroupDelivery } from "../features/sharedGroups/useGroupDelivery";
 import {
   CHET_NAME,
   CHET_PRINCIPAL,
@@ -70,14 +75,15 @@ import {
   isChetAnswer,
   isChetMessage,
 } from "../utils/chetIdentity";
-import { mergeObligationStatus, mergeUserRequestStatus } from "../utils/mergeLedgerEvents";
 import {
   localizedAnswerReceipt,
   pendingReplyView,
+  withLiveReplyStatus,
   questionDisplayParts,
   recordedQuestionText,
 } from "../features/pendingReplies/model";
 import { LivePendingStatusContext } from "../features/pendingReplies/liveStatusContext";
+import { useBringToGroupTerminal } from "../features/groupTerminal/groupTerminalAccess";
 
 function buildSenderAvatarUrl(groupId: string, senderAvatarPath?: string): string {
   return getGroupBlobUrl(groupId, senderAvatarPath || "");
@@ -88,6 +94,8 @@ export interface MessageBubbleProps {
   actorById: Map<string, Actor>;
   actors: Actor[];
   displayNameMap: Map<string, string>;
+  /** A member handle only identifies someone within one sharing session. */
+  sharedNames?: { wire: string; names: Map<string, string> };
   agentState: AgentState | null;
   taskById: Map<string, Task>;
   isDark: boolean;
@@ -124,7 +132,8 @@ export const MessageBubble = memo(
     event: ev,
     actorById,
     actors,
-    displayNameMap,
+    displayNameMap: localNames,
+    sharedNames,
     agentState,
     taskById,
     isDark,
@@ -151,6 +160,7 @@ export const MessageBubble = memo(
     const isChetAnswerMessage = isChetAnswer(ev);
     const isOptimistic = !!(ev.data as Record<string, unknown> | undefined)?._optimistic;
     const isStreaming = !!ev._streaming;
+    const sharedDelivery = useGroupDelivery(ev);
     // A filtered view's way into the whole conversation; a message still being sent or
     // written has no place there yet.
     const showInConversation =
@@ -174,30 +184,7 @@ export const MessageBubble = memo(
     const pendingStore = useContext(PendingReplyStoreContext);
     const liveStatuses = useContext(LivePendingStatusContext);
     const liveEntry = ev.id && liveStatuses ? liveStatuses[ev.id] : undefined;
-    const liveStatus = liveEntry?.status;
-    const replyEvent = useMemo(() => {
-      if (liveEntry === undefined) return ev;
-      if (
-        !liveStatus &&
-        ev._user_request &&
-        ((ev._user_request.reply_event_id && ev._obligation_status?.user?.replied) ||
-          ev._obligation_status?.user?.cancelled)
-      )
-        return ev;
-      return {
-        ...ev,
-        _user_request: liveStatus
-          ? mergeUserRequestStatus(
-              liveStatus.user_request,
-              liveStatus.obligation_status,
-              ev._user_request,
-            )
-          : undefined,
-        _obligation_status: liveStatus?.obligation_status
-          ? mergeObligationStatus(liveStatus.obligation_status, ev._obligation_status)
-          : undefined,
-      };
-    }, [ev, liveEntry, liveStatus]);
+    const replyEvent = useMemo(() => withLiveReplyStatus(ev, liveEntry?.status), [ev, liveEntry]);
     // Whether this is a request to the user follows from the event alone, so it
     // holds while the reply store is not available yet.
     const userRequest = readOnly ? null : pendingReplyView(replyEvent);
@@ -546,6 +533,16 @@ export const MessageBubble = memo(
     );
     // A spectator of a read-only exhibit is not the Group's user.
     const userRecipientLabel = readOnly ? t("senderUser") : t("messageAuthorYou");
+    const isGroupChat = msgData?.group_chat === true;
+    const fromCurrentShare =
+      sharedNames &&
+      !hasSource &&
+      !hasDestination &&
+      !isRemoteSource &&
+      (isOptimistic ||
+        (msgData?.sg && (msgData.sg.wire_group || ev.group_id || groupId) === sharedNames.wire));
+    const displayNameMap = fromCurrentShare ? sharedNames.names : localNames;
+    const sharedAllLabel = fromCurrentShare ? t("sharedChat.all") : "";
     const toLabel = useMemo(() => {
       return buildToLabel({
         hasDestination,
@@ -556,15 +553,19 @@ export const MessageBubble = memo(
         displayNameMap,
         destinationNames,
         userLabel: userRecipientLabel,
+        groupChat: isGroupChat,
+        sharedAllLabel,
       });
     }, [
       destinationNames,
-      displayNameMap,
       dstGroupId,
       dstTo,
+      displayNameMap,
       groupLabelById,
       hasDestination,
+      isGroupChat,
       recipients,
+      sharedAllLabel,
       userRecipientLabel,
     ]);
 
@@ -580,6 +581,7 @@ export const MessageBubble = memo(
       return getSenderDisplayName({
         senderId: String(ev.by || ""),
         senderActor,
+        actors,
         senderTitle: senderSnapshotTitle,
         remoteSourceName: isRemoteSource
           ? remoteSourceName || remoteSourceId || t("remoteGroupFallback")
@@ -588,6 +590,7 @@ export const MessageBubble = memo(
         displayNameMap,
       });
     }, [
+      actors,
       displayNameMap,
       ev.by,
       groupLabelById,
@@ -653,6 +656,8 @@ export const MessageBubble = memo(
       msgData?.src_instance_id,
     ]);
     const remoteBadgeLabel = isRemoteSource ? t("remoteBadge", { defaultValue: "Remote" }) : "";
+    // Only the host writes this: ordinary sends that carry it are refused.
+    const voiceRelayOrigin = isUserMessage && msgData?.origin === "voice_relay";
 
     const readPreviewEntries = visibleReadStatusEntries.slice(0, 3);
     const readPreviewOverflow = Math.max(
@@ -678,7 +683,7 @@ export const MessageBubble = memo(
       const reply = buildReplyComposerState(ev, groupId, actors, null, groupGeneration);
       const target = reply?.replyTarget;
       const author = String(ev.by || "");
-      if (!reply || !target || reply.toText !== author || target.remoteDstGroupId) return null;
+      if (!reply || !target || reply.toText !== author || target.crossGroup) return null;
       return {
         groupId: reply.destGroupId,
         replyEventId: target.eventId,
@@ -687,6 +692,11 @@ export const MessageBubble = memo(
       };
     }, [actors, ev, groupGeneration, groupId, isStreaming, msgData, senderActor, srcGroupId]);
     const showNotice = useUIStore((state) => state.showNotice);
+    const bringToTerminal = useBringToGroupTerminal(groupId);
+    // Commands come from this Group's members and Chet. A copy relayed from elsewhere, or a
+    // message from another instance, may carry a member's name without being theirs.
+    const bringFromSender =
+      (senderActor !== null || ev.by === CHET_PRINCIPAL) && !inboundCopy && !isRemoteSource;
     const replyEntries = useQuickReplyTemplateStore((state) => state.replies);
     const replyTemplatesLoaded = useQuickReplyTemplateStore((state) => state.loaded);
     const replyTemplatesError = useQuickReplyTemplateStore((state) => state.loadError);
@@ -801,6 +811,7 @@ export const MessageBubble = memo(
               paths={messagePaths}
               onOpenTask={onOpenTaskRef ? handleOpenInlineTask : undefined}
               getTaskTooltip={getTaskTooltip}
+              onBringToTerminal={bringFromSender && !readOnly ? bringToTerminal : undefined}
             />
           }
           isUserMessage={isUserMessage}
@@ -834,18 +845,23 @@ export const MessageBubble = memo(
     );
 
     const messageFooter = (
-      <MessageFooter
-        readOnly={readOnly}
-        obligationSummary={obligationSummary}
-        visibleReadStatusEntries={visibleReadStatusEntries}
-        webModelDeliveryStatus={webModelDeliveryStatus}
-        readPreviewEntries={readPreviewEntries}
-        readPreviewOverflow={readPreviewOverflow}
-        displayNameMap={displayNameMap}
-        isDark={isDark}
-        onShowRecipients={onShowRecipients}
-        event={ev}
-      />
+      <>
+        <SharedRevokedMark groupId={groupId} event={ev} />
+        <MessageFooter
+          readOnly={readOnly}
+          obligationSummary={obligationSummary}
+          visibleReadStatusEntries={visibleReadStatusEntries}
+          browserRecipientIds={browserGroupRecipientIds(ev, actors)}
+          webModelDeliveryStatus={webModelDeliveryStatus}
+          sharedDelivery={isUserMessage && !readOnly && !isOptimistic ? sharedDelivery : null}
+          readPreviewEntries={readPreviewEntries}
+          readPreviewOverflow={readPreviewOverflow}
+          displayNameMap={displayNameMap}
+          isDark={isDark}
+          onShowRecipients={onShowRecipients}
+          event={ev}
+        />
+      </>
     );
 
     // Without a reply count or read receipts in the footer, the action menu opens the recipient
@@ -911,7 +927,11 @@ export const MessageBubble = memo(
                   avatarUrl={senderAvatarUrl || undefined}
                   avatarBadge={senderAvatarBadge || undefined}
                   runtime={senderRuntime || undefined}
-                  title={senderDisplayName}
+                  title={
+                    senderDisplayName.startsWith("user:")
+                      ? senderDisplayName.slice(5) || senderDisplayName
+                      : senderDisplayName
+                  }
                   isDark={isDark}
                   sizeClassName="h-5 w-5"
                   textClassName="text-[0.6875rem]"
@@ -922,6 +942,11 @@ export const MessageBubble = memo(
             </span>
           )}
           {remoteBadgeLabel ? <span className="lcd-tag">{remoteBadgeLabel}</span> : null}
+          {voiceRelayOrigin ? (
+            <span className="lcd-tag" title={t("voiceRelay.originTitle")} data-voice-relay-origin>
+              {t("voiceRelay.origin")}
+            </span>
+          ) : null}
           <span className="lcd-row-route">
             {routingMetadata}
             {/* The reply card below already shows the request and its state. */}
@@ -968,6 +993,7 @@ export const MessageBubble = memo(
       prevProps.event === nextProps.event &&
       prevProps.actors === nextProps.actors &&
       prevProps.displayNameMap === nextProps.displayNameMap &&
+      prevProps.sharedNames === nextProps.sharedNames &&
       prevProps.agentState === nextProps.agentState &&
       prevProps.taskById === nextProps.taskById &&
       prevProps.isDark === nextProps.isDark &&

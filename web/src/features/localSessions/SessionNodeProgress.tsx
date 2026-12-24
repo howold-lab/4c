@@ -14,9 +14,9 @@ export function SessionNodeHubLabel({ instanceName }: { instanceName?: string })
   );
 }
 
-export function SessionNodeProgress({ ticketIssued }: { ticketIssued: boolean }) {
+/** Step 1 runs the command, 2 has a ticket to paste, 3 sees the computer connect. */
+export function SessionNodeProgress({ step }: { step: 1 | 2 | 3 }) {
   const { t } = useTranslation("layout");
-  const step = ticketIssued ? 2 : 1;
   const labels = [
     t("sessionNodes.runStage"),
     t("sessionNodes.ticketStage"),

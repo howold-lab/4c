@@ -315,6 +315,11 @@ async fn a_busy_provider_resumes_on_a_new_task_with_the_unfinalized_audio_replay
         "replayed audio keeps its place in the recording"
     );
     assert_ne!(finals[0]["segment_id"], finals[1]["segment_id"]);
+    let recovered_id = finals[1]["segment_id"].as_str().expect("segment id");
+    assert!(
+        recovered_id.ends_with("-r1") && !recovered_id.contains('~'),
+        "recovered ids must stay in the daemon safe-id charset: {recovered_id}"
+    );
     server.await.expect("server");
 }
 

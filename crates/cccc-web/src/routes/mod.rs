@@ -19,6 +19,7 @@ mod grok_webhook;
 mod group_copy;
 mod group_prompt_notify;
 mod group_prompts;
+mod group_terminal;
 mod group_workspace;
 mod groups;
 mod headless;
@@ -49,6 +50,7 @@ mod remote_access_projection;
 mod remote_maintenance_test_daemon;
 mod session_nodes;
 mod settings;
+mod shared_groups;
 mod streams;
 mod system;
 mod claude_usage;
@@ -59,6 +61,7 @@ mod system_branding_manifest;
 mod system_scope;
 mod terminal;
 mod terminal_ws;
+mod terminal_ws_admin;
 mod terminal_ws_bootstrap;
 mod terminal_ws_flow;
 mod terminal_ws_protocol;
@@ -114,6 +117,7 @@ pub fn router() -> Router<AppState> {
         .merge(actors::routes())
         .merge(assistants::routes())
         .merge(voice_secretary::routes())
+        .merge(group_terminal::routes())
         .merge(group_workspace::routes())
         .merge(headless::routes())
         .merge(im::routes())
@@ -138,6 +142,7 @@ pub fn router() -> Router<AppState> {
         .merge(diagnostics::routes())
         .merge(membership::routes())
         .merge(connect::routes())
+        .merge(shared_groups::routes())
         .merge(remote_access::routes())
         .merge(update::routes())
         .merge(settings::routes())

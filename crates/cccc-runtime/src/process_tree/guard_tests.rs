@@ -84,6 +84,8 @@ fn diagnostic_paths_stay_relative_and_reject_unexpected_names() {
     assert!(diagnostic_path(std::path::Path::new("/private/other/owned.json"), None).is_none());
 }
 
+// Used only by tests that some feature sets compile out.
+#[allow(dead_code)]
 fn test_owned_group(pgid: i32, spawned_at: u64) -> OwnedGroup {
     OwnedGroup {
         pgid,
@@ -2001,6 +2003,8 @@ fn latest_list_owner_helper() {
     std::thread::sleep(Duration::from_secs(300));
 }
 
+// Used only by tests that some feature sets compile out.
+#[allow(dead_code)]
 fn ended(pid: i32) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
     while running(pid) {

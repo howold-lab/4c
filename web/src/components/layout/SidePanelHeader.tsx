@@ -15,7 +15,7 @@ export function SidePanelButton({
       aria-label={title}
       {...props}
       className={classNames(
-        "flex h-8 w-8 max-sm:h-11 max-sm:w-11 shrink-0 items-center justify-center rounded-md text-[var(--color-text-secondary)] hover:bg-[var(--glass-tab-bg)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40 [&_svg]:h-4 [&_svg]:w-4",
+        "flex h-8 w-8 md:h-7 md:w-7 max-sm:h-11 max-sm:w-11 shrink-0 items-center justify-center rounded-md text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--glass-tab-bg)] hover:text-[var(--color-text-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40 [&_svg]:h-4 [&_svg]:w-4",
         className,
       )}
     />
@@ -40,15 +40,19 @@ export function SidePanelHeader({
   return (
     <div
       className={classNames(
-        "flex min-h-11 shrink-0 gap-1 border-b border-[var(--glass-border-subtle)] px-2 py-1.5",
+        "flex min-h-11 md:min-h-10 shrink-0 gap-1 border-b border-[var(--glass-border-subtle)] px-2.5 py-1",
         // A heading with a second line (tabs over a path) keeps the keys on the first line.
         headingContent ? "items-start [&>button]:sm:mt-0.5" : "items-center",
       )}
       data-side-panel-header
     >
-      <div className="min-w-0 flex-1 px-1">
+      <div className="min-w-0 flex-1 px-0.5">
         <h2
-          className={headingContent ? "sr-only" : "truncate text-sm font-semibold"}
+          className={
+            headingContent
+              ? "sr-only"
+              : "truncate text-[13px] font-semibold text-[var(--color-text-primary)]"
+          }
           title={headingContent ? undefined : title}
         >
           {title}

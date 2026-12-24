@@ -291,3 +291,52 @@ async fn checkpoint_setting_defers_stable_sentences_until_interval_or_stop() {
         f.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn recovered_segments_persist_in_document_mode() {
+    if fixture::delegated("recovered_segments_persist_in_document_mode") {
+        return;
+    }
+    // Document mode (persist=true) is the path that broke: recovery tagged
+    // segment ids with `~`, which the daemon's safe_id rejects, so nothing
+    // after a provider-busy recovery could be saved.
+    let f = Fixture::new(false).await;
+    let (mut run, _provider) = f.active().await;
+    assert!(run.persist, "fixture runs in document mode");
+    run.receive(super::volcengine_tests::volc_reply(
+        "恢复前",
+        0,
+        true,
+        false,
+    ))
+    .expect("first sentence");
+    persistence::checkpoints(&f.state, &f.group, &mut run, true)
+        .await
+        .expect("first input committed");
+    // The replacement provider task restarts its clock and ids; its first
+    // sentence reuses start 0 and must persist under a distinct safe id.
+    run.simulate_recovery_for_test(1, 600);
+    run.receive(super::volcengine_tests::volc_reply(
+        "恢复后",
+        0,
+        true,
+        false,
+    ))
+    .expect("recovered sentence");
+    persistence::checkpoints(&f.state, &f.group, &mut run, true)
+        .await
+        .expect("recovered segment passes daemon safe_id and persists");
+    assert!(run.persisted.contains("v:0"));
+    assert!(run.persisted.contains("v:0-r1"));
+    {
+        let requests = f.requests.lock().expect("recorded requests lock");
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| r.args["segment_id"].as_str().expect("segment id"))
+                .collect::<Vec<_>>(),
+            ["external-v-0", "external-v-0-r1"]
+        );
+    }
+    f.shutdown().await;
+}

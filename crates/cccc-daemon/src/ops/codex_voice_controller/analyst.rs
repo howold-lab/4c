@@ -3,20 +3,69 @@ use crate::ops::codex_voice_lifecycle::{
     AnalystCompletionSource, GroupWaitDeadline, InputCancelReport,
 };
 use anyhow::{Context, Result};
+use cccc_client::DaemonClient;
+use cccc_contracts::{
+    DaemonRequest,
+    group_terminal::{CHET_INSTANCE_ENV, CHET_LEASE_OP},
+};
+use serde_json::{Map, json};
 use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::Duration;
 
-impl CodexVoiceAnalyst {
-    pub async fn launch(home: &HomeLayout, config: LaunchConfig) -> Result<Self> {
-        let session = AnalystSession::launch(home, config)
+impl LocalAnalyst {
+    pub async fn launch(
+        home: &HomeLayout,
+        config: LaunchConfig,
+        host: BTreeMap<String, String>,
+    ) -> Result<Self> {
+        let instance = uuid::Uuid::new_v4().simple().to_string();
+        let session =
+            AnalystSession::launch_with_group_terminal(home, config, Some(&instance), host)
+                .await
+                .context("launch global Voice Analyst")?;
+        let mut analyst = Self::from_session(session);
+        analyst.instance = instance;
+        analyst.renew_lease(home).await;
+        Ok(analyst)
+    }
+
+    pub(super) async fn renew_lease(&self, home: &HomeLayout) {
+        let instance = &self.instance;
+        let request = DaemonRequest {
+            v: 1,
+            op: CHET_LEASE_OP.into(),
+            args: Map::from_iter([
+                ("by".into(), json!("user")),
+                ("instance".into(), json!(instance)),
+            ]),
+        };
+        let lease = DaemonClient::new(home.clone())
+            .without_voice_origin()
+            .with_timeout(Duration::from_secs(2))
+            .upgrade(&request)
             .await
-            .context("launch global Voice Analyst")?;
-        Ok(Self::from_session(session))
+            .ok()
+            .and_then(|(response, stream)| response.ok.then_some(stream));
+        // A Web-only reattach sees the same daemon, which refuses a
+        // duplicate registration. Keep the original lease in that case.
+        if let Some(lease) = lease {
+            *self
+                .group_terminal_lease
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(lease);
+        }
     }
 
     pub(super) fn from_session(session: AnalystSession) -> Self {
         let session = Arc::new(session);
         let lifecycle = AnalystLifecycle::start(Arc::clone(&session));
-        Self { session, lifecycle }
+        Self {
+            instance: String::new(),
+            session,
+            lifecycle,
+            group_terminal_lease: Mutex::new(None),
+        }
     }
 
     pub fn generation(&self) -> &str {
@@ -36,7 +85,9 @@ impl CodexVoiceAnalyst {
     }
 
     pub fn tui_environment(&self) -> BTreeMap<String, String> {
-        self.session.tui_environment()
+        let mut environment = self.session.tui_environment();
+        environment.remove(CHET_INSTANCE_ENV);
+        environment
     }
 
     pub fn tui_ready(&self) -> bool {
@@ -46,6 +97,7 @@ impl CodexVoiceAnalyst {
     pub fn structured_only(&self) -> bool {
         self.session.structured_only()
     }
+
     pub fn queued_inputs(&self) -> usize {
         self.lifecycle.queued_inputs()
     }
@@ -167,6 +219,16 @@ impl CodexVoiceAnalyst {
         self.lifecycle.is_busy().await
     }
 
+    /// Replacing the owner can also interrupt a turn typed directly in Hermes.
+    /// That turn has no CCCC admission to display or cancel.
+    pub async fn is_busy_for_replacement(&self) -> bool {
+        self.is_busy().await
+            || self
+                .session
+                .hermes_execution()
+                .is_some_and(|(active, _)| active)
+    }
+
     pub async fn terminal_input_allowed(&self) -> bool {
         self.lifecycle.terminal_input_allowed().await
     }
@@ -181,10 +243,32 @@ impl CodexVoiceAnalyst {
     }
 
     pub async fn shutdown(&self) -> Result<()> {
+        self.revoke_group_terminal();
         self.session
             .stop_for_voice(self.session.generation())
             .await
             .context("stop Voice Analyst")
+    }
+
+    pub async fn begin_retirement<E>(
+        &self,
+        save_intent: impl FnOnce() -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        self.lifecycle.begin_retirement(save_intent).await?;
+        self.revoke_group_terminal();
+        Ok(())
+    }
+
+    pub async fn finish_retirement(&self) -> Result<()> {
+        self.shutdown().await?;
+        self.lifecycle.finish_retirement().await
+    }
+
+    pub fn revoke_group_terminal(&self) {
+        self.group_terminal_lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
 
     /// Send an emergency signal only to this Analyst's owned local processes.

@@ -259,19 +259,13 @@ describe("composer Ask request status", () => {
           )!
           .click(),
       );
-      await click("[data-voice-workstage-toggle]");
-      const history = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-        (button) => button.textContent?.includes("voiceSettings.recentTasks"),
-      )!;
-      await act(async () => history.click());
-      const subject = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-        (button) =>
-          button.textContent?.includes(
-            scenario === "historical" ? "Earlier question A" : "Question A",
-          ) && button.textContent?.includes("voiceSettings.phases.needs_user"),
+      const askItem = document.querySelector(`[data-voice-ask-item="${retriedRequestId}"]`);
+      expect(askItem).not.toBeNull();
+      const viewExecution = Array.from(askItem!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.includes("voiceSettings.viewExecution"),
       );
-      expect(subject).not.toBeUndefined();
-      await act(async () => subject!.click());
+      expect(viewExecution).not.toBeUndefined();
+      await act(async () => viewExecution!.click());
       const input = document.querySelector<HTMLTextAreaElement>(
         'textarea[aria-label="voiceSettings.followup"]',
       )!;

@@ -118,7 +118,7 @@ jobs:
 
   macos-release-cache:
     needs: web-bundle
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -129,14 +129,14 @@ jobs:
         id: deps
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: standalone-aarch64-apple-darwin-macos15-min11
+          shared-key: standalone-aarch64-apple-darwin-macos26-min11
           lookup-only: true
           save-if: false
       - name: Restore and update missing release dependencies
         if: steps.deps.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: standalone-aarch64-apple-darwin-macos15-min11
+          shared-key: standalone-aarch64-apple-darwin-macos26-min11
       - uses: actions/download-artifact@v8
         if: steps.deps.outputs.cache-hit != 'true'
         with:

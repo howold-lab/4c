@@ -22,8 +22,8 @@ Independently started Codex, Claude Code, Pi and OpenCode V2 CLI sessions can al
 | Droid CLI | `droid` | Native TUI or official ACP | Native registration for TUI; injected per ACP session |
 | Amp | `amp` | `amp` | Native registration |
 | Auggie (Augment) | `auggie` | Native TUI or official ACP | Native registration for TUI; injected per ACP session |
-| Grok Build | `grok` | CCCC-managed Grok leader + ACP + native TUI | Native registration; identity inherited per session |
-| Hermes Agent | `hermes` | CCCC-managed ACP + native TUI on the same session, or official ACP only | Injected per ACP session |
+| Grok Build | `grok` | Native TUI or ACP | Native registration with identity inherited per session |
+| Hermes Agent | `hermes` | Structured control and native TUI on the same Hermes Gateway session, or ACP only | Injected per session |
 | Kimi Code | `kimi` | Native TUI or official ACP | Native registration for TUI; injected per ACP session |
 | OpenCode | `opencode` | CCCC-managed V2 HTTP/SSE + authenticated native TUI | Injected into each managed session |
 | Pi | `pi` | Official RPC (headless; no native terminal attachment) | Injected per managed session |
@@ -61,7 +61,7 @@ Use the same `VIBE_HOME` when configuring the provider and starting the member. 
 - **TUI.** The default command is `vibe --auto-approve`. CCCC supplies the member's MCP server through the launch environment and preserves Vibe's configuration file. Complete any first-run prompts in the terminal. CCCC holds pending messages until Vibe shows a ready input box or you choose **Done, send now** once you can enter a prompt.
 - **ACP.** CCCC uses protocol 1 and `vibe-acp`. It selects Vibe's advertised Auto-approve policy after creating or resuming the session, before delivering a prompt. Vibe's project trust and administrator configuration still apply. If the default Mistral provider lacks credentials, configure Vibe and start the member explicitly to release pending messages. Chet accepts Vibe in ACP mode.
 
-Vibe is available for members and Chet. Linux x86-64 validation used Vibe 3.1.5 with a loopback model fixture. A signed-in user later reported no problems with either mode. [Vibe 3.1.5](https://github.com/mistralai/mistral-vibe/releases/tag/v3.1.5) · [Vibe approval policies](https://docs.mistral.ai/vibe/code/safety-approvals-permissions)
+Vibe is available for members and Chet. Linux x86-64 validation used Vibe 3.1.5 with a loopback model fixture, and a signed-in user later reported no problems with either mode. On Vibe 3.2.3 the same fixture's member checks for both modes, and Chet's sign-in and reply checks, also pass. [Vibe 3.1.5](https://github.com/mistralai/mistral-vibe/releases/tag/v3.1.5) · [Vibe 3.2.3](https://github.com/mistralai/mistral-vibe/releases/tag/v3.2.3) · [Vibe approval policies](https://docs.mistral.ai/vibe/code/safety-approvals-permissions)
 
 ## Autonomy Defaults
 
@@ -79,12 +79,12 @@ CCCC applies runtime-specific launch defaults for agents it starts. These defaul
 | `antigravity` | `agy --dangerously-skip-permissions` | Skips Antigravity tool permission prompts. |
 | `droid` | `droid --auto high` | Starts Droid in high-autonomy mode. |
 | `grok` | `grok --always-approve` | Starts Grok Build with approval prompts bypassed. |
-| `hermes` | `hermes --tui --yolo` | Opens Hermes's TUI in YOLO mode on the agent's ACP session; CCCC answers each ACP permission request with a one-time approval. |
+| `hermes` | `hermes --tui --yolo` | Opens Hermes's TUI in YOLO mode on the shared session. CCCC grants one-time approval when Hermes offers it for a turn CCCC submitted. |
 | `kimi` | `kimi --auto` | Kimi's Never Ask mode. An explicit `kimi --yolo` command continues to select Ask When Needed. |
 | `qoder` | `qoder --permission-mode bypass_permissions` (TUI), `qoder --acp` (ACP) | Qoder owns workspace trust and the Bypass Permissions policy. |
 | `vibe` | `vibe --auto-approve` (TUI), `vibe-acp` (ACP) | Auto-approve is applied when Vibe offers it. Per-workspace and administrator settings still apply. |
 | `pi` | `pi` | Uses official RPC; project trust and native-tool permissions remain Pi's responsibility. Extension decisions remain explicit user interactions. |
-| `opencode` | `opencode --auto` | CCCC owns the V2 permission boundary and selects only request-scoped one-time approval; it never writes a persistent provider approval. |
+| `opencode` | `opencode --auto` | With `--auto`, CCCC answers permission requests once, including requests to read `.env`. Explicit denials still apply. |
 | `amp` | `amp` | No extra CCCC launch flag; Amp's current CLI default is already direct tool execution. |
 | `auggie` | `auggie` | Use Auggie permissions or settings for per-tool approval policy; CCCC does not inject a broad wildcard permission rule. |
 | `kilo` | `kilo` | Request-scoped one-time ACP approval; no persistent provider approval is written. |
@@ -111,11 +111,11 @@ Starting an agent sets up its CCCC MCP connection for each CLI runtime in the ta
 
 `cccc setup` without `--runtime` lists how each runtime gets CCCC's MCP server and writes nothing. See [`cccc setup`](/reference/cli#cccc-setup) for every option.
 
-DeepSeek Harness is an upstream developer preview, so CCCC pins the release it has verified. Run `cccc setup --runtime deepseek` once before starting the first DeepSeek Agent: it installs the official `@deepseek-ai/dsh` launcher at that release under `CCCC_HOME/runtimes/deepseek/<release>`, and Agents then start with the launcher's built-in ACP profile (`dsh --profile acp`). Starting an Agent never installs anything, so a download never holds up the Group; without a complete installation the start reports `setup_required` with that command. The exact launcher version plus an npm release cutoff keep every `@deepseek-ai/dsh*` package on that release and its other dependencies on the verified versions. npm runs no dependency install scripts; in this release they only check prebuilt native modules or print notices. DeepSeek Harness needs Node 24.9 or later. The first installation downloads about 300 MB and uses about 1.3 GB of disk (measured on Linux x64). An installation still running after 15 minutes is stopped and can be retried; npm's output from the latest attempt is kept in `npm-install.log` in that directory. Concurrent setups share one lock, and running setup again repairs an incomplete installation. CCCC caps output at 65,536 tokens so prompt and MCP tool context retain headroom inside the model window. CCCC does not modify `~/.dsh` or a project `package.json`, and setup does nothing when the installation is already complete. Once every DeepSeek Agent has restarted on the current release, the directories of earlier releases under `CCCC_HOME/runtimes/deepseek` can be deleted. Provider credentials such as `DEEPSEEK_API_KEY` remain deployment inputs and are never generated or persisted by setup.
+DeepSeek Harness is an upstream developer preview, so CCCC pins the release it has verified. Run `cccc setup --runtime deepseek` once before starting the first DeepSeek Agent: it installs the official `@deepseek-ai/dsh` launcher at that release under `CCCC_HOME/runtimes/deepseek/<release>`, and Agents then start with the launcher's built-in ACP profile (`dsh --profile acp`). Starting an Agent never installs anything, so a download never holds up the Group; without a complete installation the start reports `setup_required` with that command. The exact launcher version plus an npm release cutoff keep every `@deepseek-ai/dsh*` package on that release and its other dependencies on the verified versions. npm runs no dependency install scripts; in this release they only check prebuilt native modules or print notices. DeepSeek Harness needs Node 24.22.3 or a later 24.x release, or Node 26.13.1 or later; Node 25 is not supported. The first installation downloads about 370 MB and uses about 900 MB of disk (measured on Linux x64). An installation still running after 15 minutes is stopped and can be retried; npm's output from the latest attempt is kept in `npm-install.log` in that directory. Concurrent setups share one lock, and running setup again repairs an incomplete installation. CCCC caps output at 65,536 tokens so prompt and MCP tool context retain headroom inside the model window. CCCC does not modify `~/.dsh` or a project `package.json`, and setup does nothing when the installation is already complete. Once every DeepSeek Agent has restarted on the current release, the directories of earlier releases under `CCCC_HOME/runtimes/deepseek` can be deleted. Provider credentials such as `DEEPSEEK_API_KEY` remain deployment inputs and are never generated or persisted by setup.
 
-Updating CCCC from a release that used an earlier DeepSeek Harness takes two steps. First run `cccc setup --runtime deepseek` once on the CCCC host. A DeepSeek Agent kept running through the update (**Keep agents running**) continues its current conversation with the tools of the process it started with; then restart it to use the current release's tools. Every DeepSeek launch starts a new Harness session: sessions from earlier releases stay in `CCCC_HOME/groups/<group_id>/state/deepseek/<actor_id>/sessions`, and CCCC's Group messages and tasks are unaffected. Until setup completes, **Restart** and **New session** report `setup_required` without stopping the running Agent, and an Agent that is not running reports the same when it starts, including after **Restart agents**; start it again once setup completes.
+Updating CCCC from a release that used an earlier DeepSeek Harness takes two steps. First run `cccc setup --runtime deepseek` once on the CCCC host. A DeepSeek Agent kept running through the update (**Keep agents running**) continues its current conversation with the tools of the process it started with; then restart it to use the current release's tools. Every DeepSeek launch starts a new Harness session: sessions from earlier releases stay in the Agent's `CCCC_HOME/groups/<group_id>/state/deepseek/<actor_id>` directory, and CCCC's Group messages and tasks are unaffected. Until setup completes, **Restart** and **New session** report `setup_required` without stopping the running Agent, and an Agent that is not running reports the same when it starts, including after **Restart agents**; start it again once setup completes.
 
-DeepSeek's connection form writes `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`, and `DEEPSEEK_MODEL` to the Agent's existing private environment, and Runtime Profiles can carry the same variables. A saved value wins; without one, the Agent uses `DEEPSEEK_BASE_URL` or `DEEPSEEK_MODEL` from the environment it starts with (its own environment settings first, then the daemon's), and otherwise `https://api.deepseek.com` and `deepseek-flash`, the name DeepSeek's API documentation gives for its current Flash model; custom model IDs are passed unchanged after trimming surrounding whitespace. Each Agent's profile layer reads the model from that Agent's own process environment, so changing one Agent does not change other Agents. Save and restart the Agent to apply connection changes. Custom gateways must support DeepSeek streaming Chat Completions and tool calls; an OpenAI-compatible label alone does not establish that compatibility. A missing API key, or an authentication failure CCCC recognizes (such as DeepSeek rejecting the key), stops the current DeepSeek process and pauses automatic delivery; correct the saved connection settings and explicitly launch or restart the Agent to retry its pending messages. Editing a draft or using a separate inspector restart does not save it.
+DeepSeek's connection form writes `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`, and `DEEPSEEK_MODEL` to the Agent's existing private environment, and Runtime Profiles can carry the same variables. A saved value wins; without one, the Agent uses `DEEPSEEK_BASE_URL` or `DEEPSEEK_MODEL` from the environment it starts with (its own environment settings first, then the daemon's), and otherwise `https://api.deepseek.com` and `deepseek-flash`, the name DeepSeek's API documentation gives for its current Flash model; custom model IDs are passed unchanged after trimming surrounding whitespace. Each Agent's profile layer reads the model from that Agent's own process environment, so changing one Agent does not change other Agents. Save and restart the Agent to apply connection changes. Custom gateways must support DeepSeek streaming Chat Completions and tool calls; an OpenAI-compatible label alone does not establish that compatibility. A missing API key, or an authentication failure CCCC recognizes (such as DeepSeek rejecting the key), stops the current DeepSeek process and pauses automatic delivery; correct the saved connection settings, then launch or restart the Agent yourself. It then receives the messages that waited, earliest first; the message that failed is not sent again. CCCC handles a recognized context-window error the same way. The next launch starts a fresh session. Daemon restore, starting the whole Group, and scheduled starts or restarts skip paused Agents. The interactive Web shows a manual-start hint. Editing a draft or using a separate inspector restart does not save it.
 
 For a custom runtime, provide the command when creating or editing the agent:
 
@@ -125,13 +125,25 @@ cccc actor add worker --runtime custom --command "my-agent --with-flags"
 
 ## Runtime interaction
 
-Users choose a Runtime. Antigravity, Auggie, Copilot, Devin, Kimi Code, Kiro, Hermes, Droid, Qoder CLI and Mistral Vibe offer an explicit official ACP mode without a terminal. Pi uses its official RPC surface by default. Other CLI runtimes expose their native terminal so the user can inspect and operate the agent. Codex, Claude Code, Grok Build, OpenCode, and Kilo additionally run a structured background protocol against the same provider session for identity, lifecycle, progress, completion, and cancellation.
+Users choose a Runtime. Antigravity, Auggie, Copilot, Devin, Grok Build, Kimi Code, Kiro, Hermes,
+Droid, Qoder CLI and Mistral Vibe offer an explicit official ACP mode without a
+terminal. Pi uses its official RPC surface by default. Runtimes with an attached
+native terminal let you inspect and operate the agent there. Codex, Claude Code,
+OpenCode, Kilo and default-mode Hermes also run a structured background protocol
+against the same provider session. Grok Build uses either its own terminal or a structured
+connection for a member, depending on the selected mode.
 
-Agent messages still enter those managed Runtimes through their native terminal. Hermes differs: CCCC runs it on an ACP session, opens Hermes's TUI on that session in the default mode, and sends messages through ACP. CCCC does not decide whether a message steers an active turn or waits behind it; the receiving Runtime applies its own configuration. CCCC runs DeepSeek Harness only through its structured ACP surface, while ChatGPT Web Model uses browser delivery plus a remote MCP connector. These are Runtime capabilities, not user-selectable modes.
+For runtimes that take Group messages through the native terminal, the receiving
+Runtime applies its own busy-input policy. Grok Build in ACP mode and OpenCode
+receive Group messages through their managed session. In the default mode, Hermes receives Group
+messages through its Gateway session and opens its own TUI on that session; in ACP mode it
+receives them through ACP, without a terminal. DeepSeek
+Harness uses structured ACP. ChatGPT Web Model uses browser delivery with a remote
+MCP connector.
 
 Cline currently opens a fresh native terminal on each start. CCCC does not persist or reuse Cline's `--id` session identifier.
 
-In terminal mode, Amp, Auggie, Cline, Copilot, Devin, Droid, Kimi Code, Kiro, Qoder CLI and Mistral Vibe can open with a trust, privacy, login or welcome screen. Handle these prompts in the terminal. CCCC waits for a verified chat input box before typing queued messages. For Qoder or any unrecognized ready screen, choose **Done, send now** above the terminal once the chat input box is open. If the terminal closes before CCCC can deliver, messages wait until you start the agent again.
+In terminal mode, Amp, Auggie, Cline, Copilot, Devin, Droid, Grok Build, Kimi Code, Kiro, Qoder CLI and Mistral Vibe can open with a trust, privacy, login or welcome screen. Handle these prompts in the terminal. CCCC waits for a verified chat input box before typing queued messages. For Qoder or any unrecognized ready screen, choose **Done, send now** above the terminal once the chat input box is open. If the terminal closes before CCCC can deliver, messages wait until you start the agent again.
 
 #### Native session validation
 
@@ -166,8 +178,8 @@ additional Hub/session lifecycle work, not simply the existing ACP adapter.
 CCCC keeps its current terminal agent support instead of creating a synthetic
 startup prompt or a second Chet-only session path.
 
-Linux CI checks empty-session recovery with Codex 0.173.0 and Claude Code
-2.1.334. It also runs both native Kilo probes with version 7.8.40. To repeat
+Linux CI checks empty-session recovery with Codex 0.179.0 and Claude Code
+2.1.353. It also runs both native Kilo probes with version 7.10.0. To repeat
 the Kilo checks locally after building the current `cccc` binary:
 
 ```bash
@@ -257,6 +269,27 @@ creates a new one. Chet uses this same Codex host/remote-TUI substrate,
 with a global user MCP identity and its own warm lifecycle instead of agent
 identity and Group lifecycle.
 
+The agent editor offers **Model** and **Reasoning effort** for a Codex or
+Claude Code agent, and **Model** for an Antigravity agent. The same picker opens
+from the model key after **Edit** in the agent's toolbar; there, saving restarts
+a running agent so it uses the new model. An agent linked to a Runtime Profile
+takes its model from the Profile, so its toolbar has no model key.
+
+- **Codex:** when either menu first opens, the Web asks the installed Codex CLI
+  for its models through a short-lived `codex app-server` (`model/list`). The
+  choice is written as `-m <model>` and `-c model_reasoning_effort=<effort>`.
+- **Antigravity:** the Web runs `agy models`. Each model ID already includes its
+  reasoning level, so only `--model <model>` is written, in TUI and ACP mode.
+- **Claude Code:** the picker offers the `fable`, `opus`, `sonnet` and `haiku`
+  aliases, which always point to the newest model of each family, and the
+  `low` to `max` efforts. It writes `--model <alias>` and `--effort <effort>`.
+
+A newly released Codex or Antigravity model appears without a CCCC update. A
+complete listing is kept for 15 minutes; **Refresh** reads it again. Choosing
+the default removes the argument. A model already in the command stays
+selectable even when the CLI no longer lists it. Only administrators can read
+the listings.
+
 A new Codex thread is made durable through native metadata operations before
 the TUI attaches; an ID or planned rollout path alone is not a resumable history.
 Starting or restarting an idle agent does not submit a bootstrap prompt or run
@@ -288,10 +321,20 @@ Agent View does not retain arbitrary launch environment in its job record and
 keeps that settings path in the session's respawn metadata. An ordinary stop
 retains the file so start can either re-adopt the matching live idle job or cold
 resume the same provider session from a validated version-2 receipt. The
-complete effective launch identity is
-fenced because an exact cold resume cannot reapply changed model, settings, or
-provider environment. CCCC-owned background, attach, session, MCP, autonomy,
-and resume flags cannot be supplied by the user. Wrappers, renamed binaries,
+saved launch options matter because a bare resume can retain a previous model,
+settings or provider environment. Before it re-adopts a live job or resumes a stopped one,
+CCCC checks that the job's saved launch options still name this agent's private
+settings file, its CCCC tools, and any model the command sets; a matching job
+name is not enough. If Claude's background job record is gone but the saved
+transcript remains, CCCC relaunches the same session ID with the agent's full
+launch options instead of a bare resume, which would fall back to Claude's own
+defaults, and checks the relaunched job the same way before delivering. CCCC
+does not adopt, stop, or send messages to a pre-existing live job that fails
+this check. It cleans up a failed launch of its own.
+CCCC-owned background, attach, session, MCP, autonomy,
+and resume flags cannot be supplied by the user. Claude Code selects a model
+with `--model`; a command that uses `-m` or `-m=<model>` is rejected before the
+agent stops, because Claude Code does not select a model with it. Wrappers, renamed binaries,
 prompt tails, print mode, and user-owned session topology fail explicitly;
 there is no Hook, PTY-paste, or `claude -p` fallback.
 
@@ -312,46 +355,88 @@ changed consumed history, same-path replacement, and paths outside the configure
 Claude store still fail explicitly. This preserves the existing provider session
 and terminal attachment without restarting the agent.
 
-Direct Grok agents use the same managed-session contract through Grok's native
-topology: CCCC owns one private leader, connects an ACP observer, and attaches
-the native writable Grok TUI to the exact same provider session. Structured ACP
-events own progress, completion, cancellation, and working state; terminal text is never scraped as
-protocol. CCCC automatically maintains Grok's native user-level `cccc` MCP entry,
-so both ACP and the native terminal load the same server. The command resolves
-the current CCCC executable through `${CCCC_CLI:-cccc}`; instance, agent and
-Voice identity remain in the process environment. Other MCP servers and
-Claude/Cursor imports are preserved. Standalone Grok also prefers this native
-entry over an imported `cccc` entry. Conflicting project entries or invalid TOML
+Grok Build 2.0.15 members offer **TUI · native terminal** by default and
+**ACP · structured workspace** in their Runtime settings. The TUI accepts manual
+input and CCCC delivers Group messages by typing them into Grok. The delivery
+record confirms the terminal write. It is Grok that controls how input arriving
+during work is handled. In ACP mode CCCC owns a background session, confirms
+admission through ACP and shows output from its structured events. Group delivery
+waits while that session is busy. Grok Build 2.0.15 allows only one client to
+write to the session, so the ACP mode has no native terminal. Chet and Voice
+Secretary use the ACP connection with Grok Profiles saved in either mode.
+
+Restart a member in CCCC to apply a saved mode. A daemon update with
+`--keep-agents` retains the running member's original execution path.
+After restart, an existing member with its mode set to `default` starts in TUI
+mode. Choose ACP in the member settings to keep structured Group delivery.
+
+CCCC automatically maintains Grok's native user-level `cccc` MCP entry.
+Both modes and standalone Grok load the same registration. The command resolves
+the current CCCC executable through `${CCCC_CLI:-cccc}`. The entry's `env` table
+passes along seven CCCC variables for the launched server: `CCCC_HOME`,
+`CCCC_ACTOR_ID`, `CCCC_GROUP_ID`, `CCCC_MCP_TOOL_PROFILE`, `CCCC_VOICE_ORIGIN`,
+`CCCC_GROUP_TERMINAL_CHET_INSTANCE` and `CCCC_SECRETARY_TASK_TOKEN_FILE`, each
+written as a reference such as `"${CCCC_ACTOR_ID:-}"`. Their values stay in the
+process environment and never reach the file. The last one points a Voice
+Secretary task to its grant file; the grant itself is not passed. The Group
+reference, `"${CCCC_GROUP_ID:-$CCCC_GROUP_ID}"`, keeps
+an unset Group, which outside CCCC means the active Group, apart from Chet's
+empty one. CCCC adds only the references the entry lacks and keeps its other
+settings and comments. A user-level `cccc` entry with a conflicting command,
+arguments, or reserved environment setting is left as it is, and startup reports
+the conflict. Other MCP servers and Claude/Cursor imports are preserved.
+Standalone Grok also prefers this native entry over an imported `cccc` entry.
+Conflicting project entries or invalid TOML
 produce an actionable setup error without overwriting the file. Setup also checks
 the effective arguments and environment reported by `grok mcp list --json`,
 including version overrides. Native policy blocks and conflicting overrides
-stop startup with an error; CCCC does not change those rules to force access. Stop/start validates and loads the version-2
-managed receipt, while `actor new-session` deliberately replaces it. Grok
-subcommands, wrappers, prompt tails, and user-owned leader/session flags fail
-explicitly; there is no raw-PTY fallback beside the managed path. Explicit
+stop startup with an error. ACP keeps a saved session ID that both modes
+can reopen with the same launch command, workspace, model and Grok home.
+
+When CCCC starts a member in the native terminal with a standard Grok command
+and no session record, it assigns the conversation a private ID. At the next
+start in either mode, CCCC checks the first turn with
+`grok usage <id> 1` before asking Grok to resume that ID.
+
+- If Grok confirms the turn or reports that the session has no recorded usage,
+  CCCC can reopen that session in either mode.
+- If Grok reports that the session does not exist, CCCC starts fresh.
+- If the check is inconclusive, CCCC keeps the ID and reports an error.
+  Retry the start or choose **New session** to start over.
+
+Grok's ACP mode can confirm a model change before the first message. The
+native terminal cannot. If a saved conversation would require a model change
+in the terminal, CCCC keeps the record and pauses startup. Restore the old
+model, use ACP to change it, or choose **New session**.
+
+**New session** drops the previous ID. CCCC does not track a different
+conversation you select inside Grok. For an older terminal conversation that
+CCCC did not name, use `grok --resume <id>` after the previous terminal exits.
+Commands that select their own session keep control of that choice.
+`CCCC_RUNTIME_RESUME=0` disables CCCC's automatic resume.
+
+Set the member's working directory in CCCC so Grok starts in the same directory
+where CCCC verifies its MCP registration.
+In ACP mode, CCCC passes `--always-approve` to the leader and the ACP client,
+even for a custom command that omits the flag. Grok subcommands, wrappers, prompt tails and conflicting
+leader or session options fail explicitly. Explicit
 `--model` and `--reasoning-effort` selections are applied through ACP after both
 session creation and resume, before any prompt. Grok can otherwise retain a
 different saved/default selection despite the launch arguments. Rejected
 selections fail startup; CCCC does not silently choose another model. Unspecified
 selections remain owned by Grok and its saved session.
 
-If Grok Build refuses a new session because it is not signed in, the agent
-pauses with the step `grok login` on the CCCC host, and the other agents still
-start. CCCC stops the leader and ACP process it started for that attempt; a
-CCCC test fixture covers that cleanup. Grok Build 2.0.13 refused `session/new`
-this way with no credentials and no network on Linux x86-64. A failed load of
-a matching saved member session still reports **Resume failed**, as described
-below.
+If Grok Build requires sign-in to start an ACP session, that agent pauses with
+the step `grok login` on the CCCC host. CCCC stops the leader and ACP process
+it started for the attempt. A failed ACP load of a matching saved member
+session reports **Resume failed**. In TUI mode, follow Grok's prompts in the
+terminal. Complete sign-in or workspace confirmation before the first delivery.
 
-New Grok sessions for managed members, Chet, and Voice Secretary on Windows use
-the ordinary drive spelling when it identifies the same directory. Grok uses
-that spelling to find the session when the terminal opens. Managed members and
-Chet keep the original session ID and directory spelling when resuming a saved
-session. Grok can still load sessions saved under a Windows extended path over
-ACP, while its native terminal may fail to find them. Use **New session** for
-the member or start a new Chet session to open a separate conversation with a
-terminal. Voice Secretary starts a fresh session when its resident Runtime
-starts.
+New Grok sessions for members, Chet and Voice Secretary on Windows use the
+ordinary drive spelling when it identifies the same directory. ACP preserves the
+original session ID and directory spelling when resuming a saved session. Use
+ACP for older sessions whose saved spelling is a Windows extended path.
+Voice Secretary starts a fresh session when its resident Runtime starts.
 
 Direct OpenCode agents require official **OpenCode V2 2.1.4+**. CCCC starts a
 private `opencode serve --stdio` backend and attaches `opencode --server` to
@@ -372,13 +457,29 @@ an explicit runtime-command `--model provider/model` overrides the launch choice
 Stop/start validates and reloads the same V2 managed receipt and workspace.
 A retained V1 ACP receipt is not automatically resumed as V2. Choose
 **New session** explicitly to start V2; original provider history remains available
-for migration using OpenCode's tools. CCCC does not convert the V1 receipt. CCCC owns server/session, authentication, cwd,
-MCP and permissions; it accepts model, agent and logging options. V1's `--pure`
+for migration using OpenCode's tools. CCCC does not convert the V1 receipt.
+CCCC manages the server, session, authentication, working directory and MCP.
+It accepts model, agent and logging options and the `--auto` switch. V1's `--pure`
 flag is no longer accepted. V2 exposes session-wide interruption without an
 expected-turn guard, so CCCC rejects exact-turn interrupt requests rather than
 risk stopping newer work. Use the native TUI to interrupt, or **Quit** to stop
-the agent's owned backend. Each permission request is approved only once; no
-persistent provider approval is written. Kilo retains its separate ACP adapter.
+the agent's owned backend. Kilo retains its separate ACP adapter.
+
+The default launch command for a managed member is `opencode --auto`.
+Chet's custom command defaults to `opencode`. To enable automatic approval
+for Chet, add `--auto` to its command or select a profile that includes it.
+With `--auto`, CCCC answers each permission request with **Allow once**,
+even when the terminal is closed.
+This includes reading files such as `.env` and operations you set to `ask`.
+OpenCode still blocks operations set to `deny`. CCCC writes no persistent
+approval rule. It answers only for the bound session and subagents it can
+trace back to that session. Other chats you open in the terminal, external
+sessions and the global Voice Secretary are outside this policy.
+
+To keep OpenCode's own prompts, remove `--auto` from the launch command
+and restart the member or Chet. Adding or removing only this switch
+allows the same conversation to resume. Other changes to launch settings
+still go through the usual resume checks.
 
 The Rust daemon also owns the lifetime of every process-backed agent. On Windows, the daemon host and each terminal agent use non-breakaway Job Objects with `KILL_ON_JOB_CLOSE`; Codex and actor-launched MCP descendants inherit containment when they are created, so an abrupt daemon or combined Web-process exit cannot leave them orphaned. On POSIX, each terminal agent is a separate session and normal stop/reap terminates its entire process group. Process cleanup never removes `group.yaml`, `ledger.jsonl`, or retained terminal history.
 
@@ -387,10 +488,24 @@ CCCC owns a private `kilo acp` backend and attaches `kilo attach` to that exact
 session; it does not reuse an unrelated global Kilo daemon. Kilo receives
 session-scoped MCP injection, and no setup or bootstrap prompt is sent merely
 because it starts. Its settings use `KILO_*` rather than `OPENCODE_*`, including
-`KILO_DB` for the durable session store. The same model-selection rule applies:
-submit one message after changing the native TUI model, or set
-`--model provider/model` in the launch command. Existing terminal-only receipts
+`KILO_DB` for the durable session store. Existing terminal-only receipts
 are not adopted; subsequent managed stop/start preserves the new session.
+
+Choose a Kilo agent's model and mode in its terminal: `/models` selects a model
+and Tab switches modes. Group messages go through that terminal, which uses its
+own selection, so a model or mode in the launch command would not reliably
+apply. CCCC refuses to start a Kilo agent whose command contains
+`--model <value>`, `--model=<value>`, `-m <value>`, `--agent <value>` or
+`--agent=<value>`, before stopping it for a restart or for a runtime switch
+that starts it at once; automatic wake-ups keep
+its messages queued until the command is fixed. A Group start checks the
+commands of the agents it is about to start first: if one is refused, it names
+that agent and starts none of them. Agents already running are left alone, and
+agents waiting on confirmation or a resume decision are skipped. If messages are
+already queued when the agent starts, the first can go out before you choose;
+to have the first message use a particular model, choose it in the terminal
+while nothing is waiting. Your own Kilo sessions, Chet and the voice secretary
+are not affected.
 With no credentials and no network, Kilo 7.8.40 still opened a session, so that
 start produced no sign-in refusal to pause on; what its first task does then
 was not checked. Sign in with `kilo auth login` before starting a Kilo agent.
@@ -403,35 +518,44 @@ This input check passed on Linux with Kilo 7.8.40 at 120×40 and 40×20.
 CCCC marks the first delivery accepted when that session records the message.
 If delivery is uncertain, check Kilo's history before choosing **Retry**.
 
-Codex, Claude, Grok, OpenCode, and Kilo always pair their native terminal with the
-managed background session described above. DeepSeek uses ACP NDJSON through
+Codex, Claude, OpenCode, and Kilo pair their native terminal with the managed
+background session described above. In ACP mode, Grok uses its background session
+for managed input and activity. DeepSeek uses ACP NDJSON through
 the official ACP profile and has no terminal surface. Provider health determines
 the agent's `running` value, and stopping the agent or Group closes the owned
 provider session. Internal `headless.*` event names remain a wire-format detail;
 they are not a selectable agent mode.
 
-DeepSeek ACP prompts are sent as `ContentBlock[]`. ACP agent-message chunks are
-projected to `headless.message.delta` and `headless.message.completed`; turn
-boundaries use `headless.turn.started` plus `headless.turn.completed` or
-`headless.turn.failed`. This is the same durable event contract used by Web SSE
-and reconnect snapshots. The daemon inherits its process environment, then
-overlays actor/profile values. For the managed launcher it sets `DSH_HOME` to
-the agent's own `CCCC_HOME/groups/<group_id>/state/deepseek/<actor_id>/harness`
-directory, so ACP session data stays per agent in `harness/sessions` there,
-never in the attached project. A custom launcher command keeps the sibling
+DeepSeek ACP prompts are sent as `ContentBlock[]`. DeepSeek receives Group
+messages like the other ACP agents: one prompt at a time, recorded as accepted
+once the same session shows activity for it or returns a result confirming
+admission, and not run again automatically after a failure, cancellation or
+timeout. ACP agent-message chunks are projected to `headless.message.delta` and
+`headless.message.completed`; turn boundaries use `headless.turn.started` plus
+`headless.turn.completed`, `headless.turn.failed` or `headless.turn.cancelled`.
+This is the same durable event contract used by Web SSE and reconnect snapshots.
+The daemon inherits its process environment, then overlays actor/profile values.
+For the managed launcher it sets `DSH_HOME` to the agent's own
+`CCCC_HOME/groups/<group_id>/state/deepseek/<actor_id>/harness` directory, so
+ACP session data stays per agent in `harness/sessions` there, never in the
+attached project. A custom launcher command keeps the sibling
 `<actor_id>/sessions` directory, where sessions from earlier preview releases
-also remain. Installation stops after 15 minutes, and a provider turn fails
-after 300 seconds without provider output.
-A timed-out turn is cancelled and recorded as failed only after its terminal
-response; if confirmation cannot be obtained, the supervisor is stopped before
-the source message remains eligible for retry. Missing credentials and
-context-window overflow stop the current runtime and require a lifecycle
-start/restart, preventing a permanently invalid request from entering a provider
-retry loop. That gate is durable across daemon restarts; daemon restore and
-message-triggered auto-wake leave it closed, while a successfully initialized
-lifecycle start opens it for the replacement provider process. Existing large
-managed-headless logs receive a one-time streaming dedupe-index migration
-when DeepSeek first writes to them, without loading the full log into memory.
+also remain. Installation stops after 15 minutes.
+
+DeepSeek reports a model step only when the step finishes, so a long answer can
+show no output for a while. A turn that shows no progress for 60 minutes is
+cancelled and recorded, and its message is not sent again; if the cancellation
+cannot be confirmed, the DeepSeek process is stopped. When a command DeepSeek
+moved to the background finishes, DeepSeek may continue on its own. Its reply
+then appears in the agent's output by itself, without a message; if a message
+arrives while DeepSeek is still working, that reply may appear with the
+message's turn. Missing or rejected credentials and context-window overflow stop
+the current runtime and require a start or restart of the agent, so a request
+that cannot succeed does not keep launching DeepSeek. That gate is durable
+across daemon restarts. Daemon restore, starting the Group, scheduled starts or
+restarts and message-triggered auto-wake leave it closed, and messages keep waiting in order. A successfully
+initialized start or restart of the agent opens it; delivery resumes with the
+earliest waiting message, and the message that failed is not sent again.
 
 For daemon-managed Codex protocol turns, a provider status of `failed`, `error`,
 or `cancelled`, or an explicit provider error, is persisted as
@@ -446,25 +570,14 @@ tool request, CCCC returns an explicit JSON-RPC unsupported-method error instead
 of hanging the turn or approving it implicitly. Interactive approval or input
 remains available in the agent's native terminal.
 
-Daemon-managed Codex agents persist the app-server thread in
-the runtime-session state. An ordinary agent stop/start resumes that exact thread
-after validating the runtime, workspace, command, model, and saved-state
-status. If the provider rejects the resume, CCCC preserves that thread and
-pauses automatic recovery. Start/Restart retries the same conversation;
-New session deliberately clears its CCCC receipt before selecting fresh work,
-and `CCCC_RUNTIME_RESUME=0` disables this reuse globally.
-
-Daemon-managed Claude agents persist the Agent View session id
-in the shared runtime-session state. An ordinary stop/start validates the
-runtime, workspace, command, complete effective configuration identity, and
-saved-state status. It re-adopts one matching live idle job or uses Claude's
-exact cold-resume form; a copied, busy, ambiguous, or mismatched job fails
-closed instead of being guessed. `actor_new_session` clears the receipt, and
-`CCCC_RUNTIME_RESUME=0` disables reuse. A legacy Hook or print-mode receipt is
-never resumed.
+CCCC saves the app-server thread ID for each managed Codex agent and the
+Agent View session ID for each managed Claude Code agent. Both check the
+working directory and the settings needed to reopen that conversation.
+CCCC cannot resume legacy Codex, Claude Hook or Claude print-mode records.
 
 When Claude returns a different session ID or CCCC cannot verify the saved
-conversation's history or protocol, automatic recovery pauses instead of
+conversation's history, protocol, settings, CCCC tools, or model, automatic
+recovery pauses instead of
 repeatedly launching jobs or silently starting a new conversation. The agent
 shows **Resume failed** with a safe diagnostic; its original session ID, provider
 history and pending messages are preserved. Correct the provider configuration
@@ -476,14 +589,16 @@ in a row; automatic recovery then pauses as above, with the conversation still
 eligible for **Start** or **Restart**. The workspace-trust terminal only accepts the operator's trust
 decision; CCCC waits for the managed session before delivering tasks.
 
-For Codex, Grok, OpenCode and Kilo, a failed attempt to restore a matching saved conversation also shows **Resume failed** and retains the original identity, history and pending messages. Correct the provider configuration and use **Start** or **Restart** to retry; **New session** intentionally starts fresh. Profile summaries distinguish native TUI, ACP and Pi RPC so a saved execution mode is visible before launch.
+A failed attempt to load a saved Codex, OpenCode, Kilo, Pi or managed ACP
+conversation also shows **Resume failed**. The original identity and pending
+messages stay available. After correcting the problem, use **Start** or
+**Restart** to retry. A sign-in or trust prompt may need attention first.
 
 When starting a managed Claude Code, Codex, OpenCode, Kilo, Grok Build or Pi
 agent, CCCC looks for a bare program on the agent's `PATH` first. Relative
 entries start from the agent's working directory. The directory beside CCCC is
-a fallback. When this selects a different program path than the one recorded
-in a Codex conversation, the agent starts a new conversation and reports that
-its saved conversation was not resumed.
+a fallback. With a record saved by this version, moving the executable
+alone does not start a new conversation.
 
 On Linux, the agent's own `PATH` starts with a directory under
 `CCCC_HOME/daemon/path-entry` that holds only `cccc`, so `cccc` in the agent
@@ -501,31 +616,12 @@ on its own, such as after a restart, the reason is in the daemon log
 already running are not affected. On macOS and Windows, CCCC still places its
 own directory first.
 
-A managed agent can also start a new conversation although one was saved,
-because its runtime, command, model, workspace, launch settings or launch
-environment no longer match what was saved. For managed Claude and Pi agents,
-and for ACP agents other than Antigravity, the launch environment includes a
-`PATH` built from the agent's own `PATH` setting or, without one, from the
-`PATH` the daemon was started with, with CCCC's entry directory (on macOS and
-Windows, its installation directory) placed first. When both launch records
-include the detailed fingerprint, a change only to `PATH` can
-still resume the same conversation. A change to `PATH` can start a new
-conversation when the saved record lacks that detail. When a replacement starts
-successfully, the agent shows its usual status. CCCC records that the launch
-opened a new conversation in place of the saved one and shows a small
-information mark after the agent's status. Hover over the mark or select it to
-see when the replacement happened and which settings changed. For the agents
-named above, a changed launch `PATH` and a changed CCCC program location are
-named separately from the other launch
-settings, once both the saved record and the new one were written by a version
-that keeps that detail. `cccc actor list` reports
-`runtime_session_replaced_at` and `runtime_session_replaced_reasons`. CCCC also
-writes one system notice addressed to the user, which an enabled IM bridge can
-forward; if that notice could not be written, the mark and the two fields still
-keep the fact. The record stays until **New session** or the next replacement. A
-first start, **New session** and `CCCC_RUNTIME_RESUME=0` do not create it. CCCC
-does not delete the earlier conversation's provider history, and it keeps that
-conversation's provider ID only in the receipt under `CCCC_HOME`.
+If a startup replaced an earlier saved conversation, the agent's status can
+show an information mark. Select it for the time and known changes.
+`cccc actor list` exposes `runtime_session_replaced_at` and
+`runtime_session_replaced_reasons`. An enabled IM bridge can forward the
+system notice. Switching runtimes leaves the other runtime's history in
+place and does not generate this notice.
 
 `web_model` keeps the pull-consumer contract: an external executor calls
 `cccc_runtime_wait_next_turn` and `cccc_runtime_complete_turn`. It does not claim
@@ -536,9 +632,64 @@ the process and the next CCCC task receives a fresh bootstrap. CCCC does not
 claim automatic provider-session resume for this runtime; explicit native
 conversation arguments remain the user's responsibility.
 
+### Resume a managed conversation
+
+**Start** and **Restart** automatically try to reopen the agent's last saved
+conversation on the selected runtime. Switch from Codex to OpenCode and back,
+for example, and the agent returns to its Codex conversation. Each runtime
+keeps its own history. The agent can catch up on work done in the other
+runtime through Group messages.
+
+Choose **New session** to start over on the selected runtime. Future restarts
+use that new conversation. This leaves the other runtimes' conversations and
+the provider's history intact. Removing an agent and adding another with the
+same name does not restore its saved conversations.
+
+| What changed | What to expect |
+| --- | --- |
+| Nothing that affects the conversation | CCCC tries to resume it automatically. |
+| A model or reasoning setting the runtime can confirm | CCCC requests the same conversation and checks the new setting before sending waiting messages. |
+| The workspace, account, session storage, a recognised provider or endpoint, or a setting whose effect CCCC cannot check | CCCC explains what changed and keeps the conversation and messages. Restore the setting and start again, or choose **New session**. |
+
+**Save** applies your settings on the next start. **Save & Restart** saves
+first. If CCCC detects an incompatible change before restarting, the running
+agent stays on its previous settings and keeps receiving messages. If CCCC
+detects the conflict only at launch and it also prevents the previous session
+from restarting, the Web app tells you that the agent has stopped. Messages
+wait while the agent is stopped. Group start can still start the other agents.
+
+To change models, edit the launch command and restart. For an agent linked
+to a Runtime Profile, edit the profile first. This works for Codex, Claude
+Code, OpenCode, Pi, Hermes and the ACP modes of Kimi, Copilot and Grok.
+Codex can also apply a change to `model_reasoning_effort`, and Pi to
+`--thinking`. Use Pi's exact model ID. Removing an explicit choice can
+leave the old choice in effect, so CCCC stops and asks you to decide.
+Kilo agents use `/models` in Kilo's own terminal.
+
+Claude Code stores launch options in its background job. To change models,
+CCCC verifies that the job belongs to this agent, has stopped, has no
+worktree and has no remaining work. It can then remove the job record and
+relaunch the same session. If this fails, the job may disappear from the
+background list until you retry. The transcript stays. CCCC checks the
+relaunched job's saved arguments. A service may still reject the model on
+the first message.
+
+**When upgrading**, start agents on their previous accounts and endpoints
+first. Some older records lack separate settings for comparison, particularly
+Pi and native ACP records and the inline OpenCode and Kilo configurations.
+If you already changed accounts or endpoints, choose **New session**
+before starting. Changes outside CCCC, such as a new login or edits to a
+provider's files, may go undetected. Going back to an older release can
+also start a new conversation because it cannot read the separate records.
+
+Automatic resume requires a usable saved session. Empty sessions that a
+provider never stored can start fresh. `CCCC_RUNTIME_RESUME=0` disables
+automatic resume. External sessions and ordinary native terminals follow
+their own runtime's session controls.
+
 ## Native TUI or official ACP
 
-Copilot, Devin, Kimi Code, Auggie, Kiro and Droid keep their native **TUI** as the default; Hermes's default opens its TUI on the agent's ACP session (see [Kiro, Hermes and Droid details](#kiro-hermes-and-droid-details)). [Antigravity](#antigravity-tui-or-official-acp), [Qoder CLI](#qoder-cli) and [Mistral Vibe](#mistral-vibe) also offer both modes. Choose **ACP** in agent or Runtime Profile settings, or pass `--runtime-mode acp` to the agent CLI, for a CCCC-managed structured workspace with no native terminal. This is distinct from the existing same-session terminal integration for Codex, Claude, OpenCode, Grok and Kilo. A changed mode/command applies on next start, or immediately with **Save & Restart**.
+Copilot, Devin, Kimi Code, Auggie, Kiro and Droid keep their native **TUI** as the default. Hermes's default opens its TUI on the shared Gateway session (see [Kiro, Hermes and Droid details](#kiro-hermes-and-droid-details)). [Antigravity](#antigravity-tui-or-official-acp), [Qoder CLI](#qoder-cli) and [Mistral Vibe](#mistral-vibe) also offer both modes. Choose **ACP** in agent or Runtime Profile settings, or pass `--runtime-mode acp` to the agent CLI, for a CCCC-managed structured workspace with no native terminal. Codex, Claude, OpenCode and Kilo use their native terminal alongside their managed session. A changed mode/command applies on next start, or immediately with **Save & Restart**.
 
 Saving without restarting keeps messages flowing through the current session: a native terminal remains native, and a running ACP session remains ACP. **Start** is idempotent while that session runs; use **Restart** to apply the saved mode.
 
@@ -552,13 +703,19 @@ cccc actor add hermes-worker --runtime hermes --runtime-mode acp
 cccc actor add droid-worker --runtime droid --runtime-mode acp
 ```
 
-Install the current official CLI and log in with its native command (for example `copilot login` or `devin auth login`). CCCC does not copy credentials or change global MCP files, apart from removing the Hermes `cccc` entry earlier CCCC versions saved (see below). Each agent gets a separate provider session and explicit CCCC MCP identity. Copilot uses process-local MCP configuration; Devin, Kimi Code, Auggie, Kiro, Hermes and Droid accept session-injected MCP. The adapter disables Copilot and Auggie executable auto-updaters inside managed launches. Read-only installation detection does not certify login or successful tasks.
+Install the current official CLI and log in with its native command (for example `copilot login` or `devin auth login`). CCCC does not copy credentials or change global MCP files, apart from removing a shared CCCC launch command from the selected Hermes profile (see below). Each agent gets a separate provider session and explicit CCCC MCP identity. Copilot uses process-local MCP configuration; Devin, Kimi Code, Auggie, Kiro, Hermes and Droid accept session-injected MCP. The adapter disables Copilot and Auggie executable auto-updaters inside managed launches. Read-only installation detection does not certify login or successful tasks.
 
-If Copilot, Kimi Code, Kiro or Droid refuses to open a session because it is not signed in, that agent pauses instead of failing the Group start: the other agents start, and messages for it wait. Its status names the fix on the CCCC host: `copilot login`, `kimi login` or `kiro-cli login` (Kiro also accepts `KIRO_API_KEY` in its environment), or a valid `FACTORY_API_KEY` in Droid's environment. Start the agent again after signing in. When you start or restart one of these agents yourself and it fails this way, the error shows the sign-in command with a copy button; for Droid it shows the step as text. Chet shows the step in its start error. A Voice Secretary task fails before any prompt is sent, and its diagnostic gives the step. These refusals were checked with no credentials and no network on Linux x86-64 with Copilot 1.0.121, Kimi Code 2.9.0, Kiro 3.8.2 and Droid 1.28.0; completing a sign-in was not part of the check. In the same kind of check, Devin 3000.16.16 and Auggie 1.2.3 still opened a session, so that start produced no sign-in refusal to pause on; what their first task does then was not checked.
+If Copilot, Kimi Code, Kiro, Droid or Auggie refuses to open a session because it is not signed in, that agent pauses and its messages wait. The Group can still start other agents. The paused agent's status names the fix on the CCCC host. Run `copilot login`, `kimi login`, `kiro-cli login` or `auggie auth login` (Kiro also accepts `KIRO_API_KEY` in its environment), or set a valid `FACTORY_API_KEY` in Droid's environment. Auggie pauses this way only when it refuses a new session; a refused resume of a saved session keeps its own error. Start the agent again after signing in. When you start or restart one of these agents yourself and it fails this way, the error shows the sign-in command with a copy button. For Droid it shows the step as text. Chet shows the step in its start error. A Voice Secretary task fails before any prompt is sent, and its diagnostic gives the step. On Linux x86-64 without network access or credentials, CCCC paused Copilot 1.0.128, Kimi Code 2.10.1, Kiro 3.11.1, Droid 1.36.0 and Auggie 1.3.0 when each refused to open a new ACP session. In the same kind of check, Devin 3000.17.20 opened a session without signing in. These checks did not cover signing in or sending a prompt.
 
-The same ACP adapters are available in **Chet** and **Voice Secretary** settings. Only ACP Profiles for these Runtimes are eligible; a native TUI Profile is not a Chet adapter. Realtime Voice credentials remain independent. Chet input is serialized and its queue, progress, pending decisions and cancel action remain visible.
+The same ACP adapters are available through **Edit** in **Chet** and **Voice Secretary → Execution details**. For Runtimes with an ACP mode, select an ACP Profile. Grok Build and Hermes Agent also accept Profiles saved in the other mode. Realtime Voice credentials remain independent. Chet input is serialized and its queue, progress, pending decisions and cancel action remain visible.
 
 Never-attempted empty agent / Chet sessions may be recreated on restart; the adapter does not assume a returned session ID is already durable. Before the first prompt is sent, CCCC persists that it has been attempted. A failed resume of an attempted or uncertain session reports an error; it never silently creates another session or resends an uncertain task. Use **New session** / Chet reset explicitly after reviewing the failure.
+
+If you answer an ACP approval in another client, the Runtime may report
+that the request has ended. When CCCC can match that update to one pending
+approval, it stops accepting answers to that request. The card disappears
+when the view receives the updated state. Other approvals in the same turn
+stay available.
 
 Default commands keep the Runtime's normal autonomy policy: `copilot --allow-all` and `devin --permission-mode dangerous`. An explicit command without those flags retains interactive tool approval. Common model/permission options are accepted; transport, working directory, prompt, resume and CCCC MCP are host-owned, so shell wrappers and those conflicting flags are rejected. Explicit model choices are applied when sessions start/resume; do not assume the model last picked in a TUI is inherited. Devin accepts an exact model ID or advertised name from `devin models`; its terminal fuzzy aliases (such as `opus`) are not ACP configuration values. CCCC maps names using the server catalog and does not guess or silently select a default. With no explicit model, provider configuration/session defaults apply. No duplicated model-selection panel is introduced.
 
@@ -567,6 +724,12 @@ The adapter targets current official ACP interfaces: [Copilot](https://docs.gith
 ### Kimi Code and Auggie details
 
 The adapter uses the current TypeScript [Kimi Code](https://github.com/MoonshotAI/kimi-code). Its default command is `kimi --auto`, which uses ACP mode `auto` (Never Ask). An explicit `kimi --yolo` command uses ACP mode `yolo` (Ask When Needed). `--plan` keeps planning mode. Kimi applies the requested policy and owns any remaining interaction. The mappings were checked on Kimi Code 2.8.1 with a loopback model. Explicit models are selected through the advertised model configuration after both new and loaded sessions. [Kimi command options](https://github.com/MoonshotAI/kimi-code/blob/62402f1/docs/en/reference/kimi-command.md)
+
+When an interactive ACP session asks a question with several one-time choices,
+select the answer on the **Answer required** card. For example, Kimi Code can
+offer several answers and **Skip**. CCCC sends just the option you choose.
+If an older page only offers **Allow once** and **Deny**, reopen the controls.
+A session process that predates this change needs a restart to supply the choices.
 
 If you use several CCCC data directories, Kimi Code 2.6.3 also loads its
 user-level MCP configuration when starting an ACP session. A `cccc` entry
@@ -584,13 +747,76 @@ Auggie uses [official ACP](https://docs.augmentcode.com/cli/acp/agent). Workspac
 
 Kiro uses only the official **V3** ACP engine (`kiro-cli acp --agent-engine=v3 --auth-method cli`). The explicit authentication method keeps login with Kiro rather than delegating token requests to CCCC. Native `--model`, `--agent` and `--effort` intent is applied through the advertised session configuration after new/load. `--trust-all-tools` permits one-time host approval; it does not write permanent consent. Upgrade to a CLI that supports V3 and finish its normal login before selecting ACP. See [Kiro's ACP migration guide](https://kiro.dev/docs/cli/v3/acp-migration/).
 
-Hermes agents run on `hermes acp` (an ACP-capable installation). In the default mode CCCC also opens Hermes's own TUI on the agent's session: CCCC's turns appear there, and you can type your own turns and session commands such as `/model`. Text typed there is Hermes's own input, and by default Hermes interrupts a running turn for it (`busy_input_mode`; `/busy queue` makes it wait). CCCC sends messages, approvals and cancellation through ACP; the only thing it types into the terminal is Ctrl+C when it stops the agent. ACP mode has no terminal. A `-p`/`--profile` choice in the agent command applies to both. Without one, the agent uses the profile Hermes selects when it starts and keeps it until it restarts, also when you reopen its terminal after `hermes profile use`; after a restart in another profile it begins a new conversation. Explicit `--yolo` permits one-time approval. Agents use Hermes's ACP tool set (`platform_toolsets.acp` in the profile config); the TUI's `/tools` cannot change it on Hermes's shared gateway.
+With Hermes Agent 1.0.6, default-mode members and Chet each use one Hermes
+Gateway session for structured control and a writable native terminal. CCCC
+can submit and cancel its own turns on that session. CCCC's turns also appear
+in the terminal, where you can type your own turns and respond to Hermes approvals. Hermes applies its
+`busy_input_mode` setting to what you type. For example, `/busy queue` makes
+new input wait during a turn. Chet's work results follow the exact turn CCCC
+submitted.
 
-On the first start after upgrading from CCCC 0.4.58, a default-mode Hermes agent starts a new conversation. An agent already using explicit ACP mode also starts a new conversation once because its launch configuration changed. Later starts can resume that conversation.
+An explicitly configured ACP agent and Voice Secretary use `hermes acp`
+without a native terminal. A `-p`/`--profile` choice applies to both structured
+control and the terminal. Otherwise the launch uses the profile Hermes selects
+and keeps it until the CCCC session restarts, including when you reopen the
+terminal after `hermes profile use`. If the selected Hermes profile has changed, restore the previous
+profile to resume, or choose **New session**. Chet and Voice Secretary accept Hermes
+Runtime Profiles saved in either mode. CCCC uses the selected profile's
+Gateway. These sessions may appear in that profile's Hermes Desktop or
+dashboard. Agents use Hermes's ACP tool set (`platform_toolsets.acp`).
 
-Each agent gets its own CCCC MCP server inside its session, so its CCCC identity is its own. Hermes gives every enabled `mcp_servers` entry of a profile to every session in that profile, so do not add a `cccc` server to the profile. Before an agent starts, CCCC removes the entry earlier CCCC versions saved in the profile's config file. It refuses to start while Hermes reads any other `cccc` entry for the profile, enabled or not, and says where to remove it; for an entry in the config file, that is `hermes --profile NAME config unset mcp_servers.cccc`. `cccc runtime hermes prepare` does the same removal on demand, and `cccc runtime hermes status` reports what the profile holds. Your other MCP servers stay available to the agent; this is not strict MCP or filesystem isolation.
+Chet and multiple Group members can use the same Hermes profile at the
+same time. Hermes shares the profile's MCP servers across sessions. CCCC
+gives each session its own tools and identity so that replies come from
+the right agent.
 
-Before restoring attempted work, CCCC verifies the exact session ID and workspace through `session/list`; an unknown or unverifiable session fails rather than using Hermes's fresh-session fallback. This requires the installed server's load/list capabilities, not merely a matching version string. A cancelled turn leaves the session usable, and its input is not replayed. Hermes runs turns in a shared gateway that can serve multiple profiles. When you stop an agent, CCCC requests cancellation of any prompt it sent and records whether Hermes confirms that prompt has ended. If the agent has a terminal, CCCC also sends Ctrl+C and records whether the write succeeded. The gateway stays available to other sessions. ACP errors identify the failed request, such as `session/new`, and include safe, bounded Hermes details when available. A profile with no provider yet cannot start a session, and Hermes then offers its own provider and model setup. An agent with a terminal runs that setup there, and CCCC connects once it exits; messages wait until then. Launching the agent again or starting the Group leaves an open setup as it is, with what you have typed, and so does a daemon restart that keeps agents. If the setup ends without a provider, the agent waits until you launch it again, which opens the setup again. In ACP mode the agent does not start, and the error names the command to run in a terminal. See [Hermes ACP](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp/).
+When a member, Chet or the Voice Secretary starts, CCCC automatically
+removes a profile-wide `mcp_servers.cccc` entry that runs `cccc mcp` or
+its older Python equivalent.
+This works even if the old program moved, the entry is disabled, or it
+specifies a fixed agent identity. The removal also affects standalone
+Hermes sessions that relied on that entry. CCCC leaves the other servers
+and other profiles alone.
+
+A different program or URL called `cccc`, or a definition supplied only by
+an administrator, can still prevent startup. CCCC leaves those entries in
+place. Run `cccc runtime hermes status` to check the profile your shell
+selects without changing it.
+
+When you switch Chet to Hermes, CCCC checks for this conflict before
+stopping the running session. To keep the existing entry, choose a Hermes
+profile without it. For example, if you don't have one, run
+`hermes profile create cccc-chet --no-alias` on the host. This can reuse
+login information and model settings. Avoid cloning the conflicting
+profile. In Chet's editor, select **Custom**, choose **Hermes Agent** as
+the runtime and set the custom command to `hermes --profile cccc-chet --tui`.
+This leaves the usual Hermes profile selected for your shell. Without
+`--yolo`, Hermes can ask for confirmation in the terminal.
+
+Before restoring attempted work, CCCC verifies the session ID and workspace
+through `session/list`. It reports a startup error if Hermes cannot verify or
+load that session, or if the Gateway cannot attach for a session with a native
+terminal. After a Gateway disconnect CCCC tries to reattach to the same session.
+If Hermes cannot confirm a submitted turn's outcome, CCCC leaves it unconfirmed
+and does not replay its input. Stopping an agent requests cancellation of any
+turn CCCC submitted and records whether Hermes confirms settlement. If the
+agent has a terminal, Stop also sends Ctrl+C to it. Chet's **Stop Chet**,
+**New session**, **Relaunch** and a settings change that restarts Chet do the same for
+Chet's terminal. When the Gateway reports work you started in that terminal,
+Chet asks before discarding it on restart and blocks **New session** until
+the work ends. CCCC leaves the Gateway running for other clients of the same
+profile. For a Hermes member, **New session** starts a new conversation in
+either mode.
+
+ACP errors identify the failed request, such as `session/new`, and include safe,
+bounded Hermes details when available. A profile with no provider yet cannot
+start a session, and Hermes then offers its own provider and model setup. An
+agent with a terminal runs that setup there. Messages wait until setup exits
+and CCCC connects. Launching the agent again or starting the Group leaves
+an open setup as it is, with what you have typed, and so does a daemon restart
+that keeps agents. If the setup ends without a provider, the agent waits until
+you launch it again, which opens the setup again. In ACP mode the agent does not
+start, and the error names the command to run in a terminal. See [Hermes ACP](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp/).
 
 Droid uses its official `droid exec --output-format acp` entry. Native `--auto low/medium/high` selects the corresponding advertised ACP autonomy mode; high autonomy is not an extra host bypass. Explicit model and reasoning effort are reapplied after new/load. CCCC does not add a parallel raw JSON-RPC adapter. See [Droid IDE integrations](https://docs.factory.com/ide-integrations).
 
@@ -607,13 +833,23 @@ The same adapter is available to Chet and the resident global Secretary. There i
 
 CCCC owns `--mode rpc`, the working directory, session ID, instructions and its session-local MCP registration. Model/provider/thinking options remain configurable. Startup and read-only inspection send no model prompt. A prompt response is admission only; completion comes from `agent_settled`, including aborted or failed outcomes. Provider retries/compaction must not turn `agent_end` into premature completion. Cancellation clears queued input before aborting the exact owned turn. Pi can acknowledge an abort while an unresolved preflight is still pending; cancellation before confirmed provider execution therefore invalidates and stops that process rather than reusing it. The attempted receipt remains and uncertain work is not replayed. Pi's uncorrelated steering command is not exposed as safe exact-turn steering.
 
-Stop/start resumes only the same verified idle session under matching launch and provider-home identity (`PI_CODING_AGENT_DIR`). Missing or conflicting resume data fails explicitly; it is not silently replaced. New session deliberately selects a new identity. Confirm/select/input/editor extension interactions use generation- and turn-scoped CCCC request tokens; old replies cannot answer a replacement request.
+In Chet, Pi can expand a prompt template or skill when the text it receives
+starts with `/`. For example, after the first turn with no group selected,
+`/skill:demo hello` can invoke a skill named `demo`. On the first turn and
+with group context, a prefix keeps the command literal. CCCC waits for the
+answer when Pi confirms the prompt started and the first user message
+opens and closes with the same expanded text. This also allows other
+rewrites of slash inputs under the same conditions.
+
+Stop/start verifies the idle session, its session file and the Pi home (`PI_CODING_AGENT_DIR`). Missing or conflicting resume data fails explicitly; it is not silently replaced. New session deliberately selects a new identity. Confirm/select/input/editor extension interactions use generation- and turn-scoped CCCC request tokens; old replies cannot answer a replacement request.
 
 CCCC registers its MCP tools with a session-only extension and rejects a conflicting user/project `cccc` entry rather than overwriting it. Other MCP server names that alias CCCC's tool prefix are also rejected. The Secretary exposes only its task MCP tools and required native working tools. Pi can still connect other user-configured MCP servers; CCCC does not claim strict MCP or filesystem isolation, and does not copy or rewrite provider credentials. The current batch does not add a second SDK host, third-party ACP bridge or terminal-session clone.
 
 ## Antigravity: TUI or official ACP
 
 The existing native TUI remains the default. Choose **ACP** in agent or Runtime Profile settings for a structured workspace without a terminal. See [runtime modes](#native-tui-or-official-acp) for how the execution surface is chosen. Saving a mode/model change applies on the next start. Use **Save & Restart** to apply it immediately. A running session keeps its actual mode until restarted. Updating a command or repeating the same Runtime without specifying a mode preserves its ACP selection.
+
+In a TUI agent command, you can pass `--remote-control-name <name>` alongside `--remote-control`. Antigravity CLI 1.6.0 accepts this flag, although `agy --help` doesn't list it, and CCCC passes it through unchanged. ACP mode rejects both flags. Check the flag again after upgrading agy. Version 1.6.0 refuses to start on a flag it doesn't define.
 
 ACP mode runs the Antigravity CLI you installed. Install `agy` on the computer that runs CCCC and put it on the `PATH` the agent uses. Setup checks that your terminal's `PATH` finds it, without starting it:
 
@@ -622,7 +858,7 @@ cccc setup --runtime antigravity --runtime-mode acp
 cccc actor add helper --runtime antigravity --runtime-mode acp
 ```
 
-Terminal and ACP sessions use the same Antigravity sign-in and conversation store for the same effective home on the CCCC host. CCCC starts `agy acp --process-per-session`, so each active ACP session adds an agy worker process. With agy 1.5.25, the CCCC tools supplied for a session take precedence over a global or project MCP entry named `cccc`, such as the one Antigravity TUI setup adds. agy can also load your personal rules and other configured MCP servers. CCCC gives each agent its own session ID and the appropriate CCCC tool scope. Commands run by the agent use your normal HOME and XDG settings. CCCC looks for `agy` on the effective `PATH` first. It can also start `agy` when it is installed beside CCCC. CCCC adds its executable directory to the session's `PATH` and sets `CCCC_CLI` for its MCP tools.
+Terminal and ACP sessions use the same Antigravity sign-in and conversation store for the same effective home on the CCCC host. CCCC starts `agy acp --process-per-session`, so each active ACP session adds an agy worker process. In agy 1.5.26, the CCCC tools supplied for a session no longer hide a global or project MCP entry named `cccc`, such as the one Antigravity TUI setup adds ([1.5.26 release notes](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.26)). In a signed-out check with 1.5.26, agy started the global entry with the agent's environment. agy can also load your personal rules and other configured MCP servers. CCCC gives each agent its own session ID and the appropriate CCCC tool scope. Commands run by the agent use your normal HOME and XDG settings. CCCC looks for `agy` on the effective `PATH` first. It can also start `agy` when it is installed beside CCCC. CCCC adds its executable directory to the session's `PATH` and sets `CCCC_CLI` for its MCP tools.
 
 An ordinary agent start uses your existing agy sign-in. When agy asks you to sign in, the agent pauses and shows this command. Run it in a terminal on the CCCC host with the same effective home as the agent. It runs `agy acp --login` using the terminal's `PATH`, prints a Google sign-in link and asks for the code:
 
@@ -632,7 +868,7 @@ cccc setup --runtime antigravity --runtime-mode acp --login
 
 In the same workspace, `agy -c` or `/resume` may open a CCCC agent's conversation from either mode. Let the agent stop before writing to that conversation in another terminal. In Antigravity CLI 1.5.25, when two terminals have the same conversation open and both add turns, reopening it may omit turns from one of them.
 
-The earlier separate ACP store holds its conversations in `CCCC_HOME/state/antigravity-acp/home/`. That directory may also contain an older build's sign-in files. An agent or Chet switching from that store starts a fresh conversation in agy's default store. Once you have retired the older builds and their running agents, you can remove the downloaded server in `CCCC_HOME/runtimes/antigravity-acp/` and delete the old store if you no longer need its history.
+The earlier separate ACP store holds its conversations in `CCCC_HOME/state/antigravity-acp/home/`. That directory may also contain an older build's sign-in files. An ACP agent switching from that store needs **New session** to use agy's default store. Chet starts a fresh conversation there. Once you have retired the older builds and their running agents, you can remove the downloaded server in `CCCC_HOME/runtimes/antigravity-acp/` and delete the old store if you no longer need its history.
 
 Supported command intent is `agy [--model MODEL] [--dangerously-skip-permissions]`. Wrappers, TUI subcommands, prompt tails and other flags fail explicitly. An explicit model is applied after both session creation and resume. The default agent and Chet command is `agy --dangerously-skip-permissions`: CCCC starts `agy acp` with that flag and automatically selects **Allow once** if agy still requests permission. An empty saved Chet command selects this default. Explicit custom commands and linked Profiles keep their configured policy; `agy` without the override selects interactive approval. No native terminal fallback is created.
 
@@ -642,7 +878,7 @@ Official ACP cannot accept simultaneous prompts in one session. Agent messages u
 
 Stop/start resumes the validated ACP session; **New session** retires its receipt and starts fresh without erasing provider history. ACP and TUI receipts are separate, so switching modes does not destroy the other mode's history. For a linked Profile, New session selects the receipt using the Profile's current Runtime and mode. A failed resume is explicit; use New session rather than silently replacing the conversation.
 
-Chet accepts Antigravity only in ACP mode, using agy's existing sign-in and the same permission flow and visible queue. The Voice secretary uses agy's sign-in too. CCCC supplies only the secretary's task tools to each of its sessions. agy may also load personal MCP servers. Realtime Voice uses its own provider credentials. The integration was exercised with Antigravity CLI 1.5.25 on Linux x86-64 (WSL).
+Chet accepts Antigravity only in ACP mode, using agy's existing sign-in and the same permission flow and visible queue. The Voice secretary uses agy's sign-in too. CCCC supplies only the secretary's task tools to each of its sessions. agy may also load personal MCP servers. Realtime Voice uses its own provider credentials. The integration was exercised with Antigravity CLI 1.5.25 on Linux x86-64 (WSL). With 1.5.26, the signed-out handshake, the sign-in refusal that pauses an agent and the start of a global `cccc` entry were rechecked.
 
 
 ## Grok Bot Web Model
@@ -883,7 +1119,7 @@ cccc actor update my-claude --command "claude --settings '{\"worktree\":{\"bgIso
 
 `--command` replaces the whole command. If the agent's command already has arguments such as `--model`, keep them in the new command; if it already has `--settings`, add the key to that JSON or file, because a command may contain only one `--settings` source.
 
-CCCC writes the setting into the agent's private settings file and passes that file to Claude Code. A setting passed this way takes precedence over the same key in user and project settings files; a managed policy takes precedence over it. Changing an agent's launch configuration can make its saved session ineligible for resume; see [Managed Codex/Claude/Grok/OpenCode/Kilo sessions](#managed-codex-claude-grok-opencode-kilo-sessions).
+CCCC writes the setting into the agent's private settings file and passes that file to Claude Code. A setting passed this way takes precedence over the same key in user and project settings files; a managed policy takes precedence over it. See [Resume a managed conversation](#resume-a-managed-conversation) for changes that can prevent a restart.
 
 A shared checkout has no per-agent worktree isolation, so divide the work by file. Whichever setting applies, a handoff should say where the result is (directory and branch) and who integrates it.
 
@@ -925,7 +1161,7 @@ Common checks:
 | Existing agent does not pick up setup changes | Restart the agent after setup or profile changes. |
 | ChatGPT Web Model cannot call CCCC | Confirm the public HTTPS MCP URL, ChatGPT connector setup, and bound conversation. |
 
-Before the Rust daemon creates a Runtime session, it establishes the Runtime's CCCC MCP path. Codex, Claude Code, OpenCode, Kilo, and Pi receive an agent-scoped server inside their managed session. Copilot receives its CCCC server for each native launch. Grok shares one native user-level entry between its managed session and terminal, with identity inherited from the launching process. Other automatically configured runtimes are checked against the active public CCCC executable: missing entries are installed, safely replaceable stale user/global entries are replaced, and the result is verified before the agent process starts. A failed check, repair, or verification prevents launch, including daemon restart recovery. A stale entry from a more specific project or non-user scope fails with an actionable error instead of being silently overwritten. Auggie 1.2.1 passes an MCP server only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER` and the variables its entry names. CCCC's user entry in `~/.augment/settings.json` therefore maps `CCCC_HOME`, `CCCC_GROUP_ID` and `CCCC_ACTOR_ID` each to `${NAME:-$NAME}`, and sets `useShellInterpolation: false` so that Auggie starts the CCCC executable directly rather than through a shell; an entry without these values, or with other fixed CCCC variables, is replaced. A `cccc` entry in `.augment/settings.local.json` or `.augment/settings.json` at the top of the enclosing Git work tree, or in the working directory outside one, takes precedence over the user entry, so a different one there stops the agent from starting with an error. Outside CCCC, Auggie expands an unset variable to the exact text `$NAME`, which CCCC treats as unset, so such a session uses the default CCCC home with no agent identity. Indirect custom provider commands remain responsible for their own MCP configuration. `cccc setup` for Claude, OpenCode, Kilo and Pi reports session ownership. Optional ACP setup reports session injection without modifying global MCP files; it does not certify provider login. For Grok it prepares and verifies the same native registration used during agent and Chet startup.
+Before the Rust daemon creates a Runtime session, it establishes the Runtime's CCCC MCP path. Codex, Claude Code, OpenCode, Kilo, and Pi receive an agent-scoped server inside their managed session. Copilot receives its CCCC server for each native launch. Managed ACP sessions and standalone Grok use the same user-level MCP entry. Grok receives the CCCC identity from the launching process. Other automatically configured runtimes are checked against the active public CCCC executable: missing entries are installed, safely replaceable stale user/global entries are replaced, and the result is verified before the agent process starts. A failed check, repair, or verification prevents launch, including daemon restart recovery. A stale entry from a more specific project or non-user scope fails with an actionable error instead of being silently overwritten. Auggie 1.2.1 passes an MCP server only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER` and the variables its entry names. CCCC's user entry in `~/.augment/settings.json` therefore maps `CCCC_HOME`, `CCCC_GROUP_ID` and `CCCC_ACTOR_ID` each to `${NAME:-$NAME}`, and sets `useShellInterpolation: false` so that Auggie starts the CCCC executable directly rather than through a shell; an entry without these values, or with other fixed CCCC variables, is replaced. A `cccc` entry in `.augment/settings.local.json` or `.augment/settings.json` at the top of the enclosing Git work tree, or in the working directory outside one, takes precedence over the user entry, so a different one there stops the agent from starting with an error. Outside CCCC, Auggie expands an unset variable to the exact text `$NAME`, which CCCC treats as unset, so such a session uses the default CCCC home with no agent identity. Indirect custom provider commands remain responsible for their own MCP configuration. `cccc setup` for Claude, OpenCode, Kilo and Pi reports session ownership. Optional ACP setup reports session injection without modifying global MCP files; it does not certify provider login. For Grok it prepares and verifies the same native registration used during member, Chet and Secretary startup.
 
 This preflight runs before the provider discovers its tools. It therefore repairs Python-to-Rust executable path changes without requiring a second restart. Sessions that were already running when an external MCP configuration changed still need to be restarted because provider tool catalogs are session-scoped.
 
@@ -972,6 +1208,12 @@ custom wrapper scripts) are also left unchanged, so native surveys may still
 appear unless suppressed by the wrapper or user settings. CCCC does not
 recognize or dismiss surveys by matching UI text.
 
+Antigravity CLI 1.6.0 adds **Shared Server** in `/config`. CCCC leaves this
+preference to Antigravity. To run a TUI agent independently when your saved
+setting is `attach` or `auto-start`, add `--no-server` to that agent's
+`agy` command. To use independent sessions by default, keep **Shared Server**
+set to `off`.
+
 CCCC runs `agy mcp add cccc cccc mcp` before starting a TUI agent and during
 `cccc setup --runtime antigravity`. It requires an AGY CLI version supporting
 `mcp add` and `--settings` (verified with 1.5.17). CCCC verifies the enabled
@@ -999,26 +1241,24 @@ include only a conditional reminder to call `cccc_bootstrap` if this conversatio
 has not initialized. The reminder does not replay an earlier task or prove its
 receipt. Merely starting an idle agent does not submit a model prompt.
 
-Antigravity uses the normal automatic PTY delivery path once first-run
-onboarding is complete in the Actor's effective `HOME`. For an already-onboarded
-`HOME` (`~/.gemini/antigravity-cli/cache/onboarding.json` has
-`"onboardingComplete": true` before launch), opening its Web terminal or
-confirming each new process is not required and terminal display text is not a
-delivery gate.
+Antigravity can ask whether you trust a new folder even after you finish
+initial setup. Each time CCCC starts an Antigravity terminal member, it holds
+the first automatic message until setup is complete and it recognizes the
+empty chat input between two horizontal lines. Antigravity CLI 1.6.1 can
+show an Auto mode hint after the `>` prompt even when the input is empty.
+The lower line can show context usage, such as `ctx 42%`. When the input
+is ready, delivery resumes automatically.
 
-On a fresh `HOME` (such as an isolated per-actor `--env HOME=...` where
-`onboarding.json` is absent or `onboardingComplete` is not `true` before
-launch), CCCC activates the Session's `runtime_startup_input` gate so automatic
-preambles and messages are held without being pasted into AGY's first-run wizard
-(color scheme, Terms of Service, or workspace trust). Complete the wizard
-interactively in the terminal (or run `agy` once in that `HOME`); pending
-messages deliver automatically once `onboardingComplete` is `true` and AGY's
-bordered chat input (`>`) is visible, or after an explicit user release in the
-Web UI. CCCC never auto-writes `onboarding.json`, so Terms of Service consent
-remains user-driven. Complete native login, workspace trust, or other first-use
-setup before sending tasks; paste mode can also be enabled during these dialogs
-and does not prove that the conversation is ready. CCCC does not add an
-application-level readiness handshake to the native TUI.
+If a message is waiting, open the member's terminal and handle any sign-in,
+setup or folder trust prompt yourself. CCCC checks `onboardingComplete` in
+`~/.gemini/antigravity-cli/cache/onboarding.json` under the member's effective
+`HOME` and never writes that file. If CCCC still does not recognize the
+input, you can release pending input for this session in the Web UI. Only
+do this after confirming that the terminal is ready to receive chat messages.
+
+If the terminal exits before CCCC releases the first automatic input,
+start the member again to resume delivery. This can happen even if the
+input box appeared while the member was idle.
 
 Previously accepted or uncertain deliveries are not automatically replayed.
 For a failed or uncertain delivery, check the terminal before using the existing

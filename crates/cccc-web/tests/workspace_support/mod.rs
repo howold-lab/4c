@@ -10,9 +10,14 @@ pub struct Fixture {
     pub repo: std::path::PathBuf,
     pub home: HomeLayout,
     pub group_id: String,
+    _daemon_test_lock: tokio::sync::MutexGuard<'static, ()>,
 }
 
-pub fn fixture() -> Fixture {
+/// These routes run Git in this process, whose process records belong to the
+/// daemon of whichever test runs one. Take turns with those tests: a daemon home
+/// removed while Git starts leaves a record that fails every later daemon.
+pub async fn fixture() -> Fixture {
+    let daemon_test_lock = crate::DAEMON_TEST_LOCK.lock().await;
     let temp = tempfile::tempdir().expect("tempdir");
     // Scope URLs are compared byte-for-byte by the routes, so the fixture path
     // must already be canonical (macOS temp dirs live behind a /var symlink).
@@ -43,6 +48,7 @@ pub fn fixture() -> Fixture {
         repo,
         home,
         group_id: group.group_id,
+        _daemon_test_lock: daemon_test_lock,
     }
 }
 

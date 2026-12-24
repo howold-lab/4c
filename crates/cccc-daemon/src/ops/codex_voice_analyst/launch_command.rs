@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 pub(super) struct PreparedLaunch {
     pub(super) app_server: Vec<String>,
     pub(super) remote_tui_prefix: Vec<String>,
-    pub(super) model: String,
+    /// The member's own arguments, without the program or what CCCC adds.
+    pub(super) arguments: Vec<String>,
 }
 
 pub(super) fn prepare(
@@ -22,6 +23,30 @@ pub(super) fn prepare_codex(
     environment: &BTreeMap<String, String>,
     executable: Option<&Path>,
 ) -> io::Result<PreparedLaunch> {
+    let mut launch = codex_prefixes(configured, environment, executable)?;
+    // Remote resume clients cannot override permissions owned by app-server.
+    launch.app_server.extend([
+        "--dangerously-bypass-approvals-and-sandbox".into(),
+        "-c".into(),
+        "shell_environment_policy.inherit=all".into(),
+        "-c".into(),
+        "approval_policy=\"never\"".into(),
+        "-c".into(),
+        "sandbox_mode=\"danger-full-access\"".into(),
+        "app-server".into(),
+        "--listen".into(),
+        "ws://127.0.0.1:0".into(),
+    ]);
+    Ok(launch)
+}
+
+/// Build the command prefixes for the server and the attached TUI.
+/// The caller completes `app_server` with its own policy and listener.
+pub(super) fn codex_prefixes(
+    configured: &[String],
+    environment: &BTreeMap<String, String>,
+    executable: Option<&Path>,
+) -> io::Result<PreparedLaunch> {
     let default_command = ["codex".to_owned()];
     let configured = if configured.is_empty() {
         &default_command[..]
@@ -30,7 +55,6 @@ pub(super) fn prepare_codex(
     };
     let executable = resolve_runtime_executable(&configured[0], environment, executable)?;
     let (arguments, has_web_search) = codex_global_arguments(&configured[1..])?;
-    let model = model_from_arguments(&arguments);
     // Operators manage updates. Keep the startup menu from consuming delivered
     // messages as upgrade choices; explicit arguments can override this default.
     let mut remote_tui_prefix = vec![
@@ -38,32 +62,34 @@ pub(super) fn prepare_codex(
         "-c".into(),
         "check_for_update_on_startup=false".into(),
     ];
-    remote_tui_prefix.extend(arguments);
-    if !has_web_search {
-        remote_tui_prefix.extend(["-c".into(), "web_search=\"live\"".into()]);
-    }
-    // Remote resume clients cannot override permissions owned by app-server.
-    let permission_overrides = [
-        "--dangerously-bypass-approvals-and-sandbox".into(),
-        "-c".into(),
-        "shell_environment_policy.inherit=all".into(),
-        "-c".into(),
-        "approval_policy=\"never\"".into(),
-        "-c".into(),
-        "sandbox_mode=\"danger-full-access\"".into(),
-    ];
+    remote_tui_prefix.extend(arguments.iter().cloned());
     let mut app_server = remote_tui_prefix.clone();
-    app_server.extend(permission_overrides);
-    app_server.extend([
-        "app-server".into(),
-        "--listen".into(),
-        "ws://127.0.0.1:0".into(),
-    ]);
+    if !has_web_search {
+        // The attached TUI uses the thread's search setting. Repeating this
+        // default there triggers a deprecation warning in Codex 0.179.0.
+        app_server.extend(["-c".into(), "web_search=\"live\"".into()]);
+    }
     Ok(PreparedLaunch {
         app_server,
         remote_tui_prefix,
-        model,
+        arguments,
     })
+}
+
+/// The app-server command a launch of `configured` runs with `executable`,
+/// built as the launch builds it. A record saved before the parts were kept
+/// compares this whole command.
+pub(in crate::ops) fn codex_app_server_command(
+    configured: &[String],
+    environment: &BTreeMap<String, String>,
+    executable: Option<&Path>,
+) -> io::Result<Vec<String>> {
+    Ok(prepare_codex(configured, environment, executable)?.app_server)
+}
+
+/// The member's own Codex arguments, as a launch passes them on.
+pub(in crate::ops) fn codex_member_arguments(configured: &[String]) -> io::Result<Vec<String>> {
+    Ok(codex_global_arguments(configured.get(1..).unwrap_or_default())?.0)
 }
 
 pub(super) fn model_from_arguments(arguments: &[String]) -> String {

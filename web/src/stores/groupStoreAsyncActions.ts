@@ -27,8 +27,7 @@ import {
   loadGroupInFlight,
   loadGroupToken,
   loadSelectedGroupId,
-  mergeActorUnreadCounts,
-  reuseEqualActors,
+  mergeActorList,
   patchGroupRuntimeStatus,
   presentationRequestEpochByGroup,
   refreshActorsInFlight,
@@ -84,15 +83,15 @@ function splitFetchedActors(actors: Actor[]): { actors: Actor[]; internalRuntime
 }
 
 const loadGroupAbortControllers = new Map<string, AbortController>();
-const chatWindowReaders = new Map<string, AbortController>();
+const chatWindowReaders = new Map<string, () => void>();
 const CHAT_WINDOW_NOTICE_DELAY_MS = 400;
 const CHAT_WINDOW_TIMEOUT_MS = 10_000;
 
 function stopChatWindowRead(groupId: string): void {
-  const controller = chatWindowReaders.get(groupId);
-  if (!controller) return;
+  const stop = chatWindowReaders.get(groupId);
+  if (!stop) return;
   chatWindowReaders.delete(groupId);
-  controller.abort();
+  stop();
 }
 
 function abortStaleLoadGroupRequests(activeGroupId: string): void {
@@ -148,6 +147,26 @@ export function createGroupStoreAsyncActions(
   // The actors a Group shows now: the selected Group's from the store, another's from its cache.
   const shownActors = (gid: string): Actor[] =>
     get().selectedGroupId === gid ? get().actors : getCachedGroupView(gid)?.actors || [];
+  // Every member list read keeps what was shown when it left, so its answer can be merged with
+  // what events changed while it was out.
+  const beginActorListRead = (gid: string, read: { keepUnread: boolean; warm?: boolean }) => ({
+    gid,
+    keepUnread: read.keepUnread,
+    // A warm read starts only for an uncached Group and does not prime its hidden runtimes.
+    actors: read.warm ? [] : shownActors(gid),
+    internalActors: read.warm ? [] : get().internalRuntimeActorsByGroup[gid] || [],
+  });
+  type ActorListReadStart = ReturnType<typeof beginActorListRead>;
+  const mergeShownActors = (read: ActorListReadStart, answer: Actor[]) =>
+    mergeActorList(answer, shownActors(read.gid), {
+      start: read.actors,
+      keepUnread: read.keepUnread,
+    });
+  const mergeInternalActors = (read: ActorListReadStart, answer: Actor[]) =>
+    mergeActorList(answer, get().internalRuntimeActorsByGroup[read.gid] || [], {
+      start: read.internalActors,
+      keepUnread: read.keepUnread,
+    });
   const settleChatWindowPending = (groupId: string, requestId?: number) => {
     const gid = groupId.trim();
     const pending = get().chatByGroup[gid]?.chatWindowPending;
@@ -167,10 +186,11 @@ export function createGroupStoreAsyncActions(
         setRefreshGroupsQueued(true);
         return;
       }
-      setRefreshGroupsInFlight(true);
       const selectedAtRequestStart = String(get().selectedGroupId || "").trim();
       try {
-        const resp = await api.fetchGroups();
+        const request = api.fetchGroups();
+        setRefreshGroupsInFlight(request);
+        const resp = await request;
         if (resp.ok) {
           const next = resp.result.groups || [];
           const selectedBeforeApply = String(get().selectedGroupId || "").trim();
@@ -250,7 +270,7 @@ export function createGroupStoreAsyncActions(
       } catch (e) {
         console.error("Failed to refresh groups:", e);
       } finally {
-        setRefreshGroupsInFlight(false);
+        setRefreshGroupsInFlight(null);
         if (refreshGroupsQueued) {
           setRefreshGroupsQueued(false);
           void get().refreshGroups();
@@ -269,29 +289,17 @@ export function createGroupStoreAsyncActions(
       }
       refreshActorsInFlight.add(gid);
       try {
-        const actorsAtReadStart = shownActors(gid);
-        const internalActorsAtReadStart = get().internalRuntimeActorsByGroup[gid] || [];
+        const listRead = beginActorListRead(gid, { keepUnread: !includeUnread });
         const resp = await api.fetchActors(gid, includeUnread, undefined, {
           includeInternal: true,
         });
         if (resp.ok) {
           const split = splitFetchedActors(resp.result.actors || []);
-          const prevActors = shownActors(gid);
-          const prevInternalActors = get().internalRuntimeActorsByGroup[gid] || [];
-          const nextActors = includeUnread
-            ? reuseEqualActors(split.actors, prevActors, actorsAtReadStart)
-            : mergeActorUnreadCounts(split.actors, prevActors, actorsAtReadStart);
-          const nextInternalRuntimeActors = includeUnread
-            ? reuseEqualActors(
-                split.internalRuntimeActors,
-                prevInternalActors,
-                internalActorsAtReadStart,
-              )
-            : mergeActorUnreadCounts(
-                split.internalRuntimeActors,
-                prevInternalActors,
-                internalActorsAtReadStart,
-              );
+          const nextActors = mergeShownActors(listRead, split.actors);
+          const nextInternalRuntimeActors = mergeInternalActors(
+            listRead,
+            split.internalRuntimeActors,
+          );
           const current = get();
           const runtimeFallback =
             current.groupDoc?.group_id === gid
@@ -360,19 +368,18 @@ export function createGroupStoreAsyncActions(
       if (refreshActorsInFlight.has(inFlightKey)) return;
       refreshActorsInFlight.add(inFlightKey);
       try {
-        const actorsAtReadStart = get().internalRuntimeActorsByGroup[gid] || [];
+        const listRead = beginActorListRead(gid, { keepUnread: false });
         const resp = await api.fetchActors(gid, false, undefined, { includeInternal: true });
         if (!resp.ok) return;
         if (!isLatestGroupRequestEpoch(internalActorsRequestEpochByGroup, gid, epoch)) return;
-        const nextActors = splitFetchedActors(resp.result.actors || []).internalRuntimeActors;
+        const internalRuntimeActors = mergeInternalActors(
+          listRead,
+          splitFetchedActors(resp.result.actors || []).internalRuntimeActors,
+        );
         set((state) => ({
           internalRuntimeActorsByGroup: {
             ...state.internalRuntimeActorsByGroup,
-            [gid]: reuseEqualActors(
-              nextActors,
-              state.internalRuntimeActorsByGroup[gid] || [],
-              actorsAtReadStart,
-            ),
+            [gid]: internalRuntimeActors,
           },
         }));
       } catch (e) {
@@ -506,11 +513,7 @@ export function createGroupStoreAsyncActions(
         : shouldDeferInitialTailRefresh(chatBucket)
           ? delayCachedTailRefresh(fetchTail, loadSignal)
           : fetchTail();
-      // A warmup starts only for an uncached Group and does not prime its hidden runtimes.
-      const actorsAtReadStart = warmupRead ? [] : shownActors(gid);
-      const internalActorsAtReadStart = warmupRead
-        ? []
-        : get().internalRuntimeActorsByGroup[gid] || [];
+      const listRead = beginActorListRead(gid, { keepUnread: true, warm: Boolean(warmupRead) });
       const actorsPromise = warmupRead
         ? warmupRead.then((result) => result.actors)
         : api.fetchActors(gid, false, { signal: loadSignal }, { includeInternal: true });
@@ -583,21 +586,19 @@ export function createGroupStoreAsyncActions(
       void actorsPromise
         .then((actorsResp) => {
           if (!actorsResp.ok) return;
-          const split = splitFetchedActors(actorsResp.result.actors || []);
           // This read has no unread counts. Keep the ones shown until the deferred unread
           // refresh answers, as refreshActors does, so mail marks do not vanish and return.
-          commitViewPatch({
-            actors: mergeActorUnreadCounts(split.actors, shownActors(gid), actorsAtReadStart),
-          });
+          const split = splitFetchedActors(actorsResp.result.actors || []);
+          commitViewPatch({ actors: mergeShownActors(listRead, split.actors) });
           if (isLatestSelection()) {
+            const internalRuntimeActors = mergeInternalActors(
+              listRead,
+              split.internalRuntimeActors,
+            );
             set((state) => ({
               internalRuntimeActorsByGroup: {
                 ...state.internalRuntimeActorsByGroup,
-                [gid]: mergeActorUnreadCounts(
-                  split.internalRuntimeActors,
-                  state.internalRuntimeActorsByGroup[gid] || [],
-                  internalActorsAtReadStart,
-                ),
+                [gid]: internalRuntimeActors,
               },
               selectedGroupActorsHydrating: false,
               selectedGroupActorStatusProvisional: false,
@@ -688,6 +689,7 @@ export function createGroupStoreAsyncActions(
 
       warmGroupInFlight.add(gid);
       try {
+        const listRead = beginActorListRead(gid, { keepUnread: true, warm: true });
         const {
           group: show,
           ledgerTail: tail,
@@ -705,10 +707,9 @@ export function createGroupStoreAsyncActions(
           patch.hasMoreHistory = !!tail.result.has_more;
         }
         if (actorsResp.ok) {
-          patch.actors = mergeActorUnreadCounts(
+          patch.actors = mergeShownActors(
+            listRead,
             splitFetchedActors(actorsResp.result.actors || []).actors,
-            shownActors(gid),
-            [],
           );
         }
         saveGroupView(gid, patch);
@@ -768,7 +769,6 @@ export function createGroupStoreAsyncActions(
       const requestId = beginGroupRequestEpoch(chatWindowRequestEpochByGroup, gid);
       stopChatWindowRead(gid);
       revealMessageConversation(gid, go);
-      selectMessageUrlGroup(gid);
 
       const canLandLocally = () =>
         go && !!get().chatByGroup[gid]?.events.some((event) => isVisibleChatEvent(event, eid));
@@ -787,15 +787,26 @@ export function createGroupStoreAsyncActions(
               isChatWindowLoading: !value.local,
             }) ?? state,
         );
+      const controller = pending.local ? null : new AbortController();
+      // The tab can wake with the message already cached. The jump owns its
+      // link independently of the read, which can time out after live arrival.
+      const needsLink =
+        go &&
+        !get().chatByGroup[gid]?.chatWindow &&
+        (!pending.local || (typeof document !== "undefined" && document.hidden));
+      const releaseLink = selectMessageUrlGroup(gid, needsLink ? eid : undefined);
+      const stop = () => {
+        controller?.abort();
+        releaseLink?.();
+      };
+      if (controller || releaseLink) chatWindowReaders.set(gid, stop);
       updatePending(pending);
-      if (pending.local) return true;
+      if (!controller) return true;
 
       const stillPending = () =>
         get().chatByGroup[gid]?.chatWindowPending?.requestId === requestId &&
         isLatestGroupRequestEpoch(chatWindowRequestEpochByGroup, gid, requestId);
       if (!stillPending()) return true;
-      const controller = new AbortController();
-      chatWindowReaders.set(gid, controller);
       const cancelled = new Promise<api.ApiResponse<never>>((resolve) => {
         controller.signal.addEventListener("abort", () => resolve(abortedResponse()), {
           once: true,
@@ -881,7 +892,9 @@ export function createGroupStoreAsyncActions(
         window.clearTimeout(waitHint);
         const ui = useUIStore.getState();
         if (ui.notice === waitingNotice) ui.dismissNotice();
-        if (chatWindowReaders.get(gid) === controller) chatWindowReaders.delete(gid);
+        // A tail response may have found the target before the page can
+        // display it. The pending jump still owns cancellation until it lands.
+        if (chatWindowReaders.get(gid) === stop && !stillPending()) chatWindowReaders.delete(gid);
       }
     },
 

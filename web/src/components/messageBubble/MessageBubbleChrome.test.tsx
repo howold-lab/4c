@@ -6,8 +6,11 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { useUIStore } from "../../stores";
 import type { LedgerEvent } from "../../types";
 import { MessageBubble } from "../MessageBubble";
+import * as sharedGroupApi from "../../features/sharedGroups/sharedGroupApi";
+import { useGroupDeliveryTracker } from "../../features/sharedGroups/useGroupDelivery";
 import { MessageActions } from "./MessageActions";
 import type { MessageActionsProps } from "./MessageActions";
+import { MessageFooter } from "./MessageBubbleChrome";
 
 /** The pointer bar and the touch menu, both as a message renders them. */
 function BothParts(props: Omit<MessageActionsProps, "part">) {
@@ -657,6 +660,269 @@ describe("message chrome", () => {
     } finally {
       await act(async () => root.unmount());
       host.remove();
+    }
+  });
+
+  it("shows shared group device delivery status for own messages and opens received/pending details", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const ownEvent: LedgerEvent = {
+      id: "e-shared-1",
+      kind: "chat.message",
+      by: "user",
+      data: { text: "sync check" },
+    };
+    const renderFooter = (
+      delivery: { received: string[]; pending: string[] } | null,
+      overrides: { event?: LedgerEvent; readOnly?: boolean } = {},
+    ) =>
+      act(async () =>
+        root.render(
+          <MessageFooter
+            readOnly={overrides.readOnly}
+            obligationSummary={null}
+            visibleReadStatusEntries={[]}
+            sharedDelivery={delivery}
+            readPreviewEntries={[]}
+            readPreviewOverflow={0}
+            displayNameMap={new Map()}
+            isDark={false}
+            event={overrides.event ?? ownEvent}
+          />,
+        ),
+      );
+    try {
+      // Partial delivery keeps the compact device-count trigger (without repeating pending count)
+      // and opens a popover naming received vs. unconfirmed devices.
+      await renderFooter({ received: ["Alice"], pending: ["Bob", "Cara"] });
+      const trigger = host.querySelector<HTMLButtonElement>("[data-shared-delivery]")!;
+      expect(trigger).not.toBeNull();
+      expect(trigger.dataset.statusTone).toBe("muted");
+      expect(trigger.textContent).toBe("sharedDelivery.deliveredCount");
+
+      await act(async () => trigger.click());
+      const popover = document.querySelector("[data-shared-delivery-popover]")!;
+      expect(popover).not.toBeNull();
+      expect(
+        Array.from(
+          popover.querySelectorAll('[data-shared-delivery-group="received"] li span:first-child'),
+          (el) => el.textContent,
+        ),
+      ).toEqual(["Alice"]);
+      expect(
+        Array.from(
+          popover.querySelectorAll('[data-shared-delivery-group="pending"] li span:first-child'),
+          (el) => el.textContent,
+        ),
+      ).toEqual(["Bob", "Cara"]);
+      // Close popover before switching cases.
+      await act(async () => trigger.click());
+
+      // Single and multiple devices fully received follow the three-branch device labels with ok tone.
+      await renderFooter({ received: ["Alice"], pending: [] });
+      const one = host.querySelector<HTMLButtonElement>("[data-shared-delivery]")!;
+      expect(one.dataset.statusTone).toBe("ok");
+      expect(one.textContent).toBe("sharedDelivery.deliveredOne");
+
+      await renderFooter({ received: ["Alice", "Carol"], pending: [] });
+      const allMulti = host.querySelector<HTMLButtonElement>("[data-shared-delivery]")!;
+      expect(allMulti.dataset.statusTone).toBe("ok");
+      expect(allMulti.textContent).toBe("sharedDelivery.deliveredCount");
+
+      // Zero received shows the waiting-for-device-confirmation label with muted tone.
+      await renderFooter({ received: [], pending: ["Alice", "Carol"] });
+      const none = host.querySelector<HTMLButtonElement>("[data-shared-delivery]")!;
+      expect(none.dataset.statusTone).toBe("muted");
+      expect(none.textContent).toBe("sharedDelivery.unconfirmed");
+
+      // Read-only mode renders a static label rather than an interactive trigger.
+      await renderFooter({ received: ["Alice"], pending: [] }, { readOnly: true });
+      expect(host.querySelector("button[data-shared-delivery]")).toBeNull();
+      expect(
+        host.querySelector<HTMLElement>("span[data-shared-delivery]")?.dataset.statusTone,
+      ).toBe("ok");
+
+      // Non-user messages, Connect messages, and empty recipient lists stay unaffected.
+      await renderFooter(
+        { received: ["Alice"], pending: [] },
+        { event: { ...ownEvent, by: "user:alice" } },
+      );
+      expect(host.querySelector("[data-shared-delivery]")).toBeNull();
+
+      await renderFooter(
+        { received: ["Alice"], pending: [] },
+        { event: { ...ownEvent, _connect_delivery: { state: "sent" } } },
+      );
+      expect(host.querySelector("[data-shared-delivery]")).toBeNull();
+
+      await renderFooter({ received: [], pending: [] });
+      expect(host.querySelector("[data-shared-delivery]")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("hides verbose user:* recipients on group_chat messages while keeping author and reply context", () => {
+    const names = new Map([
+      ["user:alice", "Alice"],
+      ["user:bob", "Bob"],
+      ["worker", "Worker"],
+    ]);
+    const renderBubble = (data: Record<string, unknown>, by = "user:alice") => {
+      const host = document.createElement("div");
+      host.innerHTML = renderToStaticMarkup(
+        <MessageBubble
+          event={{ id: "e-gc", kind: "chat.message", by, data }}
+          actorById={new Map()}
+          actors={[]}
+          displayNameMap={names}
+          agentState={null}
+          taskById={new Map()}
+          isDark={false}
+          groupId="g"
+          groupLabelById={{}}
+          onReply={vi.fn()}
+          onShowRecipients={vi.fn()}
+        />,
+      );
+      return host;
+    };
+
+    const plainGroupChat = renderBubble({
+      text: "hello everyone",
+      group_chat: true,
+      to: ["user:alice", "user:bob", "user"],
+      reply_to: "prev-1",
+      quote_text: "earlier note",
+    });
+    expect(plainGroupChat.querySelector("[data-message-recipient-label]")).toBeNull();
+    expect(plainGroupChat.querySelector(".lcd-row-name")?.textContent).toBe("Alice");
+    expect(plainGroupChat.textContent).toContain("earlier note");
+
+    const emptyToGroupChat = renderBubble({ text: "hi", group_chat: true, to: [] });
+    expect(emptyToGroupChat.querySelector("[data-message-recipient-label]")).toBeNull();
+
+    // Non-group_chat messages keep their recipient list unchanged.
+    const ordinary = renderBubble({ text: "direct", to: ["user:bob"] }, "user");
+    expect(ordinary.querySelector("[data-message-recipient-label]")?.textContent).toContain("Bob");
+  });
+
+  it("wires MessageBubble to useGroupDelivery for live shared group progress without affecting readOnly or optimistic rows", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const statusSpy = vi.spyOn(sharedGroupApi, "readSharedStatus").mockResolvedValue({
+      ok: true,
+      result: {
+        joining: [],
+        addresses: [],
+        groups: [
+          {
+            group_id: "g-shared",
+            wire_group: "w-1",
+            shared: true,
+            owner: true,
+            read_only: false,
+            handle: "me",
+            members: [
+              { handle: "me", name: "Me", owner: true, removed: false, seq: 5, received: {} },
+              {
+                handle: "alice",
+                name: "Alice",
+                owner: false,
+                removed: false,
+                seq: 2,
+                received: { me: 5 },
+              },
+              {
+                handle: "bob",
+                name: "Bob",
+                owner: false,
+                removed: false,
+                seq: 1,
+                received: { me: 3 },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const liveEvent: LedgerEvent = {
+      id: "e-live",
+      group_id: "g-shared",
+      kind: "chat.message",
+      by: "user",
+      data: {
+        text: "team update",
+        group_chat: true,
+        to: ["user:alice", "user:bob"],
+        sg: { author: "me", seq: 4, wire_group: "w-1" },
+      },
+    };
+    function Harness({ event, readOnly }: { event: LedgerEvent; readOnly?: boolean }) {
+      useGroupDeliveryTracker("g-shared", "w-1", "me");
+      return (
+        <MessageBubble
+          event={event}
+          actorById={new Map()}
+          actors={[]}
+          displayNameMap={new Map()}
+          agentState={null}
+          taskById={new Map()}
+          isDark={false}
+          readOnly={readOnly}
+          groupId="g-shared"
+          groupLabelById={{}}
+          onReply={vi.fn()}
+          onShowRecipients={vi.fn()}
+        />
+      );
+    }
+    try {
+      await act(async () => root.render(<Harness event={liveEvent} />));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const trigger = host.querySelector<HTMLButtonElement>("[data-shared-delivery]")!;
+      expect(trigger).not.toBeNull();
+      expect(trigger.textContent).toBe("sharedDelivery.deliveredCount");
+
+      await act(async () => trigger.click());
+      const popover = document.querySelector("[data-shared-delivery-popover]")!;
+      expect(
+        Array.from(
+          popover.querySelectorAll('[data-shared-delivery-group="received"] li span:first-child'),
+          (el) => el.textContent,
+        ),
+      ).toEqual(["Alice · alice"]);
+      expect(
+        Array.from(
+          popover.querySelectorAll('[data-shared-delivery-group="pending"] li span:first-child'),
+          (el) => el.textContent,
+        ),
+      ).toEqual(["Bob · bob"]);
+      await act(async () => trigger.click());
+
+      // Optimistic and read-only bubbles do not render live shared delivery triggers.
+      await act(async () =>
+        root.render(
+          <Harness
+            event={{ ...liveEvent, data: { ...(liveEvent.data as object), _optimistic: true } }}
+          />,
+        ),
+      );
+      expect(host.querySelector("[data-shared-delivery]")).toBeNull();
+
+      await act(async () => root.render(<Harness event={liveEvent} readOnly />));
+      expect(host.querySelector("[data-shared-delivery]")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      statusSpy.mockRestore();
     }
   });
 });

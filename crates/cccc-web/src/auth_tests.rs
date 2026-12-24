@@ -79,6 +79,32 @@ fn web_mods_are_readable_by_any_viewer_but_only_an_administrator_changes_them() 
 }
 
 #[test]
+fn group_terminal_requires_an_administrator() {
+    for method in [Method::GET, Method::POST] {
+        for tail in [
+            "",
+            "/start",
+            "/stop",
+            "/ws",
+            "/invite",
+            "/end-collab",
+            "/pause",
+            "/lock",
+            "/unlock",
+            "/paste-clear",
+        ] {
+            let path = format!("/api/v1/groups/g_one/group-terminal{tail}");
+            assert!(requires_admin(&method, &path));
+            assert!(!is_public(&method, &path));
+        }
+    }
+    assert!(!requires_admin(
+        &Method::GET,
+        "/api/v1/groups/g_one/actors/group-terminal/term"
+    ));
+}
+
+#[test]
 fn attended_update_requires_an_administrator() {
     for (method, path) in [
         (Method::GET, "/api/v1/update/status"),
@@ -145,6 +171,7 @@ fn legacy_profiles_stay_admin_only_while_scoped_profiles_use_user_policy() {
         &Method::GET,
         "/api/v1/codex_voice/calls/active"
     ));
+    assert!(requires_admin(&Method::GET, "/api/v1/codex_voice/targets"));
     assert!(requires_admin(
         &Method::PUT,
         "/api/v1/codex_voice/analyst-settings"
@@ -172,4 +199,26 @@ fn tracker_credentials_are_admin_only_while_imports_follow_group_access() {
         group_from_path("/api/v1/groups/g_one/trackers/import").as_deref(),
         Some("g_one")
     );
+}
+
+#[test]
+fn request_token_reads_split_cookie_headers_and_case_insensitive_bearer() {
+    let split_cookies = Request::builder()
+        .uri("/api/v1/groups")
+        .header(header::COOKIE, "theme=dark")
+        .header(header::COOKIE, "cccc_session=tok%2B123")
+        .body(axum::body::Body::empty())
+        .expect("request");
+    let (token, source) = request_token(&split_cookies, "cccc_session");
+    assert_eq!(token, "tok+123");
+    assert!(source == TokenSource::Cookie);
+
+    let upper_bearer = Request::builder()
+        .uri("/api/v1/groups")
+        .header(header::AUTHORIZATION, "BEARER secret-token")
+        .body(axum::body::Body::empty())
+        .expect("request");
+    let (token, source) = request_token(&upper_bearer, "cccc_session");
+    assert_eq!(token, "secret-token");
+    assert!(source == TokenSource::Bearer);
 }

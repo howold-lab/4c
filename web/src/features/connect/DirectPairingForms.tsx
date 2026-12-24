@@ -73,13 +73,13 @@ export function DirectReceiveForm({
         );
       }}
     >
-      <fieldset disabled={busy || unavailable} className="space-y-4 min-w-0">
-        <p className="text-[var(--color-text-secondary)]">
+      <fieldset disabled={busy || unavailable} className="min-w-0 space-y-3.5">
+        <p className="text-xs leading-relaxed text-[var(--color-text-secondary)]">
           {t(inviteMode ? "direct.inviteHint" : "direct.setupHint")}
         </p>
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <label
-            className="block font-medium"
+            className="block text-xs font-medium text-[var(--color-text-secondary)]"
             htmlFor={changingAddress ? `${id}-address` : undefined}
           >
             {t("direct.address")}
@@ -134,8 +134,8 @@ export function DirectReceiveForm({
               </p>
             </>
           ) : (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--glass-border-subtle)] py-1 pl-3 pr-1">
-              <span className="min-w-0 break-all font-mono">{address}</span>
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)]/45 py-1 pl-3 pr-1">
+              <span className="min-w-0 break-all font-mono text-xs">{address}</span>
               <Button
                 type="button"
                 size="sm"
@@ -162,7 +162,7 @@ export function DirectReceiveForm({
             )}
         </div>
         {inviteMode && (
-          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--glass-border-subtle)] p-3 text-sm">
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)]/35 px-3 py-2.5 text-sm">
             <input
               type="checkbox"
               className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-text-primary)]"
@@ -170,8 +170,8 @@ export function DirectReceiveForm({
               disabled={!permanentSupported}
               onChange={(event) => setPermanent(event.target.checked)}
             />
-            <span className="min-w-0 space-y-1">
-              <span className="block font-medium">{t("direct.permanentOption")}</span>
+            <span className="min-w-0 space-y-0.5">
+              <span className="block text-sm font-medium">{t("direct.permanentOption")}</span>
               <span className="block text-xs leading-relaxed text-[var(--color-text-secondary)]">
                 {t(
                   !permanentSupported

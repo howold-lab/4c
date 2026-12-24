@@ -243,6 +243,40 @@ See [CCCC Connect](../guide/connect) for account-based and Direct connection wor
 
 ## Group Commands
 
+### Shared folder
+
+A Group chat that you share carries a folder whose edits and deletions merge
+automatically on every member's computer, on macOS, Linux and Windows. Members
+exchange changes directly, so the owner does not have to be online. The
+[Web guide](../guide/web-ui#invite-people-to-a-group-chat) describes what is shared.
+
+```bash
+# Owner
+cccc shared share "$GROUP" --name alice
+cccc shared invite "$GROUP"
+
+# Member, using the invitation supplied privately by the owner
+cccc shared join --name bob < "$INVITATION_FILE"
+```
+
+After joining, you can add an agent with an ordinary name such as `dev`.
+For a member with handle `bob`, `cccc actor add dev --group "$GROUP"` returns
+`bob-dev` in `actor.id`. Use the returned ID for commands, recipients and
+workspace operations. Existing IDs such as `bob-dev` remain valid.
+
+The files appear in `workspaces/<group-id>` in the 4C home: `project` for the person
+and one folder for each enabled agent. Explicitly assigned directories and native
+sessions stay separate. Leaving keeps the folders.
+
+```bash
+cccc shared folder "$GROUP"            # Folders, members to update and open conflicts
+cccc shared folder "$GROUP" --upgrade  # Owner: convert a Group of an earlier version
+```
+
+`cccc shared workspace` manages Groups that still use the earlier version, where the
+owner's computer serves the files and publishes drafts. It needs Git with SHA-256
+repository support on the owner's computer.
+
 ### `cccc attach`
 
 Create a working group with a project scope, or attach a scope to an explicitly
@@ -280,7 +314,7 @@ cccc use <group_id>     # Switch to group
 Manage the current working group.
 
 ```bash
-cccc group create --title "my-group"         # Create group
+cccc group create --title "my-group"         # Create a group and make it current
 cccc group show <group_id>                   # Show group metadata
 cccc group update --group <id> --title "..." # Update title/topic
 cccc group use <group_id> .                  # Set active scope
@@ -334,6 +368,10 @@ cccc actor avatar <actor_id> --initials Fe --color amber   # Initials on a palet
 cccc actor avatar <actor_id> --image ./fe.png              # PNG, JPEG, GIF, WebP, BMP, AVIF or ICO, at most 2 MiB
 cccc actor avatar <actor_id> --reset                       # Back to the runtime icon
 ```
+
+`cccc actor new-session` can interrupt a turn in progress. After an ACP process
+receives a prompt, `cccc actor list` can still show the agent as idle until the
+first response.
 
 `cccc actor avatar` with no option shows the first two characters of the agent's
 title on a color chosen from its ID. The colors are `slate`, `rust`, `amber`,
@@ -492,6 +530,9 @@ cccc im status                     # Check IM bridge status
 cccc im logs                       # View IM bridge logs
 cccc im logs -f                    # Follow IM bridge logs
 ```
+
+`cccc im logs` needs developer mode: in Web **Settings > Developer**, turn on
+**Enable developer mode** and choose **Save Developer Settings**.
 
 ## Product Implementation
 

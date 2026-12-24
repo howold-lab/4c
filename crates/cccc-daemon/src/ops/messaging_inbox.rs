@@ -62,6 +62,29 @@ pub fn read(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     }))
 }
 
+/// Only the ledger sealer and authenticated import path can store `sg`.
+/// A re-share keeps the owner's local ledger but changes the wire Group.
+/// Local relays, private intervals and earlier shares are not shared context.
+pub(super) fn current_shared_chat(group: &GroupDoc, event: &Event) -> bool {
+    use cccc_core::shared_group::{SgMeta, store::SHARED_GROUP_KEY};
+    if event.kind != "chat.message"
+        || event.group_id != group.group_id
+        || event.data.contains_key("dst_group_id")
+        || event.data.contains_key("connect_message")
+    {
+        return false;
+    }
+    let Some(shared) = group.extra.get(SHARED_GROUP_KEY) else {
+        return false;
+    };
+    shared["read_only"] == false
+        && SgMeta::of(event).is_some_and(|meta| {
+            meta.seq > 0
+                && !meta.sig.is_empty()
+                && meta.wire_group.as_deref() == shared["wire_group"].as_str()
+        })
+}
+
 pub fn history(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let group = load(home, request)?;
     let actor_id = required_arg(request, "actor_id")?;
@@ -124,10 +147,12 @@ pub fn history(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         } else {
             generations.get(&actor_id).copied().unwrap_or(0)
         };
-        let events = &events[generation..];
-        let visible = |event: &Event| {
+        // Registration still fences local messages. Earlier chat from the
+        // current share is readable on demand without becoming pending work.
+        let visible = |index: usize, event: &Event| {
             event.kind == "chat.message"
-                && (event.by == actor_id || inbox::is_for_actor(&group, event, &actor_id))
+                && (index >= generation || current_shared_chat(&group, event))
+                && !cccc_core::shared_group::store::revoked_in(&group, event)
         };
         // The anchor is the oldest visible message with that ID, as before. The
         // page walks back from it, or from the newest event, and stops one match
@@ -137,7 +162,8 @@ pub fn history(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         } else {
             events
                 .iter()
-                .position(|event| event.id == before && visible(event))
+                .enumerate()
+                .position(|(index, event)| event.id == before && visible(index, event))
                 .ok_or_else(|| {
                     OpError::new(
                         "event_not_found",
@@ -146,7 +172,10 @@ pub fn history(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
                 })?
         };
         let mut matches = Vec::new();
-        for event in events[..end].iter().rev().filter(|event| visible(event)) {
+        for (index, event) in events[..end].iter().enumerate().rev() {
+            if !visible(index, event) {
+                continue;
+            }
             let event_mode = event
                 .data
                 .get("message_mode")
@@ -191,26 +220,35 @@ fn history_event(
     let path = crate::dispatch::store(home)?
         .ledger_path(&group.group_id)
         .map_err(OpError::io)?;
-    let event = ledger::inspect_status(&path, |events, positions, generations| {
+    let (event, earlier) = ledger::inspect_status(&path, |events, positions, generations| {
         let generation = if actor_id == "user" {
             0
         } else {
             generations.get(actor_id).copied().unwrap_or(0)
         };
-        let readable = |event: &Event| super::event_prefix::readable_by(group, event, actor_id);
-        match positions.get(event_id) {
-            Some(index) => Ok(events
-                .get(*index)
-                .filter(|event| *index >= generation && readable(event))
-                .cloned()),
-            // Only an ID that matches no event exactly is read as the short
-            // `(reply:<id>)` hint the delivery header prints.
-            None if super::event_prefix::is_prefix(event_id) => {
-                super::event_prefix::resolve(events, generation, event_id, readable)
-                    .map(|event| event.cloned())
+        let earlier = |event: &Event| {
+            positions
+                .get(&event.id)
+                .is_some_and(|index| *index < generation)
+        };
+        let readable = |event: &Event| {
+            if cccc_core::shared_group::store::revoked_in(group, event) {
+                return false;
             }
-            None => Ok(None),
-        }
+            if earlier(event) {
+                return current_shared_chat(group, event);
+            }
+            event.kind == "chat.message" || super::event_prefix::readable_by(group, event, actor_id)
+        };
+        let found = match positions.get(event_id) {
+            Some(index) => events.get(*index).filter(|event| readable(event)),
+            // Only visible matches count when resolving a short reply hint.
+            None if super::event_prefix::is_prefix(event_id) => {
+                super::event_prefix::resolve(events, 0, event_id, readable)?
+            }
+            None => None,
+        };
+        Ok::<_, OpError>(found.map(|event| (event.clone(), earlier(event))))
     })
     .map_err(OpError::io)??
     .ok_or_else(|| {
@@ -221,12 +259,49 @@ fn history_event(
     })?;
     // Render after releasing the ledger reader: Mail context may inspect the
     // same ledger. This is a read, never a delivery claim or Mail consumption.
-    let mut delivery_text = super::actor_delivery_render::render_batch_with_mail_context(
-        home,
-        group,
-        actor_id,
-        std::slice::from_ref(&event),
-    );
+    let batch = std::slice::from_ref(&event);
+    let mut context = inbox::delivery_context(home, group, actor_id, batch).unwrap_or_default();
+    let mut result = json!({"messages":[event],"has_more":false});
+    if earlier {
+        // Reading context does not inherit the former registration's obligations.
+        context.closed_replies.insert(&event.id);
+    } else if with_obligation_status && event.kind == "chat.message" {
+        // The text and explicit status must agree even if a cancellation
+        // arrived between the Inbox snapshot and this lookup.
+        context.closed_replies.clear();
+        let mut statuses = super::messaging_status::for_events(
+            home,
+            &group.group_id,
+            std::slice::from_ref(&event.id),
+            false,
+        )?;
+        if let Some(Value::Object(obligations)) = statuses
+            .get_mut(&event.id)
+            .and_then(|status| status.get_mut("obligation_status"))
+        {
+            if event.by != actor_id
+                && let Some(status) = obligations.get(actor_id)
+                && (status["replied"] == true || status["cancelled"] == true)
+            {
+                context.closed_replies.insert(&event.id);
+            }
+            let user = string_arg(request, "by").is_none_or(|by| by == "user");
+            if !user {
+                if event.by != actor_id {
+                    obligations.retain(|id, _| id == actor_id);
+                }
+                for status in obligations.values_mut() {
+                    if let Some(fields) = status.as_object_mut() {
+                        fields.remove("delivery_reason");
+                        fields.remove("delivery_reason_code");
+                    }
+                }
+            }
+            result["obligation_status"] = json!(obligations);
+        }
+    }
+    let mut delivery_text =
+        super::actor_delivery_render::render_with_context(group, batch, &context);
     if let Some(actor) = cccc_core::actors::find(group, actor_id)
         .filter(|actor| !actor.external_session_id.is_empty())
         && let Some(text) = delivery_text.as_mut()
@@ -266,33 +341,7 @@ fn history_event(
             header
         );
     }
-    let mut result = json!({"messages":[event],"has_more":false,"delivery_text":delivery_text});
-    if with_obligation_status && event.kind == "chat.message" {
-        let mut statuses = super::messaging_status::for_events(
-            home,
-            &group.group_id,
-            std::slice::from_ref(&event.id),
-            false,
-        )?;
-        if let Some(Value::Object(obligations)) = statuses
-            .get_mut(&event.id)
-            .and_then(|status| status.get_mut("obligation_status"))
-        {
-            let user = string_arg(request, "by").is_none_or(|by| by == "user");
-            if !user {
-                if event.by != actor_id {
-                    obligations.retain(|id, _| id == actor_id);
-                }
-                for status in obligations.values_mut() {
-                    if let Some(fields) = status.as_object_mut() {
-                        fields.remove("delivery_reason");
-                        fields.remove("delivery_reason_code");
-                    }
-                }
-            }
-            result["obligation_status"] = json!(obligations);
-        }
-    }
+    result["delivery_text"] = json!(delivery_text);
     object(result)
 }
 
@@ -364,6 +413,230 @@ mod tests {
                 .cloned()
                 .unwrap_or_else(Map::new),
         }
+    }
+
+    #[test]
+    fn a_late_agent_reads_only_the_current_shared_history_without_inheriting_work() {
+        use cccc_core::shared_group::SharedGroupStore;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = HomeLayout::from_path(tmp.path().join("home")).unwrap();
+        let store = GroupStore::new(home.clone()).unwrap();
+        let id = store.create("team", "").unwrap().group_id;
+        let path = store.ledger_path(&id).unwrap();
+        let post = |text: &str, recipient: &str, mode: &str| {
+            let mut event = Event::new("chat.message", &id);
+            event.by = "user".into();
+            event.data = json!({"text":text, "to":[recipient],"message_mode":mode})
+                .as_object()
+                .unwrap()
+                .clone();
+            ledger::append(&path, &event).unwrap();
+            ledger::find_event(&path, &event.id).unwrap().unwrap()
+        };
+        SharedGroupStore::share(&home, &id, "Alice").unwrap();
+        let previous = post("older share", "@all", "send");
+        SharedGroupStore::stop_sharing(&home, &id).unwrap();
+        let private = post("private interval", "@all", "send");
+        SharedGroupStore::share(&home, &id, "Alice").unwrap();
+        let first = post("shared context", "@all", "send");
+        let second = post("past request", "late", "request_reply");
+        let mail = post("earlier mail", "late", "mail");
+        let revoked = post("revoked", "late", "send");
+        let actor = store
+            .mutate(&id, |group| {
+                group.extra.get_mut("shared_group").unwrap()["revoked"] = json!({"alice":3});
+                actors::add(group, Actor::new("late"))
+            })
+            .unwrap();
+        let mut add = Event::new("actor.add", &id);
+        add.by = "user".into();
+        add.data.insert("actor".into(), json!(actor));
+        ledger::append(&path, &add).unwrap();
+        let group = store.load(&id).unwrap();
+        let read = |params: Value| {
+            let mut args = json!({"group_id":id,"by":"late","actor_id":"late"})
+                .as_object()
+                .unwrap()
+                .clone();
+            args.extend(params.as_object().unwrap().clone());
+            history(
+                &home,
+                &DaemonRequest {
+                    v: 1,
+                    op: "message_history".into(),
+                    args,
+                },
+            )
+        };
+        let before = ledger::read_all(&path).unwrap().len();
+        let page = read(json!({"limit":2})).unwrap();
+        assert_eq!(page["messages"][0]["id"], mail.id);
+        assert_eq!(page["messages"][1]["id"], second.id);
+        assert_eq!(page["has_more"], true);
+        let older = read(json!({"before_event_id":second.id})).unwrap();
+        assert_eq!(older["messages"], json!([first]));
+        assert_eq!(
+            read(json!({"query":"context"})).unwrap()["messages"],
+            json!([first])
+        );
+        for parent in [&second.id[..], &second.id[..8]] {
+            let found = read(json!({"event_id":parent,"with_obligation_status":true})).unwrap();
+            assert_eq!(found["messages"][0]["id"], second.id);
+            assert!(
+                !found["delivery_text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("reply_required")
+            );
+            assert!(found.get("obligation_status").is_none());
+        }
+        for hidden in [&previous, &private, &revoked] {
+            for key in ["event_id", "before_event_id"] {
+                assert_eq!(
+                    read(json!({(key):hidden.id})).unwrap_err().code,
+                    "event_not_found"
+                );
+            }
+            assert_eq!(
+                read(json!({"event_id":&hidden.id[..8]})).unwrap_err().code,
+                "event_not_found"
+            );
+        }
+        assert!(read(json!({"actor_id":"user"})).is_err());
+        assert!(
+            inbox::list_unread(&home, &group, "late", 20)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            inbox::pending_deliveries(&home, &group, "late", 20)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(ledger::read_all(&path).unwrap().len(), before);
+    }
+
+    #[test]
+    fn a_closed_request_loses_only_its_recipients_reply_marker() {
+        let temp = tempfile::tempdir().expect("home");
+        let home = HomeLayout::from_path(temp.path()).expect("layout");
+        let store = GroupStore::new(home.clone()).expect("store");
+        let mut group = store.create("questions", "").expect("group");
+        for id in ["sender", "a", "b"] {
+            actors::add(&mut group, Actor::new(id)).expect("actor");
+        }
+        store.save(&group).expect("save");
+        let path = store.ledger_path(&group.group_id).expect("ledger");
+        let append = |kind: &str, by: &str, data: Value| {
+            let mut e = Event::new(kind, &group.group_id);
+            e.by = by.into();
+            e.data = data.as_object().expect("event data").clone();
+            ledger::append(&path, &e).expect("append");
+            e
+        };
+        let ask = |body: &str| {
+            append(
+                "chat.message",
+                "sender",
+                json!({"to":["a","b"],"text":body,"message_mode":"request_reply"}),
+            )
+        };
+        let first = ask("first");
+        let next = ask("next");
+        let check = |source: &Event, actor: &str, required: bool| {
+            for with_status in [false, true] {
+                let result = history(
+                    &home,
+                    &DaemonRequest {
+                        v: 1,
+                        op: "message_history".into(),
+                        args: json!({"by":actor,"actor_id":actor,"group_id":group.group_id,
+                        "event_id":source.id,"with_obligation_status":with_status})
+                        .as_object()
+                        .expect("history args")
+                        .clone(),
+                    },
+                )
+                .expect("read history");
+                assert_eq!(
+                    result["messages"][0]["data"]["message_mode"],
+                    "request_reply"
+                );
+                let line = result["delivery_text"]
+                    .as_str()
+                    .expect("delivery text")
+                    .lines()
+                    .next()
+                    .expect("header");
+                assert_eq!(
+                    line.contains(" reply_required]"),
+                    required,
+                    "{actor}: {line}"
+                );
+                assert_eq!(result.get("obligation_status").is_some(), with_status);
+                if with_status && actor != "sender" {
+                    let status = &result["obligation_status"][actor];
+                    assert_eq!(status["reply_requested"], true);
+                    assert_eq!(
+                        status["replied"] == true || status["cancelled"] == true,
+                        !required
+                    );
+                }
+            }
+        };
+        let question = append(
+            "chat.message",
+            "sender",
+            json!({"to":["user"],"text":"ok?","message_mode":"request_reply"}),
+        );
+        check(&question, "user", true);
+        append(
+            "chat.message",
+            actors::CHET_SERVICE_PRINCIPAL,
+            json!({
+                "reply_to":question.id,"to":["sender"],"text":"yes",
+                (cccc_core::user_requests::CHET_ANSWER_FOR_FIELD):"user",
+                (cccc_contracts::chet::GROUP_AUTHOR_GENERATION_FIELD):"test"
+            }),
+        );
+        check(&question, "user", false);
+        check(&first, "a", true);
+        append(
+            "chat.message",
+            "a",
+            json!({"to":["sender"],"text":"ok","reply_to":first.id}),
+        );
+        check(&first, "a", false);
+        check(&first, "b", true);
+        append(
+            "chat.reply_request.cancelled",
+            "sender",
+            json!({"source_event_id":first.id}),
+        );
+        check(&first, "b", false);
+        check(&first, "sender", true);
+        append(
+            "chat.message",
+            "b",
+            json!({"to":["sender"],"text":"late","reply_to":first.id}),
+        );
+        check(&first, "b", false);
+        append(
+            "chat.message",
+            "sender",
+            json!({"to":["b"],"text":"note","message_mode":"mail"}),
+        );
+        let rendered = super::super::actor_delivery_render::render_batch_with_mail_context(
+            &home,
+            &group,
+            "b",
+            &[first, next],
+        )
+        .expect("mixed batch");
+        assert!(rendered.contains("]: first"));
+        assert!(!rendered.contains("reply_required]: first"));
+        assert!(rendered.contains("reply_required]: next"));
+        assert!(rendered.contains("MAIL PENDING: 1 item."));
     }
 
     #[test]
@@ -462,7 +735,15 @@ mod tests {
             user["obligation_status"]["structured"]["delivery_reason_code"],
             "agent_not_running"
         );
-        assert!(read("outside", "outside", true).is_err());
+        // Every member reads the Group's history, but sees no other
+        // recipient's delivery status.
+        let outside = read("outside", "outside", true).expect("group history");
+        assert!(
+            outside["obligation_status"]
+                .as_object()
+                .expect("recipient map")
+                .is_empty()
+        );
         assert!(read("terminal", "structured", true).is_err());
         assert!(
             !read("terminal", "terminal", false)
@@ -498,8 +779,9 @@ mod tests {
         };
         let before_join = chat("user", "reader", "send", "update before joining");
         append("actor.add", "user", json!({"actor":{"id":"reader"}}));
+        // Every message after joining is visible, including ones the reader
+        // neither sent nor received.
         let mut visible = Vec::new();
-        let mut hidden = Vec::new();
         for index in 0..12 {
             let mode = ["send", "mail", "request_reply"][index % 3];
             visible.push(if index % 4 == 0 {
@@ -507,7 +789,7 @@ mod tests {
             } else {
                 chat("user", "reader", mode, &format!("update {index}"))
             });
-            hidden.push(chat("user", "other", mode, &format!("update {index}")));
+            visible.push(chat("user", "other", mode, &format!("update {index}")));
             append("runtime.delivery", "system", json!({}));
         }
         let read = |args: Value| {
@@ -580,15 +862,14 @@ mod tests {
             }
         }
 
-        // An anchor the reader cannot see, one from before it joined, a notice,
-        // or a short ID (which only the exact read resolves) is not found.
+        // An anchor from before the reader joined, a notice, or a short ID
+        // (which only the exact read resolves) is not found.
         let notice = append(
             "system.notify",
             "system",
             json!({"kind":"info","target_actor_id":"reader","text":"notice"}),
         );
         for anchor in [
-            hidden[3].id.as_str(),
             before_join.id.as_str(),
             notice.id.as_str(),
             &visible[2].id[..8],
@@ -600,19 +881,10 @@ mod tests {
 
         // A repeated ID anchors at its oldest copy the reader can see.
         ledger::append(&path, &visible[5]).expect("repeat a visible ID");
-        let mut shown = hidden[7].clone();
-        shown.data.insert("to".into(), json!(["reader"]));
-        ledger::append(&path, &shown).expect("repeat a hidden ID for the reader");
         let all_before = |anchor: &str| page(json!({"before_event_id":anchor,"limit":100})).0;
         assert_eq!(
             all_before(&visible[5].id),
             expected(&visible[..5], &|_: &Event| true, 100).0
-        );
-        let mut seen = visible.clone();
-        seen.push(visible[5].clone());
-        assert_eq!(
-            all_before(&hidden[7].id),
-            expected(&seen, &|_: &Event| true, 100).0
         );
     }
 

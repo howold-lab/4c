@@ -60,3 +60,38 @@ it("saving preamble preserves the unsaved help draft instead of reloading both e
   expect(host.querySelectorAll("textarea")[1].value).toBe("Unsaved help");
   expect(api.fetchGroupPrompts).toHaveBeenCalledTimes(1);
 });
+
+it("registers a before-leave confirmation guard while preamble or help has unsaved edits", async () => {
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  let guard: () => boolean = () => true;
+  const register = vi.fn((next: () => boolean) => {
+    guard = next;
+  });
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  try {
+    await act(async () =>
+      root!.render(<GuidanceTab isDark={false} groupId="g" onBeforeLeaveChange={register} />),
+    );
+    expect(guard()).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+
+    const preamble = host.querySelectorAll("textarea")[0];
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        preamble,
+        "Unsaved preamble edit",
+      );
+      preamble.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(guard()).toBe(false);
+    expect(confirm).toHaveBeenCalledWith("guidance.discardChangesConfirm");
+
+    confirm.mockReturnValue(true);
+    expect(guard()).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

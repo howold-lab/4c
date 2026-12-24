@@ -1,5 +1,5 @@
 use super::*;
-use crate::ops::runtime_session::{GrokWorkspaceKey, grok_provider_cwd};
+use crate::ops::runtime_session::{GrokLaunch, GrokWorkspaceKey, grok_provider_cwd};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 
@@ -29,6 +29,15 @@ impl AnalystSession {
             &command,
             &env,
         );
+        let settings = actor
+            .map(|a| {
+                super::super::runtime_session::adapter::effective(
+                    ActorRuntime::Grok,
+                    &env,
+                    a.member_environment,
+                )
+            })
+            .unwrap_or_default();
         let actor = actor.map(|actor| actor.ids);
         let cccc =
             super::super::codex_mcp::configure_actor_cli(home, &mut env)?.ok_or_else(|| {
@@ -60,20 +69,28 @@ impl AnalystSession {
             env.insert("CCCC_MCP_TOOL_PROFILE".into(), profile.into());
         }
         let session_command = command.clone();
-        let prepared = grok::prepare(home, &command, &env, &generation, preferred.as_deref())?;
+        let mut prepared = grok::prepare(home, &command, &env, &generation, preferred.as_deref())?;
         cccc_core::runtime_mcp::ensure_grok(&binding.root, &env, &cccc, &prepared.executable)?;
-        let resume_attempt = if let Some((group_id, actor_id)) = actor {
-            super::super::runtime_session::prepare_grok_managed_session(
+        let tracked = actor.filter(|(group, member)| {
+            super::super::runtime_session::actor_resume_enabled(group, member)
+        });
+        let resume_attempt = if let Some((group_id, actor_id)) = tracked {
+            GrokLaunch {
                 home,
                 group_id,
                 actor_id,
-                &binding.root,
-                &session_command,
-                &env,
-            )?
+                cwd: &binding.root,
+                command: &session_command,
+                environment: &env,
+                executable: &prepared.executable,
+            }
+            .managed_resume(&settings)?
         } else {
             None
         };
+        prepared.verify_model = resume_attempt
+            .as_ref()
+            .is_some_and(|r| r.attempt.change.is_some());
         let resume_session_id = resume_attempt
             .as_ref()
             .map(|resume| resume.attempt.session_id.as_str())
@@ -88,10 +105,17 @@ impl AnalystSession {
                 },
             )?,
         };
+        let mut launch_environment = env.clone();
+        if purpose == SessionPurpose::Actor {
+            launch_environment.insert(
+                cccc_contracts::group_terminal::MEMBER_INSTANCE_ENV.into(),
+                generation.clone(),
+            );
+        }
         let launched = grok::launch(
             prepared,
             provider_cwd,
-            &env,
+            &launch_environment,
             &private_values,
             &generation,
             purpose,
@@ -104,7 +128,7 @@ impl AnalystSession {
             resume_attempt.as_ref().map(|resume| &resume.attempt),
             launched,
         )?;
-        if let Some((group_id, actor_id)) = actor
+        if let Some((group_id, actor_id)) = tracked
             && let Err(error) = super::super::runtime_session::record_grok_managed_session(
                 home,
                 group_id,
@@ -112,12 +136,25 @@ impl AnalystSession {
                 &binding.root,
                 provider_cwd,
                 &session_command,
-                &env,
+                &settings,
                 &launched.session_id,
                 launched.resumed,
             )
         {
-            tracing::warn!(%error, %group_id, %actor_id, "failed to persist Grok managed session");
+            launched.protocol.close().await;
+            let mut failure = PendingManagedStartup::stop_after_failure(&launched.process, error);
+            for process in &launched.auxiliary_processes {
+                failure = PendingManagedStartup::stop_after_failure(process, failure);
+            }
+            for path in &launched.cleanup_paths {
+                let _ = std::fs::remove_file(path);
+            }
+            return super::super::runtime_session::resume_failure::finish_launch(
+                home,
+                actor,
+                resume_attempt.as_ref().map(|resume| &resume.attempt),
+                Err(failure),
+            );
         }
         Ok(Self {
             #[cfg(test)]
@@ -131,7 +168,8 @@ impl AnalystSession {
             protocol: ManagedProtocol::Acp(launched.protocol),
             process: Some(launched.process),
             auxiliary_processes: launched.auxiliary_processes,
-            native_tui_command: Some(launched.tui_command),
+            // Grok Build 2.0.15 rejects a TUI opening a session that ACP owns.
+            native_tui_command: None,
             cleanup_paths: launched.cleanup_paths,
             thread_resumed: launched.resumed,
             delegations: tokio::sync::Mutex::new(HashMap::new()),

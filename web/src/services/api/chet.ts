@@ -1,4 +1,5 @@
 import { apiJson, type ApiResponse } from "./base";
+import type { CodexVoiceAnalystInfo } from "./codexVoice";
 import {
   type AcpAuthenticationCode,
   isAcpAuthenticationCode,
@@ -135,10 +136,27 @@ export type ChetRecord =
     })
   | (Base & { kind: "transcript"; transcript: ChetTranscript });
 
+/**
+ * Why Hermes could not start for Chet. The host names the case and never echoes Hermes's own
+ * text, paths or credentials.
+ */
+export const HERMES_START_PROBLEM_CODES = [
+  "hermes_mcp_entry_conflict",
+  "hermes_profile_unavailable",
+  "hermes_cli_missing",
+  "hermes_setup_required",
+  "hermes_gateway_unavailable",
+  "hermes_start_failed",
+] as const;
+export type HermesStartProblemCode = (typeof HERMES_START_PROBLEM_CODES)[number];
+export function isHermesStartProblemCode(code: unknown): code is HermesStartProblemCode {
+  return (HERMES_START_PROBLEM_CODES as readonly unknown[]).includes(code);
+}
+
 /** A recognized reason the last Chet start failed. */
 export type ChetStartProblem =
   | { code: "claude_workspace_untrusted"; workspace: string }
-  | { code: "hermes_setup_required" }
+  | { code: HermesStartProblemCode }
   | { code: AcpAuthenticationCode }
   | { code: "start_timeout" }
   | { code: "runtime_retired" }
@@ -148,13 +166,12 @@ function startProblem(value: unknown): ChetStartProblem | null | undefined {
   if (value === undefined || value === null) return null;
   if (!isObject(value) || !isString(value.code)) return undefined;
   if (isAcpAuthenticationCode(value.code)) return { code: value.code };
+  if (isHermesStartProblemCode(value.code)) return { code: value.code };
   switch (value.code) {
     case "claude_workspace_untrusted":
       return isString(value.workspace)
         ? { code: "claude_workspace_untrusted", workspace: value.workspace }
         : { code: "start_failed" };
-    case "hermes_setup_required":
-      return { code: "hermes_setup_required" };
     case "start_timeout":
       return { code: "start_timeout" };
     case "runtime_retired":
@@ -185,6 +202,23 @@ export type ChetStatus = {
   confirmation_terminal?: boolean;
   /** Terminal generation ("chet-confirm-...") to attach via the analyst terminal WebSocket. */
   confirmation_generation?: string | null;
+  /**
+   * The user stopped Chet: nothing starts it again until they start it. With a `generation`
+   * the stop has not finished yet.
+   */
+  manually_stopped: boolean;
+  /** The Runtime the running Chet was started with; absent while none runs. */
+  runtime?: string;
+  /**
+   * The saved settings or the shared Profile they use changed after this Chet started. It keeps
+   * its old Runtime and takes no new input until it is restarted.
+   */
+  restart_required?: boolean;
+  /**
+   * Present only after the host confirmed that the earlier session refuses to resume and no
+   * Chet runs: passing it to `startChet` starts a new session instead of retrying the old one.
+   */
+  fresh_start_token?: string;
 };
 
 export type ChetSources = ReadonlyMap<string, ChetGroupSource>;
@@ -461,8 +495,7 @@ export async function fetchChetInput(
   };
 }
 
-export async function fetchChetStatus(signal?: AbortSignal): Promise<ApiResponse<ChetStatus>> {
-  const response = await apiJson<unknown>("/api/v1/chet/status", { signal });
+function chetStatus(response: ApiResponse<unknown>): ApiResponse<ChetStatus> {
   if (!response.ok) return response;
   const value = response.result;
   if (
@@ -472,6 +505,7 @@ export async function fetchChetStatus(signal?: AbortSignal): Promise<ApiResponse
     !isStringArray(value.queued) ||
     !isStringArray(value.working) ||
     typeof value.history_write_failed !== "boolean" ||
+    typeof value.manually_stopped !== "boolean" ||
     startProblem(value.start_problem) === undefined
   ) {
     return invalid("Chet status response is malformed");
@@ -492,8 +526,66 @@ export async function fetchChetStatus(signal?: AbortSignal): Promise<ApiResponse
         isString(value.confirmation_generation) && value.confirmation_generation.trim()
           ? value.confirmation_generation
           : null,
+      manually_stopped: value.manually_stopped,
+      ...(isString(value.runtime) && value.runtime ? { runtime: value.runtime } : {}),
+      restart_required: value.restart_required === true,
+      ...(isString(value.fresh_start_token) && value.fresh_start_token
+        ? { fresh_start_token: value.fresh_start_token }
+        : {}),
     },
   };
+}
+
+export async function fetchChetStatus(signal?: AbortSignal): Promise<ApiResponse<ChetStatus>> {
+  return chetStatus(await apiJson<unknown>("/api/v1/chet/status", { signal }));
+}
+
+/**
+ * Starts Chet's session and clears a stop; it sends Chet no work. Answers with the status the
+ * start left, or `chet_start_failed` with the reason that status also shows. With
+ * `newSessionFor`, the status's `fresh_start_token`, it starts a new session in place of one that
+ * refuses to resume; a token that no longer applies answers `chet_generation_changed`.
+ */
+export async function startChet(newSessionFor?: string): Promise<ApiResponse<ChetStatus>> {
+  return chetStatus(
+    await apiJson<unknown>("/api/v1/chet/start", {
+      method: "POST",
+      ...(newSessionFor ? { body: JSON.stringify({ new_session_for: newSessionFor }) } : {}),
+    }),
+  );
+}
+
+/** What applying settings or a restart did, as the host reports it. */
+export type ChetApplyOutcome = {
+  analyst: CodexVoiceAnalystInfo | null;
+  restarted: boolean;
+  started_new_session: boolean;
+  discarded_work: boolean;
+};
+
+/**
+ * Restarts the running Chet named by `generation` with its saved settings. A Chet that has
+ * changed since answers `chet_generation_changed`; one with work asks for `discardCurrentWork`.
+ */
+export async function restartChet(
+  generation: string,
+  discardCurrentWork = false,
+): Promise<ApiResponse<ChetApplyOutcome>> {
+  return apiJson<ChetApplyOutcome>("/api/v1/chet/restart", {
+    method: "POST",
+    body: JSON.stringify({
+      generation,
+      ...(discardCurrentWork ? { discard_current_work: true } : {}),
+    }),
+  });
+}
+
+/**
+ * Stops Chet and keeps it stopped until it is started again; its history stays. A stop that
+ * could not confirm the session ended answers `chet_stop_failed` and may be tried again.
+ */
+export async function stopChet(): Promise<ApiResponse<ChetStatus>> {
+  return chetStatus(await apiJson<unknown>("/api/v1/chet/stop", { method: "POST" }));
 }
 
 /**
@@ -517,8 +609,9 @@ export async function submitChetInput(
 
 /**
  * Codes the Web host returns before it registers anything: invalid input, authorization,
- * read-only Web and the Voice start gate. Every other failure, including other 400s such
- * as an unknown history write and a lost response, leaves the registration unknown.
+ * read-only Web, the Voice start gate and a stopped Chet (the host says so only for an input it
+ * knows it never registered). Every other failure, including other 400s such as an unknown
+ * history write and a lost response, leaves the registration unknown.
  */
 const REFUSED_BEFORE_REGISTRATION = new Set([
   "invalid_request",
@@ -530,6 +623,8 @@ const REFUSED_BEFORE_REGISTRATION = new Set([
   "read_only",
   "codex_voice_recovery_pending",
   "codex_voice_restarting",
+  "chet_stopped",
+  "chet_restart_required",
 ]);
 
 export function chetSubmissionRefused(code: string): boolean {

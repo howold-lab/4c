@@ -201,14 +201,83 @@ impl LedgerFollower {
 }
 
 pub fn append(path: &Path, event: &Event) -> io::Result<()> {
-    append_with(path, event, append_locked)
+    append_with_seal(path, event).map(drop)
+}
+
+/// Return the stored event when the shared Group assigned a sequence number.
+/// A sender can display delivery progress immediately, before the next ledger read.
+pub fn append_with_seal(path: &Path, event: &Event) -> io::Result<Option<Event>> {
+    if event.data.contains_key("sg") {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "shared metadata is reserved for the ledger",
+        ));
+    }
+    crate::shared_group::append::preflight(path, event)?;
+    append_with(path, event, false, append_locked)
+}
+
+/// Only for verified Connect deliveries, replies quoting a pair-local message,
+/// and controls. A peer is not a shared Group author. Never forward its private
+/// projection through the replica chain. The writer still enforces read-only.
+pub fn append_connect_local(path: &Path, event: &Event) -> io::Result<()> {
+    let valid = match event.kind.as_str() {
+        "chat.message" => {
+            event.data.contains_key("connect_message")
+                && (event.data.contains_key("connect_message_sha256")
+                    || event.data.contains_key("reply_to"))
+        }
+        "chat.reply_request.cancelled" => event.data.contains_key("connect_cancel"),
+        _ => false,
+    };
+    if !valid || event.data.contains_key("sg") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid Connect projection",
+        ));
+    }
+    append_with(path, event, true, append_locked).map(drop)
+}
+
+/// A same-instance relay is private to the two local Groups. Only the
+/// transport calls this after checking the source and the destination.
+/// Shared replicas still enforce membership and read-only state in prepare.
+pub fn append_local_relay(path: &Path, event: &Event) -> io::Result<()> {
+    let field = |key: &str| {
+        event
+            .data
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let incoming = field("src_group_id").is_some_and(|source| {
+        event
+            .by
+            .strip_prefix(source)
+            .is_some_and(|by| by.starts_with("::"))
+            && field("src_event_id").is_some()
+    });
+    let reply = field("dst_group_id").is_some() && field("reply_to").is_some();
+    if event.kind != "chat.message" || event.data.contains_key("sg") || !(incoming || reply) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid local Group relay",
+        ));
+    }
+    append_with(path, event, true, append_locked).map(drop)
+}
+
+/// Only the replica importer can supply an already authenticated wire event.
+pub(crate) fn append_imported(path: &Path, event: &Event) -> io::Result<()> {
+    append_with(path, event, false, append_locked).map(drop)
 }
 
 fn append_with(
     path: &Path,
     event: &Event,
+    endpoint_local: bool,
     write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Option<Event>> {
     let lock = acquire_writer_lock(path)?;
 
     let mut file = OpenOptions::new()
@@ -217,6 +286,19 @@ fn append_with(
         .read(true)
         .open(path)?;
     let original_len = file.metadata()?.len();
+    let (sealed_event, sealing) =
+        crate::shared_group::append::prepare(path, event, &mut file, endpoint_local)?.unzip();
+    let event = sealed_event.as_ref().unwrap_or(event);
+    // A sealed event's chain position is settled before the lock is released. A
+    // failure here leaves the seal pending; the next append resolves it from the
+    // ledger's last line, so it never turns a durable append into an error.
+    let settle = |sealing: Option<crate::shared_group::append::Sealing>, written: bool| {
+        if let Some(sealing) = sealing
+            && let Err(error) = crate::shared_group::append::finish(sealing, written)
+        {
+            tracing::warn!(%error, "could not settle a shared Group seal");
+        }
+    };
     let mut encoded = serde_json::to_vec(event).map_err(io::Error::other)?;
     encoded.push(b'\n');
     if original_len > 0 {
@@ -234,21 +316,29 @@ fn append_with(
             appended_bytes_match(&mut file, original_len, &encoded),
             Ok(true)
         ) {
+            settle(sealing, true);
             let source = snapshot::Source::from_file(path, &file).ok();
             let _ = FileExt::unlock(&lock);
             if let Some(source) = source {
+                let end = original_len + encoded.len() as u64;
                 crate::inbox::projection::note_append(
                     path,
                     event,
-                    source,
+                    source.clone(),
                     original_len,
-                    original_len + encoded.len() as u64,
+                    end,
                 );
+                crate::ledger_index::note_append(path, event, source, original_len, end);
             }
-            crate::ledger_index::note_append(path, event, encoded.len());
-            return Ok(());
+            return Ok(sealed_event);
         }
-        file.set_len(original_len).map_err(|rollback| {
+        let truncated = file.set_len(original_len);
+        // Without the event, the seal is released; if the truncation failed the
+        // pending seal stays and the next append checks the ledger's last line.
+        if truncated.is_ok() {
+            settle(sealing, false);
+        }
+        truncated.map_err(|rollback| {
             io::Error::other(format!(
                 "{error}; rollback_failed: could not truncate incomplete ledger append: {rollback}"
             ))
@@ -261,19 +351,15 @@ fn append_with(
         let _ = FileExt::unlock(&lock);
         return Err(error);
     }
+    settle(sealing, true);
     let source = snapshot::Source::from_file(path, &file).ok();
     let _ = FileExt::unlock(&lock);
     if let Some(source) = source {
-        crate::inbox::projection::note_append(
-            path,
-            event,
-            source,
-            original_len,
-            original_len + encoded.len() as u64,
-        );
+        let end = original_len + encoded.len() as u64;
+        crate::inbox::projection::note_append(path, event, source.clone(), original_len, end);
+        crate::ledger_index::note_append(path, event, source, original_len, end);
     }
-    crate::ledger_index::note_append(path, event, encoded.len());
-    Ok(())
+    Ok(sealed_event)
 }
 
 pub(crate) fn acquire_writer_lock(path: &Path) -> io::Result<File> {
@@ -344,6 +430,7 @@ pub fn read_all(path: &Path) -> io::Result<Vec<Event>> {
     crate::ledger_index::inspect(path, |events, _| events.to_vec())
 }
 
+#[cfg(test)]
 pub(crate) fn read_all_uncached(path: &Path) -> io::Result<Vec<Event>> {
     let group_id = ledger_group_id(path);
     let mut events = Vec::new();
@@ -700,6 +787,25 @@ pub fn find_relay(path: &Path, source_event_id: &str) -> io::Result<Option<Event
     crate::ledger_index::find_relay(path, source_event_id)
 }
 
+/// The first event `wanted` accepts, read without the shared index. A stored
+/// record before a match that is not one complete, valid event fails the read
+/// instead of being skipped; only a scan that reaches the end rules a match out.
+pub fn find_validated(
+    path: &Path,
+    mut wanted: impl FnMut(&Event) -> bool,
+) -> io::Result<Option<Event>> {
+    let mut found = None;
+    snapshot::Snapshot::open(path)?.visit_validated(&[], |event, _| {
+        if wanted(&event) {
+            found = Some(event);
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })?;
+    Ok(found)
+}
+
 // An operator can audit an isolated replay for any remaining generic Event
 // index query. This emits only public source locations, never ledger content.
 #[track_caller]
@@ -841,7 +947,7 @@ mod tests {
         append(&path, &event).expect("initial append");
         let original = std::fs::read(&path).expect("original ledger");
 
-        let error = append_with(&path, &event, |file, encoded| {
+        let error = append_with(&path, &event, false, |file, encoded| {
             file.write_all(&encoded[..encoded.len() / 2])?;
             Err(io::Error::other("injected partial write failure"))
         })

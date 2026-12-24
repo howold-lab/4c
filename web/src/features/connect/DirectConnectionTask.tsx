@@ -19,19 +19,24 @@ export function DirectConnectionTask({
   if (!task) return null;
   const reusable = !!status?.capabilities?.reusable_invitations;
   return (
-    <section className="space-y-4 rounded-xl border border-[var(--glass-border-subtle)] p-4">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Button
           size="sm"
           variant="ghost"
-          className="-ml-3 min-h-11 shrink-0 gap-1"
+          className="-ml-2 h-8 min-h-8 shrink-0 gap-1 px-2 text-xs text-[var(--color-text-secondary)] [@media(pointer:coarse)]:min-h-10"
           disabled={busy}
           onClick={closeTask}
         >
-          <LcdIcon icon={ChevronLeft} glyph="chevron-left" className="h-4 w-4" aria-hidden="true" />
+          <LcdIcon
+            icon={ChevronLeft}
+            glyph="chevron-left"
+            className="h-3.5 w-3.5"
+            aria-hidden="true"
+          />
           {t("direct.back")}
         </Button>
-        <h3 ref={taskHeading} tabIndex={-1} className="text-base font-semibold outline-none">
+        <h3 ref={taskHeading} tabIndex={-1} className="text-sm font-semibold outline-none">
           {t(
             task === "invite"
               ? "direct.inviteGroup"

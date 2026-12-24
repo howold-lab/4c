@@ -71,7 +71,7 @@ describe("group memory retention", () => {
     expect(Object.keys(buckets)).toHaveLength(8);
     expect(buckets.g0).toBeUndefined();
     expect(buckets.g19.streamingEvents[0]._streaming).toBe(false);
-    expect(buckets.g19.replySessionsByPendingEventId.pending19.phase).toBe("completed");
+    expect(buckets.g19.replySessionsByKey["actor:pending19"].phase).toBe("completed");
   });
 
   it("retains pending and streaming reply sessions while evicting older conversations", () => {
@@ -80,14 +80,19 @@ describe("group memory retention", () => {
       let buckets: Record<string, GroupChatBucket> = {
         waiting: {
           ...EMPTY_CHAT_BUCKET,
-          replySessionsByPendingEventId: {
-            pending: { pendingEventId: "pending", actorId: "actor", phase, updatedAt: Date.now() },
+          replySessionsByKey: {
+            "actor:pending": {
+              pendingEventId: "pending",
+              actorId: "actor",
+              phase,
+              updatedAt: Date.now(),
+            },
           },
         },
       };
       for (let i = 0; i < 20; i++) buckets = ensureGroupChatBucket(buckets, `g${i}`);
       return [
-        buckets.waiting.replySessionsByPendingEventId.pending.phase,
+        buckets.waiting.replySessionsByKey["actor:pending"].phase,
         Object.keys(buckets).length,
       ];
     });

@@ -238,7 +238,8 @@ mod tests {
 
     #[test]
     fn doctor_summary_explains_installation_and_service_evidence() {
-        let cases: &[(&str, Value, &[(&str, &str)])] = &[
+        type Case<'a> = (&'a str, Value, &'a [(&'a str, &'a str)]);
+        let cases: &[Case<'_>] = &[
             (
                 "does not read as a failure before the first start",
                 json!({

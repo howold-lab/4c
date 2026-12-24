@@ -51,6 +51,7 @@ pub fn copies_fact(
 /// registered while the mode covered it.
 pub fn copy_shape(event: &Event) -> bool {
     event.by != actors::CHET_SERVICE_PRINCIPAL
+        && event.data.get("group_chat") != Some(&Value::Bool(true))
         && user_requests::targets_user(event)
         && matches!(
             event.data.get("message_mode").and_then(Value::as_str),

@@ -1,4 +1,4 @@
-use axum::extract::{Extension, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing::get;
@@ -17,6 +17,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/ready", get(ready))
         .route("/api/v1/host-status", get(host_status))
         .route("/api/v1/runtimes", get(runtimes))
+        .route("/api/v1/runtimes/{runtime}/models", get(runtime_models))
         .route(
             "/api/v1/observability",
             get(observability_get).put(observability_update),
@@ -126,6 +127,78 @@ async fn runtimes() -> ApiResult {
         )
     })?;
     Ok(success(result))
+}
+
+#[derive(serde::Deserialize)]
+struct RuntimeModelsQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+/// A listing this young is served from memory; older ones are fetched again, so
+/// a newly released model appears within minutes.
+const RUNTIME_MODELS_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+type ModelCache = tokio::sync::Mutex<Option<(std::time::Instant, Value)>>;
+static CODEX_MODELS: ModelCache = tokio::sync::Mutex::const_new(None);
+static ANTIGRAVITY_MODELS: ModelCache = tokio::sync::Mutex::const_new(None);
+
+/// The models an installed Runtime CLI offers: Codex through `model/list`,
+/// Antigravity through `agy models`. Other Runtimes have no listing.
+async fn runtime_models(
+    principal: Option<Extension<Principal>>,
+    Path(runtime): Path<String>,
+    Query(query): Query<RuntimeModelsQuery>,
+) -> ApiResult {
+    if !principal.is_some_and(|value| value.is_admin) {
+        return Err(ApiError::forbidden("administrator access required"));
+    }
+    let (actor_runtime, program_name, cache) = match runtime.as_str() {
+        "codex" => (ActorRuntime::Codex, "codex", &CODEX_MODELS),
+        "antigravity" => (ActorRuntime::Antigravity, "agy", &ANTIGRAVITY_MODELS),
+        _ => {
+            return Err(ApiError::not_found_code(
+                "runtime_models_unsupported",
+                "This Runtime does not list its models",
+            ));
+        }
+    };
+    // Held across the listing so concurrent pickers share one CLI process.
+    let mut cached = cache.lock().await;
+    if !query.refresh
+        && let Some((fetched, value)) = cached.as_ref()
+        && fetched.elapsed() < RUNTIME_MODELS_TTL
+    {
+        return Ok(success(value.clone()));
+    }
+    let environment =
+        cccc_runtime::unicode_environment().collect::<std::collections::BTreeMap<_, _>>();
+    let cwd = std::env::temp_dir();
+    let program =
+        cccc_runtime::resolve_launch_executable(actor_runtime, program_name, &environment, &cwd)
+            .ok_or_else(|| {
+                ApiError::not_found_code("runtime_not_installed", "The Runtime CLI was not found")
+            })?;
+    let listing = match actor_runtime {
+        ActorRuntime::Codex => cccc_runtime::list_codex_models(&program, &cwd).await,
+        _ => cccc_runtime::list_antigravity_models(&program, &cwd).await,
+    }
+    .map_err(|_| {
+        ApiError::unavailable(
+            "runtime_models_unavailable",
+            "Could not list the Runtime's models",
+        )
+    })?;
+    let value = json!({
+        "models": listing.models,
+        "complete": listing.complete,
+        "fetched_at": chrono::Utc::now().to_rfc3339(),
+    });
+    // An incomplete listing is shown but not kept, so the next open retries.
+    if listing.complete && !listing.models.is_empty() {
+        *cached = Some((std::time::Instant::now(), value.clone()));
+    }
+    Ok(success(value))
 }
 
 fn runtime_catalog_value(runtimes: Vec<Value>) -> Value {

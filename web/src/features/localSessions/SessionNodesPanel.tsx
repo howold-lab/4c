@@ -60,6 +60,7 @@ function DeviceViews({
       supportedRuntimes={directory.supportedRuntimes}
       ticketError={ticketError}
       busy={busy}
+      devices={directory.devices}
       directoryHintKey={
         mode === "picker"
           ? "sessionNodes.ticketDirectoryHintPicker"

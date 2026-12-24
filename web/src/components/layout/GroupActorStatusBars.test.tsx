@@ -8,7 +8,11 @@ import { resolveActorRunningState } from "../../hooks/useActorDisplayState";
 import { useGroupStore } from "../../stores/useGroupStore";
 import { useLiveWorkPhaseStore } from "../../stores/useLiveWorkPhaseStore";
 import { GROUP_BARS_REFRESH_MS } from "./groupActorStatusModel";
-import { resetGroupBarsRefreshForTests } from "./groupBarsRefresh";
+import {
+  GROUP_ACTIVITY_SETTLE_MS,
+  noteGroupActivity,
+  resetGroupBarsRefreshForTests,
+} from "./groupBarsRefresh";
 import type { Actor, GroupMeta } from "../../types";
 import { getRuntimeRingTone } from "../../utils/runtimeRingTone";
 import { getActorDisplayWorkingState } from "../../utils/terminalWorkingState";
@@ -168,5 +172,36 @@ describe("GroupActorStatusBars", () => {
     const afterStop = fetchActors.mock.calls.length;
     await act(async () => vi.advanceTimersByTime(GROUP_BARS_REFRESH_MS * 3));
     expect(fetchActors).toHaveBeenCalledTimes(afterStop);
+  });
+
+  it("reads another Group's members as soon as one of them starts or finishes work", async () => {
+    vi.useFakeTimers();
+    const reply = (state: string) => ({ ok: true, result: { actors: [makeActor("peer", state)] } });
+    fetchActors.mockResolvedValueOnce(reply("idle"));
+    useGroupStore.setState({
+      selectedGroupId: "group-1",
+      actors: [],
+      groups: [group(1, "group-4")],
+    });
+    await act(async () => root.render(<GroupActorStatusBars groupId="group-4" />));
+    expect(tones()).toEqual(["idle"]);
+
+    // A burst of activity for this Group makes one read, well before the next beat.
+    fetchActors.mockResolvedValueOnce(reply("working"));
+    await act(async () => {
+      noteGroupActivity("group-4");
+      noteGroupActivity("group-4");
+      noteGroupActivity("group-other");
+      vi.advanceTimersByTime(GROUP_ACTIVITY_SETTLE_MS);
+    });
+    expect(fetchActors).toHaveBeenCalledTimes(2);
+    expect(tones()).toEqual(["active"]);
+
+    // The selected Group follows its live signals, so its activity reads nothing.
+    await act(async () => {
+      noteGroupActivity("group-1");
+      vi.advanceTimersByTime(GROUP_ACTIVITY_SETTLE_MS);
+    });
+    expect(fetchActors).toHaveBeenCalledTimes(2);
   });
 });

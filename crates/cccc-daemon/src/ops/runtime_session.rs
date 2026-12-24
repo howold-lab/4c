@@ -4,27 +4,40 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod adapter;
 pub(crate) mod antigravity;
+pub(crate) use adapter::{check_adapter, check_grok_terminal};
 mod claude;
+mod codex;
+pub use codex::{CodexAppThread, CodexLaunch, prepare_codex_app_thread, record_codex_app_thread};
+pub(crate) use codex::{
+    confirm as confirm_codex_resume, reasoning_effort as codex_reasoning_effort,
+};
+pub(crate) mod decision;
 mod grok;
 #[cfg(test)]
 mod grok_tests;
 pub(crate) mod native_acp;
 mod opencode;
+pub(crate) mod paths;
 pub(crate) use opencode::valid_opencode_session_id;
+pub(crate) use paths::retire_all;
 pub(crate) mod pi;
+mod refusal;
+pub(crate) use refusal::clear as clear_refusal;
 mod replaced;
 pub(crate) mod resume_failure;
 pub use claude::{
-    ResumeBlocked as ClaudeResumeBlocked, is_resume_blocked as is_claude_resume_blocked,
+    ClaudeLaunch, ResumeBlocked as ClaudeResumeBlocked,
+    is_resume_blocked as is_claude_resume_blocked,
     prepare_managed as prepare_claude_managed_session,
     record_managed as record_claude_managed_session,
     record_resume_failure as record_claude_resume_failure,
     retry_failed_resume as retry_failed_claude_resume,
 };
 pub use grok::{
-    GrokWorkspaceKey, grok_provider_cwd, prepare_managed as prepare_grok_managed_session,
-    record_managed as record_grok_managed_session,
+    GrokLaunch, GrokWorkspaceKey, grok_provider_cwd, record_managed as record_grok_managed_session,
+    terminal_selects_session as grok_terminal_selects_session,
 };
 pub use opencode::{
     prepare_managed as prepare_opencode_managed_session,
@@ -35,114 +48,8 @@ const NO_RESUME_VALUES: [&str; 4] = ["0", "false", "no", "off"];
 const MANAGED_RECORD_VERSION: u64 = 2;
 const CODEX_MANAGED_TRANSPORT: &str = "codex_app_server";
 
-pub fn prepare_codex_app_thread(
-    home: &HomeLayout,
-    group_id: &str,
-    actor_id: &str,
-    cwd: &Path,
-    command: &[String],
-    environment: &std::collections::BTreeMap<String, String>,
-    model: &str,
-) -> std::io::Result<Option<resume_failure::ResumeAttempt>> {
-    if !resume_enabled() {
-        return Ok(None);
-    }
-    let Ok(mut document) = read(home, group_id, actor_id) else {
-        return Ok(None);
-    };
-    if document.get("v").and_then(Value::as_u64) != Some(MANAGED_RECORD_VERSION)
-        || string(&document, "kind") != "runtime_session"
-        || string(&document, "transport") != CODEX_MANAGED_TRANSPORT
-        || string(&document, "runtime") != "codex"
-        || string(&document, "workspace_path") != workspace_path(cwd)
-        || string(&document, "command_fingerprint") != app_thread_command_fingerprint(command)
-        || string(&document, "model") != model.trim()
-        || string(&document, "identity_fingerprint")
-            != codex_identity_fingerprint(command, environment)
-        || !string(&document, "provider_session_id").is_empty()
-    {
-        return Ok(None);
-    }
-    let thread_id = string(&document, "provider_thread_id");
-    if thread_id.is_empty() {
-        return Ok(None);
-    }
-    let attempt = resume_failure::begin(&mut document, thread_id)?;
-    write(home, group_id, actor_id, &document)?;
-    Ok(attempt)
-}
-
-pub struct CodexAppThread<'a> {
-    pub id: &'a str,
-    pub resumed: bool,
-}
-
-pub fn record_codex_app_thread(
-    home: &HomeLayout,
-    group_id: &str,
-    actor_id: &str,
-    cwd: &Path,
-    command: &[String],
-    environment: &std::collections::BTreeMap<String, String>,
-    thread: CodexAppThread<'_>,
-) -> std::io::Result<()> {
-    let thread_id = thread.id;
-    if !resume_enabled() {
-        return Ok(());
-    }
-    if thread_id.trim().is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "empty Codex app-server thread id",
-        ));
-    }
-    let now = utc_now();
-    let document = Map::from_iter([
-        ("v".into(), json!(MANAGED_RECORD_VERSION)),
-        ("kind".into(), json!("runtime_session")),
-        ("transport".into(), json!(CODEX_MANAGED_TRANSPORT)),
-        ("group_id".into(), json!(group_id)),
-        ("actor_id".into(), json!(actor_id)),
-        ("runtime".into(), json!("codex")),
-        ("workspace_path".into(), json!(workspace_path(cwd))),
-        (
-            "command_fingerprint".into(),
-            json!(app_thread_command_fingerprint(command)),
-        ),
-        ("model".into(), json!(model_from_command(command))),
-        (
-            "identity_fingerprint".into(),
-            json!(codex_identity_fingerprint(command, environment)),
-        ),
-        ("provider_session_id".into(), json!("")),
-        ("provider_thread_id".into(), json!(thread_id.trim())),
-        ("resume_command_hint".into(), json!("")),
-        (
-            "captured_from".into(),
-            json!(if thread.resumed {
-                "app_server_thread_resume"
-            } else {
-                "app_server_thread_start"
-            }),
-        ),
-        ("status".into(), json!("usable")),
-        ("resume_eligible".into(), json!(true)),
-        ("last_seen_at".into(), json!(now)),
-        ("last_resume_attempt_at".into(), json!("")),
-        ("last_resume_error".into(), json!("")),
-        ("failure_count".into(), json!(0)),
-        ("updated_at".into(), json!(utc_now())),
-    ]);
-    write_recorded(home, group_id, actor_id, document)
-}
-
 pub fn remove(home: &HomeLayout, group_id: &str, actor_id: &str) -> std::io::Result<()> {
-    let path = selected_path(home, group_id, actor_id)?;
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
+    paths::selected(home, group_id, actor_id, None)?.remove(home, group_id, actor_id)
 }
 
 pub fn snapshot(
@@ -150,16 +57,7 @@ pub fn snapshot(
     group_id: &str,
     actor_id: &str,
 ) -> std::io::Result<Option<Map<String, Value>>> {
-    let session_path = selected_path(home, group_id, actor_id)?;
-    if !session_path.exists() {
-        return Ok(None);
-    }
-    let value: Value = cccc_core::fs::read_json(&session_path)?;
-    value
-        .as_object()
-        .cloned()
-        .map(Some)
-        .ok_or_else(|| std::io::Error::other("runtime session receipt is not an object"))
+    Ok(paths::selected(home, group_id, actor_id, None)?.document)
 }
 
 pub fn restore_snapshot(
@@ -169,7 +67,13 @@ pub fn restore_snapshot(
     snapshot: Option<&Map<String, Value>>,
 ) -> std::io::Result<()> {
     if let Some(document) = snapshot {
-        cccc_core::fs::write_json(&selected_path(home, group_id, actor_id)?, document)
+        paths::selected(home, group_id, actor_id, None)?.save(
+            home,
+            group_id,
+            actor_id,
+            document.clone(),
+            false,
+        )
     } else {
         remove(home, group_id, actor_id)
     }
@@ -223,16 +127,37 @@ pub(crate) fn replaced_since(
 }
 
 pub fn actor_fields(home: &HomeLayout, group_id: &str, actor_id: &str) -> Map<String, Value> {
-    let acp = selected_acp(home, group_id, actor_id).ok().flatten();
-    let path = surface_path(home, group_id, actor_id, acp);
-    let receipt = path
-        .as_ref()
+    receipt_fields(paths::selected(home, group_id, actor_id, None))
+}
+
+/// Also says why the member's last start was refused, while that still applies.
+pub(super) fn listed_actor_fields(
+    home: &HomeLayout,
+    group: &cccc_core::GroupDoc,
+    actor: &cccc_contracts::Actor,
+) -> Map<String, Value> {
+    let slot = paths::selected(home, &group.group_id, &actor.id, Some(actor));
+    let refused = refusal::reason(
+        home,
+        group,
+        actor,
+        slot.as_ref().ok().and_then(|slot| slot.document.as_ref()),
+    );
+    let mut fields = receipt_fields(slot);
+    fields.insert(refusal::FIELD.into(), refused);
+    fields
+}
+
+fn receipt_fields(slot: std::io::Result<paths::Slot>) -> Map<String, Value> {
+    let acp = slot.as_ref().ok().and_then(|s| s.acp);
+    let receipt = slot
         .ok()
-        .and_then(|path| cccc_core::fs::read_json::<Value>(path).ok())
+        .and_then(|s| s.document)
+        .map(Value::Object)
         .unwrap_or_default();
-    let mut fields = if let Some(runtime) = acp {
+    let mut fields = if let Some(runtime) = acp.filter(|_| receipt["status"] != "resume_failed") {
         let usable = if runtime == cccc_contracts::ActorRuntime::Antigravity {
-            path.is_ok_and(|path| path.is_file())
+            receipt.is_object()
         } else {
             receipt["attempted"] == true
         };
@@ -270,44 +195,11 @@ pub fn actor_fields(home: &HomeLayout, group_id: &str, actor_id: &str) -> Map<St
     fields
 }
 
-fn selected_acp(
-    home: &HomeLayout,
-    group: &str,
-    actor: &str,
-) -> std::io::Result<Option<cccc_contracts::ActorRuntime>> {
-    let group = GroupStore::new(home.clone())?.load(group)?;
-    let Some(actor) = group.actors.iter().find(|item| item.id == actor) else {
-        return Ok(None);
-    };
-    let effective = super::actor_profile_runtime::resolve(home, actor)
-        .map_err(|error| std::io::Error::other(error.message))?;
-    Ok(effective
-        .runtime
-        .is_headless_acp(effective.runtime_mode)
-        .then_some(effective.runtime))
-}
-
 fn selected_path(home: &HomeLayout, group: &str, actor: &str) -> std::io::Result<PathBuf> {
-    surface_path(home, group, actor, selected_acp(home, group, actor)?)
+    Ok(paths::selected(home, group, actor, None)?.path)
 }
 
-/// The receipt of the surface the Actor currently runs on: an ACP runtime
-/// keeps its own file beside the shared one.
-fn surface_path(
-    home: &HomeLayout,
-    group: &str,
-    actor: &str,
-    acp: Option<cccc_contracts::ActorRuntime>,
-) -> std::io::Result<PathBuf> {
-    match acp {
-        Some(cccc_contracts::ActorRuntime::Antigravity) => {
-            antigravity::receipt_path(home, group, actor)
-        }
-        Some(runtime) => native_acp::receipt_path(home, group, actor, runtime),
-        None => path(home, group, actor),
-    }
-}
-
+#[cfg(test)]
 fn read(home: &HomeLayout, group_id: &str, actor_id: &str) -> std::io::Result<Map<String, Value>> {
     let value: Value = cccc_core::fs::read_json(&path(home, group_id, actor_id)?)?;
     value
@@ -316,6 +208,7 @@ fn read(home: &HomeLayout, group_id: &str, actor_id: &str) -> std::io::Result<Ma
         .ok_or_else(|| std::io::Error::other("runtime session document is not an object"))
 }
 
+#[cfg(test)]
 fn write(
     home: &HomeLayout,
     group_id: &str,
@@ -323,16 +216,6 @@ fn write(
     document: &Map<String, Value>,
 ) -> std::io::Result<()> {
     cccc_core::fs::write_json(&path(home, group_id, actor_id)?, document)
-}
-
-/// Persist the receipt of the conversation a launch now uses.
-fn write_recorded(
-    home: &HomeLayout,
-    group_id: &str,
-    actor_id: &str,
-    document: Map<String, Value>,
-) -> std::io::Result<()> {
-    replaced::write_recorded(&path(home, group_id, actor_id)?, Value::Object(document))
 }
 
 fn path(home: &HomeLayout, group_id: &str, actor_id: &str) -> std::io::Result<PathBuf> {
@@ -426,11 +309,125 @@ fn workspace_path(path: &Path) -> String {
         .into_owned()
 }
 
-fn resume_enabled() -> bool {
-    std::env::var("CCCC_RUNTIME_RESUME")
-        .ok()
-        .map(|value| !NO_RESUME_VALUES.contains(&value.trim().to_ascii_lowercase().as_str()))
-        .unwrap_or(true)
+tokio::task_local! {
+    /// The resume setting of the managed launch being prepared. A session owner
+    /// starts with a cleared environment, so it takes the value the controller
+    /// sent with this member's Start; elsewhere the process environment decides.
+    pub(crate) static LAUNCH_RESUME: bool;
+}
+
+pub(crate) fn resume_enabled() -> bool {
+    LAUNCH_RESUME
+        .try_with(|enabled| *enabled)
+        .unwrap_or_else(|_| resume_setting(std::env::var("CCCC_RUNTIME_RESUME").ok().as_deref()))
+}
+
+fn resume_setting(value: Option<&str>) -> bool {
+    value
+        .is_none_or(|value| !NO_RESUME_VALUES.contains(&value.trim().to_ascii_lowercase().as_str()))
+}
+
+/// A retained owner starts with a clean environment. The controller's setting
+/// sent with this member's Start, not the provider profile, decides. Claude's
+/// host snapshot is filtered, so the setting also travels on its own.
+pub(crate) fn actor_resume_enabled(group: &str, actor: &str) -> bool {
+    if let Some(enabled) = crate::session_owner::launch_resume(group, actor) {
+        return enabled;
+    }
+    match crate::session_owner::launch_environment(group, actor) {
+        Some(host) => resume_setting(host.get("CCCC_RUNTIME_RESUME").map(String::as_str)),
+        None => resume_enabled(),
+    }
+}
+
+/// Whether starting `actor` now would be refused for a changed setting, found
+/// before anything is stopped, written or started. `None` when nothing is
+/// known to refuse it: the launch then decides and reports its own errors.
+/// `stored_private` is false for a switch that clears the private values
+/// stored for the member before it launches.
+pub(crate) fn precheck(
+    home: &HomeLayout,
+    group: &cccc_core::GroupDoc,
+    actor: &cccc_contracts::Actor,
+    stored_private: bool,
+) -> Option<decision::Conflict> {
+    use cccc_contracts::ActorRuntime;
+    if !resume_enabled() {
+        return None;
+    }
+    // The member as its launch prepares it: secrets, a Hermes profile.
+    let (launch, cwd) =
+        super::actor_runtime::inspect_launch_actor(home, group, actor, stored_private).ok()?;
+    let (group_id, actor_id) = (group.group_id.as_str(), launch.id.as_str());
+    let result = if super::local_headless::supports(&launch) {
+        let (config, inherit_process_path) =
+            super::local_headless::precheck_config(home, group, &launch, &cwd);
+        match config.runtime {
+            ActorRuntime::Codex => {
+                let arguments =
+                    super::codex_voice_analyst::codex_member_arguments(&config.command).ok()?;
+                let document =
+                    paths::read(home, group_id, actor_id, ActorRuntime::Codex).ok()??;
+                // A record saved before the parts were kept compares the whole
+                // app-server command, program path included. Build it as the
+                // launch does when the launch's own lookup decides the program.
+                let server = if document.contains_key(decision::Parts::KEY) {
+                    Vec::new()
+                } else {
+                    super::local_headless::legacy_codex_server(
+                        &launch,
+                        &config,
+                        inherit_process_path,
+                    )
+                    .unwrap_or_default()
+                };
+                let launch =
+                    CodexLaunch::new(&config.workdir, &server, &arguments, &config.environment)
+                        .with_member_environment(&config.member_environment);
+                return codex::precheck(&document, &launch);
+            }
+            ActorRuntime::Claude => return claude::precheck(home, &config),
+            _ => check_adapter(home, &config),
+        }
+    } else if launch.runtime == ActorRuntime::Grok {
+        check_grok_terminal(
+            home,
+            group_id,
+            actor_id,
+            &cwd,
+            &super::local_headless::terminal_command(&launch),
+            &launch.env,
+        )
+    } else {
+        return None;
+    };
+    result.err().and_then(|error| decision::refused(&error))
+}
+
+/// `precheck` of the stored member, noting the outcome for the member listing.
+pub(crate) fn precheck_and_note(
+    home: &HomeLayout,
+    group: &cccc_core::GroupDoc,
+    actor: &cccc_contracts::Actor,
+) -> Option<decision::Conflict> {
+    let Some(conflict) = precheck(home, group, actor, true) else {
+        refusal::clear(&group.group_id, &actor.id);
+        return None;
+    };
+    refusal::note(home, group, &actor.id, conflict);
+    Some(conflict)
+}
+
+/// Note a launch the saved conversation refused after its precheck passed.
+pub(crate) fn note_refused_launch(
+    home: &HomeLayout,
+    group: &cccc_core::GroupDoc,
+    actor_id: &str,
+    error: &std::io::Error,
+) {
+    if let Some(conflict) = decision::refused(error) {
+        refusal::note(home, group, actor_id, conflict);
+    }
 }
 
 fn string(document: &Map<String, Value>, key: &str) -> String {
@@ -448,5 +445,92 @@ fn nullable_string(document: &Map<String, Value>, key: &str) -> Value {
         Value::Null
     } else {
         Value::String(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (tempfile::TempDir, HomeLayout, String, PathBuf) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
+        let group = GroupStore::new(home.clone())
+            .expect("store")
+            .create("runtime session", "")
+            .expect("group");
+        let cwd = temp.path().join("repo");
+        std::fs::create_dir(&cwd).expect("cwd");
+        (temp, home, group.group_id, cwd)
+    }
+
+    #[test]
+    fn each_launch_reads_its_own_resume_setting() {
+        // Two launches interleave on one thread; each sees only its own value.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let (first_ready, first_wait) = tokio::sync::oneshot::channel::<()>();
+        let (second_ready, second_wait) = tokio::sync::oneshot::channel::<()>();
+        let seen = runtime.block_on(async {
+            let off = LAUNCH_RESUME.scope(false, async {
+                let before = resume_enabled();
+                first_ready.send(()).expect("first ready");
+                second_wait.await.expect("second ready");
+                (before, resume_enabled())
+            });
+            let on = LAUNCH_RESUME.scope(true, async {
+                first_wait.await.expect("first ready");
+                let value = resume_enabled();
+                second_ready.send(()).expect("second ready");
+                value
+            });
+            tokio::join!(off, on)
+        });
+        assert_eq!(seen, ((false, false), true));
+    }
+
+    #[test]
+    fn both_hermes_modes_reset_only_their_acp_receipt() {
+        use cccc_contracts::{Actor, ActorRuntime, RuntimeMode};
+        let (_temp, home, group_id, _) = fixture();
+        let store = GroupStore::new(home.clone()).expect("store");
+        let mut group = store.load(&group_id).expect("group");
+        let mut actor = Actor::new("worker");
+        actor.runtime = ActorRuntime::Hermes;
+        cccc_core::actors::add(&mut group, actor).expect("add Hermes");
+        let shared = path(&home, &group_id, "worker").expect("shared path");
+        let hermes = native_acp::receipt_path(&home, &group_id, "worker", ActorRuntime::Hermes)
+            .expect("Hermes receipt");
+        let other = json!({"provider_session_id":"other"});
+        let saved = json!({"provider_session_id":"previous","attempted":true});
+        cccc_core::fs::write_json(&shared, &other).expect("seed other runtime");
+        cccc_core::fs::write_json(&hermes, &saved).expect("seed Hermes");
+        for mode in [RuntimeMode::Default, RuntimeMode::Acp] {
+            let actor = group
+                .actors
+                .iter_mut()
+                .find(|a| a.id == "worker")
+                .expect("worker");
+            actor.runtime_mode = mode;
+            actor.runner = actor.runtime.runner_for(mode);
+            store.save(&group).expect("save mode");
+            let fields = actor_fields(&home, &group_id, "worker");
+            assert_eq!(fields["runtime_session_resume_eligible"], true);
+            let before = snapshot(&home, &group_id, "worker").expect("snapshot");
+            assert_eq!(before.as_ref(), saved.as_object());
+            remove(&home, &group_id, "worker").expect("new session");
+            assert!(!hermes.exists());
+            assert_eq!(
+                read(&home, &group_id, "worker").expect("other runtime")["provider_session_id"],
+                "other"
+            );
+            restore_snapshot(&home, &group_id, "worker", before.as_ref())
+                .expect("roll back failed launch");
+            assert_eq!(
+                cccc_core::fs::read_json::<Value>(&hermes).expect("restored"),
+                saved
+            );
+        }
     }
 }

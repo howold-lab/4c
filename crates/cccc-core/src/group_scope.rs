@@ -88,6 +88,14 @@ pub fn attach(store: &GroupStore, group_id: &str, scope: Scope) -> io::Result<Gr
     attach_with_activation(store, group_id, scope, true)
 }
 
+/// A download can finish after the member has selected a different folder.
+/// Check the selection under the same lock as the attachment.
+pub fn attach_initial(store: &GroupStore, group_id: &str, scope: Scope) -> io::Result<GroupDoc> {
+    attach_and_register(store, group_id, scope, |group| {
+        group.active_scope_key.is_empty()
+    })
+}
+
 /// Nonactivating attachment only extends the Group's available directories. It
 /// does not select a workspace or claim any registry default, even if unclaimed.
 pub fn attach_with_activation(
@@ -96,7 +104,16 @@ pub fn attach_with_activation(
     scope: Scope,
     activate: bool,
 ) -> io::Result<GroupDoc> {
-    attach_with(store, group_id, scope, activate, |result| {
+    attach_and_register(store, group_id, scope, |_| activate)
+}
+
+fn attach_and_register(
+    store: &GroupStore,
+    group_id: &str,
+    scope: Scope,
+    activate: impl FnOnce(&GroupDoc) -> bool,
+) -> io::Result<GroupDoc> {
+    attach_with(store, group_id, scope, activate, |result, activate| {
         Registry::mutate(store.home(), |registry| {
             if activate {
                 registry
@@ -118,12 +135,13 @@ fn attach_with(
     store: &GroupStore,
     group_id: &str,
     scope: Scope,
-    activate: bool,
-    update_registry: impl FnOnce(&GroupDoc) -> io::Result<()>,
+    activate: impl FnOnce(&GroupDoc) -> bool,
+    update_registry: impl FnOnce(&GroupDoc, bool) -> io::Result<()>,
 ) -> io::Result<GroupDoc> {
     store.mutate_with_rollback(
         group_id,
         |group| {
+            let activate = activate(group);
             if let Some(existing) = group
                 .scopes
                 .iter_mut()
@@ -148,10 +166,10 @@ fn attach_with(
             if activate {
                 group.active_scope_key.clone_from(&scope.scope_key);
             }
-            Ok(group.clone())
+            Ok((group.clone(), activate))
         },
-        update_registry,
-    )
+        |(group, activate)| update_registry(group, *activate),
+    ).map(|(group, _)| group)
 }
 
 pub fn detach(store: &GroupStore, group_id: &str, scope_key: &str) -> io::Result<GroupDoc> {
@@ -321,11 +339,17 @@ mod tests {
             let attach_store = store.clone();
             let attach_group_id = group_id.clone();
             let attach = threads.spawn(move || {
-                attach_with(&attach_store, &attach_group_id, scope, true, |_| {
-                    side_effect_started_tx.send(()).expect("signal");
-                    fail_side_effect_rx.recv().expect("continue");
-                    Err(io::Error::other("injected registry failure"))
-                })
+                attach_with(
+                    &attach_store,
+                    &attach_group_id,
+                    scope,
+                    |_| true,
+                    |_, _| {
+                        side_effect_started_tx.send(()).expect("signal");
+                        fail_side_effect_rx.recv().expect("continue");
+                        Err(io::Error::other("injected registry failure"))
+                    },
+                )
             });
             side_effect_started_rx
                 .recv_timeout(Duration::from_secs(5))

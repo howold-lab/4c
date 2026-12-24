@@ -20,6 +20,7 @@ export type RealtimeTranscriptUpdate = {
   turnId?: string;
   replace?: boolean;
 };
+
 /** What Chet history answered for a turn offered to it. */
 export type TranscriptSaveState = "pending" | "saved" | "not_saved" | "unconfirmed";
 export type VoiceConversationTurn = {
@@ -304,6 +305,42 @@ export class RealtimeTranscriptAccumulator {
     this.activeRole = role;
     return this.text[role];
   }
+}
+
+/** The most UTF-8 bytes of a finished user turn's words that go to the host with the turn. */
+const MAX_TURN_TRANSCRIPT_BYTES = 32 * 1024;
+
+/**
+ * A Codex turn's id, role and audio range, for the host to place each spoken sentence against
+ * the call's confirmed switches. A finished user turn that carries the provider's own id also
+ * carries the provider's final words for it: the host relays them to the selected target. Other
+ * turns carry no words, and words over the limit are left out rather than cut, with a mark that
+ * they were too long, so the host never relays half a sentence. A missing or mistyped field is
+ * left out for the host to judge.
+ */
+export function providerTurnMessage(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object") return null;
+  const event = value as Record<string, unknown>;
+  if (event.type !== "turn.created" && event.type !== "turn.done") return null;
+  const source =
+    event.turn && typeof event.turn === "object" ? (event.turn as Record<string, unknown>) : {};
+  const turn: Record<string, unknown> = {};
+  for (const field of ["id", "role"] as const)
+    if (typeof source[field] === "string") turn[field] = source[field];
+  for (const field of ["start_ms", "end_ms"] as const)
+    if (typeof source[field] === "number") turn[field] = source[field];
+  if (
+    event.type === "turn.done" &&
+    typeof source.id === "string" &&
+    source.role === "user" &&
+    typeof source.transcript === "string"
+  ) {
+    // Over the limit the words stay out, and the host learns only that they were too long.
+    if (new TextEncoder().encode(source.transcript).length <= MAX_TURN_TRANSCRIPT_BYTES)
+      turn.transcript = source.transcript;
+    else turn.transcript_oversize = true;
+  }
+  return { type: "provider_turn", event: event.type, turn };
 }
 
 export function shouldForwardProviderEvent(

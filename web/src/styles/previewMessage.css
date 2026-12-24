@@ -42,8 +42,8 @@
 }
 
 :root[data-ui-style="preview"] .lcd-row-who > .lcd-tile {
-  width: 2rem;
-  height: 2rem;
+  width: 1.5rem;
+  height: 1.5rem;
   flex: none;
   border-radius: 50%;
 }
@@ -85,12 +85,13 @@
 
 :root[data-ui-style="preview"] .lcd-row-body {
   width: fit-content;
-  max-width: min(100% - 2.5rem, 76rem);
+  max-width: min(100% - 2rem, 50rem);
   min-width: 0;
-  margin-inline-start: 2.5rem;
+  margin-inline-start: 2rem;
 }
 
 :root[data-ui-style="preview"] .lcd-row[data-lcd-user] .lcd-row-body {
+  max-width: min(85%, 38rem);
   margin-inline: 0;
 }
 
@@ -105,7 +106,7 @@
   box-shadow: var(--glass-bubble-shadow);
   color: var(--color-text-primary);
   font-size: 0.875rem;
-  line-height: 1.6;
+  line-height: 1.68;
   overflow-wrap: anywhere;
 }
 
@@ -264,4 +265,63 @@
 
 :root[data-ui-style="preview"] [data-composer-task][data-status-tone="muted"] {
   color: transparent;
+}
+
+/* 消息底部投递与已读状态：告别硬直角边框，默认轻文字，失败态用柔和低饱和胶囊。 */
+:root[data-ui-style="preview"] [data-message-footer] [data-status-tone] {
+  border-color: transparent;
+  background: transparent;
+}
+
+:root[data-ui-style="preview"] [data-message-footer] button[data-status-tone]:hover {
+  background: var(--glass-tab-bg);
+}
+
+:root[data-ui-style="preview"] [data-message-footer] [data-status-tone="error"] {
+  border-color: color-mix(in srgb, #ef4444 24%, transparent);
+  background: color-mix(in srgb, #ef4444 9%, transparent);
+  color: #dc2626;
+}
+
+:root[data-ui-style="preview"].dark [data-message-footer] [data-status-tone="error"] {
+  border-color: color-mix(in srgb, #f87171 24%, transparent);
+  background: color-mix(in srgb, #f87171 10%, transparent);
+  color: #fca5a5;
+}
+
+:root[data-ui-style="preview"] [data-message-footer] button[data-status-tone="error"]:hover {
+  background: color-mix(in srgb, #ef4444 15%, transparent);
+}
+
+/* 触屏下收紧消息底部 ⋮ 菜单按钮的视觉占位，并用伪元素保留 44px 触控热区，避免拆散对话节奏。 */
+@media (pointer: coarse) {
+  :root[data-ui-style="preview"] .preview-message-actions .message-actions-menu > button {
+    position: relative;
+    min-width: 1.75rem;
+    min-height: 1.75rem;
+    height: 1.75rem;
+    width: 1.75rem;
+    padding: 0;
+    opacity: 0.55;
+  }
+
+  :root[data-ui-style="preview"] .preview-message-actions .message-actions-menu > button::after {
+    content: "";
+    position: absolute;
+    inset: -0.5rem;
+  }
+
+  /* 触屏下保持任务关联标签与「定位到聊天位置」胶囊的精致视觉高度，并用透明伪元素保证 44px 触控热区，避免撑成大胖方砖。 */
+  :root[data-ui-style="preview"] :is([data-clickable-ref], .lcd-row-jump) {
+    position: relative;
+    min-height: 1.625rem;
+    height: auto;
+    padding-block: 0.125rem;
+  }
+
+  :root[data-ui-style="preview"] :is([data-clickable-ref], .lcd-row-jump)::after {
+    content: "";
+    position: absolute;
+    inset: -0.5625rem -0.25rem;
+  }
 }

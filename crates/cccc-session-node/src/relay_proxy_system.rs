@@ -46,6 +46,19 @@ pub(crate) fn http_connect_proxy(host: &str, port: u16) -> Selection {
     Selection::Proxy(proxy)
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) fn socks_proxy(host: &str, port: u16) -> Selection {
+    let Selection::Proxy(proxy) = http_connect_proxy(host, port) else {
+        return Selection::Unavailable;
+    };
+    // Explicit port: 80 is the HTTP default and would otherwise be left out.
+    Url::parse(&format!(
+        "socks5://{}:{port}",
+        proxy.host_str().unwrap_or_default()
+    ))
+    .map_or(Selection::Unavailable, Selection::Proxy)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

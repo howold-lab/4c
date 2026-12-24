@@ -402,7 +402,10 @@ it("sends composer files to another Group instead of refusing them", async () =>
 
 it("keeps a cross-Group reply's actual destination after recovery and editing", async () => {
   vi.mocked(api.sendCrossGroupMessage)
-    .mockResolvedValueOnce(failed)
+    .mockResolvedValueOnce({
+      ok: false,
+      error: { code: "reply_target_unavailable", message: "No corresponding copy" },
+    })
     .mockResolvedValueOnce({ ok: true, result: {} });
   await act(async () => {
     useComposerStore
@@ -411,15 +414,15 @@ it("keeps a cross-Group reply's actual destination after recovery and editing", 
         eventId: "source-event",
         by: "user",
         text: "original question",
-        remoteDstGroupId: "g-b",
-        remoteDstTo: ["peer-1"],
+        crossGroup: { direction: "outgoing", groupId: "g-b", to: ["peer-1"] },
       });
     useComposerStore.getState().setComposerText("original answer");
   });
   await act(async () => {
     await chat.sendMessage();
   });
-  expect(useComposerStore.getState().replyTarget?.remoteDstGroupId).toBe("g-b");
+  expect(useUIStore.getState().errorMsg).toBe("crossGroupReplyUnavailable");
+  expect(useComposerStore.getState().replyTarget?.crossGroup?.groupId).toBe("g-b");
   await act(async () => {
     // The real textarea's hash-routing handler pins this field to the source Group.
     useComposerStore.getState().setDestGroupId("g-a");

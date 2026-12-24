@@ -544,6 +544,21 @@ and the background worker recovers the same source event. No second completed
 receipt database is introduced. Mutable progress records whether a POST may have
 escaped, retry timing and errors; it cannot alter the logical delivery identity.
 
+On a shared source Group, the ledger signs an initial outgoing message during
+append. The outbox retains the original unsealed snapshot. Recovery checks the
+logical payload against that snapshot, then compares the entire ledger event.
+Only a locally signed `data.sg` seal for the original Group and author may differ.
+The original wire Group ID and roster still apply after sharing stops or restarts.
+A progress flag alone never establishes a match. Existing reservations need no
+migration. An expired reservation is finalized without delivery as `failed` if
+no attempt could have escaped, otherwise `unconfirmed`.
+
+Connect authenticates its own incoming sender. The receiving replica stores
+the message locally, without assigning a shared member's identity or sequence.
+Connect replies and cancellation controls also stay on the two endpoints to
+keep quoted messages and obligations within the connection. A read-only replica
+cannot accept new sends or append those projections.
+
 `deliver { message, blobs }` verifies current binding, exact resource scope,
 logical limits and original recipient generations. It looks for an earlier ledger
 receipt before rechecking delivery expiry, current actor generation or files, so

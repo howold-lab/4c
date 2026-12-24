@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Actor } from "../types";
-import { deriveRuntimeStatusFromActors, mergeActorUnreadCounts } from "./groupStoreCore";
+import { deriveRuntimeStatusFromActors, mergeActorList } from "./groupStoreCore";
 
 describe("actor refresh stability", () => {
   it("preserves array identity when readonly refresh only reuses existing unread counts", () => {
@@ -19,7 +19,7 @@ describe("actor refresh stability", () => {
       { id: "claude-1", role: "peer", runtime: "claude", runner: "pty", running: true },
     ];
 
-    expect(mergeActorUnreadCounts(readonlyRefresh, previous)).toBe(previous);
+    expect(mergeActorList(readonlyRefresh, previous, { keepUnread: true })).toBe(previous);
   });
 
   it("does not count running agents while one of them cannot be observed", () => {

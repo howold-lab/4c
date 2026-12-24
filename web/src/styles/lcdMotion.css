@@ -18,29 +18,30 @@
 
 /* ---- Member tiles: header row, "+N" list and phone dock ---- */
 
-/* Busy: a ring of 2px pixel dots one hairline outside the 2rem plate, on a 3px pitch:
-   48 dots, 12 a side. A bright head with a fading tail steps round it one dot at a time.
-   Still form: every dot lit. */
+/* Busy: a ring of 2px pixel dots one hairline outside the plate (works for both 2rem
+   chips and 33px/37px dock tiles), 12 steps per side (48 total). A bright head with a
+   fading tail steps round it one dot at a time. Still form: every dot lit. */
 :root[data-ui-style="preview"] .lcd-member-ring {
   --dot: 0.125rem;
-  --pitch: 0.1875rem;
   --near: 0.0625rem;
-  --far: 2.3125rem;
-  --side: 2.375rem;
+  /* 按容器实际尺寸铺满四边并均分 12 步，避免不同尺寸头像下点阵偏左上、右边和下边被遮住。 */
+  --side: calc(100% - 2 * var(--near));
+  --pitch: calc((100% - var(--dot)) / 12);
   --dots: var(--lcd-ring-head);
   position: absolute;
   inset: -0.25rem;
   z-index: 1;
   pointer-events: none;
+  container-type: size;
   background:
-    repeating-linear-gradient(90deg, var(--dots) 0 var(--dot), transparent 0 var(--pitch))
-      var(--near) var(--near) / var(--side) var(--dot) no-repeat,
-    repeating-linear-gradient(90deg, var(--dots) 0 var(--dot), transparent 0 var(--pitch))
-      var(--near) var(--far) / var(--side) var(--dot) no-repeat,
-    repeating-linear-gradient(180deg, var(--dots) 0 var(--dot), transparent 0 var(--pitch))
-      var(--near) var(--near) / var(--dot) var(--side) no-repeat,
-    repeating-linear-gradient(180deg, var(--dots) 0 var(--dot), transparent 0 var(--pitch))
-      var(--far) var(--near) / var(--dot) var(--side) no-repeat;
+    repeating-linear-gradient(90deg, var(--dots) 0 var(--dot), transparent 0 var(--pitch)) left
+      var(--near) top var(--near) / var(--side) var(--dot) no-repeat,
+    repeating-linear-gradient(90deg, var(--dots) 0 var(--dot), transparent 0 var(--pitch)) left
+      var(--near) bottom var(--near) / var(--side) var(--dot) no-repeat,
+    repeating-linear-gradient(180deg, var(--dots) 0 var(--dot), transparent 0 var(--pitch)) left
+      var(--near) top var(--near) / var(--dot) var(--side) no-repeat,
+    repeating-linear-gradient(180deg, var(--dots) 0 var(--dot), transparent 0 var(--pitch)) right
+      var(--near) top var(--near) / var(--dot) var(--side) no-repeat;
 }
 
 /* Moving, the dots dim to a track and the head runs over them. */
@@ -106,19 +107,22 @@
 @keyframes lcd-ring-orbit {
   0%,
   100% {
-    transform: translate(0.0625rem, 0.0625rem);
+    transform: translate(var(--near), var(--near));
   }
 
   25% {
-    transform: translate(2.3125rem, 0.0625rem);
+    transform: translate(calc(100cqw - var(--near) - var(--dot)), var(--near));
   }
 
   50% {
-    transform: translate(2.3125rem, 2.3125rem);
+    transform: translate(
+      calc(100cqw - var(--near) - var(--dot)),
+      calc(100cqh - var(--near) - var(--dot))
+    );
   }
 
   75% {
-    transform: translate(0.0625rem, 2.3125rem);
+    transform: translate(var(--near), calc(100cqh - var(--near) - var(--dot)));
   }
 }
 

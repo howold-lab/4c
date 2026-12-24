@@ -62,10 +62,7 @@ vi.mock("./modals/settings/VoiceSettingsTab", () => ({
     return (
       <CodexVoiceSettingsPanel
         active={props.isActive && props.section === "realtime"}
-        analystRequest={props.analystRequest}
         controller={{} as never}
-        analystSettings={{} as never}
-        onAnalystSettingsActive={() => {}}
       />
     );
   },
@@ -352,37 +349,15 @@ describe("SettingsModal drafts and save continuity", () => {
   });
 });
 
-describe("SettingsModal voice routing", () => {
-  beforeEach(() => {
-    mocks.observabilityOk = true;
-    writeSettingsLastLocation({ scope: "global", globalTab: "voice", groupTab: "guidance" });
-  });
-
-  it("opens Chet's Runtime tab from its gear, and the call preferences for a call problem", async () => {
-    const visiblePanel = () => host.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')!;
-    await act(async () => useModalStore.getState().openCodexVoiceSettings());
-    await renderSettings({ groupId: "g1" });
-    expect(mocks.voiceProps?.section).toBe("realtime");
-    expect(mocks.voiceProps?.analystRequest).toBeGreaterThan(0);
-    await vi.waitFor(() => expect(visiblePanel().id).toContain("analyst"));
-    await renderSettings({ groupId: "g1", isOpen: false });
-    await act(async () =>
-      useModalStore
-        .getState()
-        .openSettingsTarget({
-          scope: "global",
-          tab: "voice",
-          voiceSection: "realtime",
-          voiceAnalyst: false,
-        }),
-    );
-    await renderSettings({ groupId: "g1" });
-    expect(mocks.voiceProps?.analystRequest).toBe(0);
-    expect(visiblePanel().id).toContain("audio");
-  });
-});
-
 describe("SettingsModal connections", () => {
+  async function openOtherGroup() {
+    const tab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) =>
+      el.textContent?.includes("groupConnections.otherGroupTab"),
+    );
+    expect(tab).toBeDefined();
+    if (tab?.getAttribute("aria-selected") !== "true") await act(async () => tab!.click());
+  }
+
   beforeEach(() => {
     writeSettingsLastLocation({ scope: "group", groupTab: "connections", globalTab: "account" });
     mocks.request.mockImplementation(async (url: string) =>
@@ -394,11 +369,13 @@ describe("SettingsModal connections", () => {
 
   it("uses the current Group without a picker and removes the panel on permission loss", async () => {
     await renderSettings({ groupId: "a" });
+    await openOtherGroup();
     expect(
       mocks.request.mock.calls.some(([url]) => url === "/api/v1/connect/groups?group_id=a"),
     ).toBe(true);
     expect(host.querySelector("[data-connect-group-select]")).toBeNull();
     await renderSettings({ groupId: "b" });
+    await openOtherGroup();
     expect(
       mocks.request.mock.calls.some(([url]) => url === "/api/v1/connect/groups?group_id=b"),
     ).toBe(true);
@@ -414,6 +391,7 @@ describe("SettingsModal connections", () => {
 
   it("leaves Group scope when an unlinked instance needs account setup", async () => {
     await renderSettings({ groupId: "a" });
+    await openOtherGroup();
     const link = [...host.querySelectorAll("button")].find(
       (b) => b.textContent === "groupConnections.linkAccount",
     )!;

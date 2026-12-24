@@ -1,0 +1,26 @@
+.glass-modal.chat-members-sheet {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-members-sheet[data-state="open"] {
+    animation: members-enter var(--motion-duration-base) var(--motion-ease-decelerate);
+  }
+  .chat-members-sheet[data-state="closed"] {
+    animation: members-exit var(--motion-duration-fast) var(--motion-ease-exit);
+  }
+}
+
+@keyframes members-enter {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes members-exit {
+  to {
+    transform: translateX(100%);
+  }
+}

@@ -34,14 +34,20 @@ fn held_notice(event: &Event, now: DateTime<Utc>) -> bool {
 }
 
 /// Batches with any other event carry work the sender wants delivered now.
-pub(crate) fn held_batch(events: &[Event], now: DateTime<Utc>) -> bool {
-    !events.is_empty() && events.iter().all(|event| held_notice(event, now))
+pub(crate) fn held_batch<'a>(
+    events: impl IntoIterator<Item = &'a Event>,
+    now: DateTime<Utc>,
+) -> bool {
+    let mut events = events.into_iter().peekable();
+    events.peek().is_some() && events.all(|event| held_notice(event, now))
 }
 
 impl Session {
     pub(super) fn ready_for_mail_notice(&self) -> bool {
         self.active_turn.lock().is_ok_and(|turn| turn.is_none())
-            && self.status.lock().is_ok_and(|state| state.status == "idle")
+            && self
+                .observed_status()
+                .is_some_and(|state| state.status == "idle")
     }
 
     /// Submit `events` unless they are held notices the Actor is not ready

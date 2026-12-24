@@ -1310,11 +1310,21 @@ impl Store {
     /// Read new facts after a previously returned byte boundary. The cursor
     /// advances only through records actually returned to the caller.
     pub fn after(&self, after: u64, limit: usize) -> Result<ForwardPage, Error> {
+        self.after_at_least(after, 0, limit)
+    }
+
+    /// Validate the stored cursor even when a call starts at a later boundary.
+    pub(crate) fn after_at_least(
+        &self,
+        after: u64,
+        minimum: u64,
+        limit: usize,
+    ) -> Result<ForwardPage, Error> {
         if !(1..=100).contains(&limit) {
             return Err(Error::Invalid("page limit must be 1..=100"));
         }
         let Some((_lock, mut file)) = self.reader()? else {
-            return if after == 0 {
+            return if after == 0 && minimum == 0 {
                 Ok(ForwardPage {
                     records: vec![],
                     next: 0,
@@ -1326,18 +1336,12 @@ impl Store {
         };
         let floor = HEADER.len() as u64;
         let length = complete_end(&mut file)?;
-        let start = if after == 0 { floor } else { after };
-        if start < floor || start > length {
-            return Err(Error::Invalid("invalid history cursor"));
+        let mut start = if after == 0 { floor } else { after };
+        seek_after_boundary(&mut file, start, floor, length)?;
+        if minimum > start {
+            seek_after_boundary(&mut file, minimum, floor, length)?;
+            start = minimum;
         }
-        file.seek(SeekFrom::Start(start - 1))
-            .map_err(Error::Rejected)?;
-        let mut boundary = [0];
-        file.read_exact(&mut boundary).map_err(Error::Rejected)?;
-        if boundary[0] != b'\n' {
-            return Err(Error::Invalid("history cursor is not a record boundary"));
-        }
-        file.seek(SeekFrom::Start(start)).map_err(Error::Rejected)?;
         let mut reader = BufReader::new(file.take(length - start));
         let mut records = Vec::new();
         let mut next = start;
@@ -1530,7 +1534,15 @@ impl Store {
     }
 
     fn reader_with_lock(&self, nonblocking: bool) -> Result<Option<(File, File)>, Error> {
-        let mut lock = match OpenOptions::new().read(true).open(self.lock_path()) {
+        self.finish_reader_open(File::open(self.lock_path()), nonblocking)
+    }
+
+    fn finish_reader_open(
+        &self,
+        opened: io::Result<File>,
+        nonblocking: bool,
+    ) -> Result<Option<(File, File)>, Error> {
+        let mut lock = match opened {
             Ok(lock) => lock,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 match (
@@ -1549,7 +1561,15 @@ impl Store {
                     (_, Err(error)) if error.kind() != io::ErrorKind::NotFound => {
                         return Err(Error::Rejected(error));
                     }
-                    _ => return Err(Error::Corrupt),
+                    // The first writer creates the lock before the journal and can
+                    // race either lookup. Reopen once and take the usual shared lock.
+                    _ => match File::open(self.lock_path()) {
+                        Ok(lock) => lock,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            return Err(Error::Corrupt);
+                        }
+                        Err(error) => return Err(Error::Rejected(error)),
+                    },
                 }
             }
             Err(error) => return Err(Error::Rejected(error)),
@@ -1702,6 +1722,20 @@ fn marker(lock: &mut File) -> Result<bool, Error> {
         }
         _ => Err(Error::Corrupt),
     }
+}
+
+fn seek_after_boundary(file: &mut File, start: u64, floor: u64, length: u64) -> Result<(), Error> {
+    if start < floor || start > length {
+        return Err(Error::Invalid("invalid history cursor"));
+    }
+    file.seek(SeekFrom::Start(start - 1))
+        .map_err(Error::Rejected)?;
+    let mut boundary = [0];
+    file.read_exact(&mut boundary).map_err(Error::Rejected)?;
+    if boundary[0] != b'\n' {
+        return Err(Error::Invalid("history cursor is not a record boundary"));
+    }
+    Ok(())
 }
 
 /// Byte boundary of the last complete record. A reader holds a shared lock,
@@ -2919,9 +2953,47 @@ mod tests {
         let (_temp2, store2) = fixture();
         store2.register_group_input(input).expect("register2");
         fs::remove_file(store2.lock_path()).expect("remove lock");
+        assert!(matches!(store2.page(None, 20), Err(Error::Corrupt)));
         assert!(matches!(
             store2.try_group_input_states(),
             Err(Error::Corrupt)
         ));
+        assert!(!store2.lock_path().exists());
+    }
+
+    #[test]
+    fn first_write_between_open_and_lookup_is_readable() {
+        let (_temp, store) = fixture();
+        let opened = File::open(store.lock_path());
+        assert!(
+            opened
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        );
+        let id = Uuid::new_v4();
+        store.register_input(id, request("first")).expect("write");
+
+        let (_lock, mut file) = store
+            .finish_reader_open(opened, false)
+            .expect("read after first write")
+            .expect("initialized history");
+        let end = complete_end(&mut file).expect("end");
+        let (start, record) = read_previous(&mut file, HEADER.len() as u64, end).expect("input");
+        assert_eq!(start, HEADER.len() as u64);
+        assert_eq!(record.id(), id);
+    }
+
+    #[test]
+    fn first_writer_between_open_and_lookup_preserves_nonblocking_reads() {
+        let (_temp, store) = fixture();
+        let opened = File::open(store.lock_path());
+        let writer = store.writer().expect("create and lock");
+        assert!(matches!(
+            store.finish_reader_open(opened, true),
+            Err(Error::Rejected(error)) if is_lock_contended(&error)
+        ));
+        drop(writer);
+        assert!(store.reader().expect("uninitialized history").is_none());
+        assert!(!store.journal().exists());
     }
 }

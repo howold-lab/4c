@@ -1,6 +1,8 @@
 use super::start_error::StartStage;
 use super::*;
 use anyhow::{Context, Result, anyhow, bail};
+use cccc_contracts::codex_voice::{VoiceCallMode, VoiceHandoffContext};
+use cccc_daemon::experimental_codex_voice::{AcpAuthenticationRequired, HermesLaunchFailure};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
@@ -32,36 +34,86 @@ impl CodexVoiceSessions {
             .await
     }
 
-    pub(crate) async fn start_grok(
-        &self,
-        home: &HomeLayout,
-        client_session_id: &str,
-        voice: &str,
-        application_context: Option<cccc_contracts::codex_voice::VoiceApplicationContext>,
-    ) -> Result<StartOutcome> {
-        let mut realtime = RealtimeCallConfig::from_environment_for(
-            cccc_contracts::codex_voice::VoiceProvider::Grok,
-            voice,
-        )?;
-        realtime.application_context = application_context;
-        self.start_with_realtime(home, client_session_id, "", realtime)
-            .await
-    }
-
     pub(super) async fn start_with_realtime(
         &self,
         home: &HomeLayout,
         client_session_id: &str,
         offer_sdp: &str,
+        realtime: RealtimeCallConfig,
+    ) -> Result<StartOutcome> {
+        self.start_bound(home, client_session_id, offer_sdp, realtime, None)
+            .await
+    }
+
+    pub(crate) async fn start_realtime(
+        &self,
+        home: &HomeLayout,
+        client_session_id: &str,
+        offer_sdp: &str,
+        voice: &str,
+        target: RealtimeTarget,
+    ) -> Result<StartOutcome> {
+        let realtime = RealtimeCallConfig::from_environment_with_voice(voice)?;
+        self.start_bound(home, client_session_id, offer_sdp, realtime, Some(target))
+            .await
+    }
+
+    /// A retry of a lost HTTP response belongs to the initial selection and
+    /// the original caller, even if the call has since changed its target.
+    pub(crate) async fn replay_realtime_start(
+        &self,
+        client_session_id: &str,
+        offer_sdp: &str,
+        voice: &str,
+        target: &VoiceTarget,
+        principal: &VoiceRelayPrincipal,
+    ) -> Result<Option<StartOutcome>> {
+        self.ensure_open()?;
+        let client_session_id = persistence::validate_client_session_id(client_session_id)?;
+        let voice = cccc_daemon::experimental_codex_voice::validate_realtime_voice(voice)?;
+        let offer_digest: [u8; 32] = Sha256::digest(offer_sdp.as_bytes()).into();
+        let state = self.state.lock().await;
+        self.ensure_open()?;
+        let Some(session) = &state.active else {
+            return Ok(None);
+        };
+        if session.connection_state.load(Ordering::Acquire) == CONNECTION_CLOSING {
+            return Err(restart::VoiceGateError::Restarting.into());
+        }
+        let same_binding = session
+            .realtime()
+            .is_some_and(|binding| &binding.initial == target && &binding.principal == principal);
+        Ok(Some(
+            if same_binding
+                && session.matches_start(
+                    &client_session_id,
+                    &offer_digest,
+                    cccc_contracts::codex_voice::VoiceProvider::Codex,
+                    &voice,
+                    None,
+                )
+            {
+                reusable_start(session)
+            } else {
+                StartOutcome::Busy(session.info())
+            },
+        ))
+    }
+
+    pub(super) async fn start_bound(
+        &self,
+        home: &HomeLayout,
+        client_session_id: &str,
+        offer_sdp: &str,
         mut realtime: RealtimeCallConfig,
+        target: Option<RealtimeTarget>,
     ) -> Result<StartOutcome> {
         let client_session_id = persistence::validate_client_session_id(client_session_id)?;
-        let persona = realtime
-            .application_context
-            .as_ref()
-            .is_some_and(|context| {
-                context.mode() == cccc_contracts::codex_voice::VoiceCallMode::Persona
-            });
+        let needs_analyst = target.is_none()
+            && realtime
+                .application_context
+                .as_ref()
+                .is_none_or(|context| context.mode() == VoiceCallMode::Assistant);
         let offer_digest: [u8; 32] = Sha256::digest(offer_sdp.as_bytes()).into();
         self.ensure_open()?;
         // The manager lock intentionally serializes the slow launch. Releasing it would require a
@@ -74,64 +126,90 @@ impl CodexVoiceSessions {
             if session.connection_state.load(Ordering::Acquire) == CONNECTION_CLOSING {
                 return Err(restart::VoiceGateError::Restarting.into());
             }
-            if session.matches_start(
-                &client_session_id,
-                &offer_digest,
-                realtime.provider,
-                &realtime.voice,
-                realtime.application_context.as_ref(),
-            ) {
-                return Ok(StartOutcome::Started(StartedSession {
-                    session: Arc::clone(session),
-                    answer_sdp: session.answer_sdp.clone(),
-                    provider_connection: session.provider_connection.clone(),
-                    newly_created: false,
-                }));
+            let same_binding = match (session.realtime(), target.as_ref()) {
+                (None, None) => true,
+                (Some(active), Some(requested)) => {
+                    active.principal == requested.principal && active.initial == requested.initial
+                }
+                _ => false,
+            };
+            if same_binding
+                && session.matches_start(
+                    &client_session_id,
+                    &offer_digest,
+                    realtime.provider,
+                    &realtime.voice,
+                    realtime.application_context.as_ref(),
+                )
+            {
+                return Ok(reusable_start(session));
             }
             return Ok(StartOutcome::Busy(session.info()));
         }
 
-        let analyst = if persona {
-            None
-        } else {
+        if needs_analyst || target.is_some() {
             realtime.preferences = cccc_core::voice_notifications::preferences(home)?;
-            let (next_state, analyst) = self.prepare_analyst_locked(home, state).await?;
+        }
+        let analyst = if needs_analyst {
+            chet_lifecycle::require_chet_enabled(home)?;
+            let (next_state, analyst) = self
+                .prepare_analyst_locked(home, state, AnalystStart::Automatic)
+                .await?;
             state = next_state;
             // Apply may have reserved the restart while the task held state.
             self.ensure_open()?;
             Some(analyst)
+        } else {
+            None
         };
 
-        let call = Arc::new(
-            CodexVoiceCall::start_with_provider(
-                home,
-                analyst.as_ref().map(|analyst| analyst.analyst()),
-                realtime.application_context.clone(),
-                realtime.provider,
-            )
-            .await
-            .context(StartStage::Recording)?,
-        );
+        let call_analyst = analyst.as_ref().map(|analyst| analyst.analyst());
+        let started = match &target {
+            Some(target) => {
+                CodexVoiceCall::start_realtime(home, call_analyst, &target.principal).await
+            }
+            None => {
+                CodexVoiceCall::start_with_provider(
+                    home,
+                    call_analyst,
+                    realtime.application_context.clone(),
+                    realtime.provider,
+                )
+                .await
+            }
+        };
+        let instructions = target
+            .as_ref()
+            .map(|target| realtime::instructions(&target.current().0.view, &realtime.preferences));
+        let call = Arc::new(started.context(StartStage::Recording)?);
         let generation = call.generation().to_owned();
-        let (answer_sdp, provider_connection) =
-            match create_realtime_answer_with_heartbeat(&call, &realtime, offer_sdp).await {
-                Ok(answer) => answer,
-                Err(error) => {
-                    let _ = call.stop_for_web(&generation).await;
-                    return Err(error);
-                }
-            };
+        let (answer_sdp, provider_connection, bridge) = match create_realtime_answer_with_heartbeat(
+            &call,
+            &realtime,
+            offer_sdp,
+            instructions.as_deref(),
+        )
+        .await
+        {
+            Ok(answer) => answer,
+            Err(error) => {
+                let _ = call.stop_for_web(&generation).await;
+                return Err(error);
+            }
+        };
         let session = Arc::new(ActiveSession {
             verbosity: realtime.preferences.verbosity,
             notification_paused: tokio::sync::watch::channel(false).0,
             call,
-            analyst,
+            analyst: StdMutex::new(analyst),
             client_session_id,
             offer_digest,
             answer_sdp: answer_sdp.clone(),
             provider_connection: provider_connection.clone(),
+            bridge,
             voice: realtime.voice,
             connection_state: AtomicU8::new(CONNECTION_UNATTACHED),
+            realtime: target,
         });
         state.active = Some(Arc::clone(&session));
         Ok(StartOutcome::Started(StartedSession {
@@ -142,6 +220,183 @@ impl CodexVoiceSessions {
         }))
     }
 
+    /// Admit an explicit Chet task from the holder of a formal call. Keep the
+    /// manager guard through admission so a concurrent Stop cannot retire the
+    /// call between its check and the attempt to hand the input to Chet.
+    pub(crate) async fn submit_realtime_chet(
+        &self,
+        home: &HomeLayout,
+        session: &Arc<ActiveSession>,
+        revision: u64,
+        chet_epoch: u64,
+        request: &cccc_daemon::experimental_codex_voice::ProviderDelegation,
+        context: &VoiceHandoffContext,
+    ) -> std::result::Result<(uuid::Uuid, bool), RealtimeChetSubmitError> {
+        use RealtimeChetSubmitError::{NotStarted, Unconfirmed};
+        use cccc_contracts::codex_voice::{VoiceProvider, relay::MAX_TRANSCRIPT_BYTES};
+        use cccc_daemon::experimental_codex_voice::{ProviderDelegation, VoiceDelegationAdmission};
+
+        let unavailable = |error| NotStarted {
+            reason: "target_unavailable",
+            error,
+        };
+        let superseded = || NotStarted {
+            reason: "previous_target_superseded",
+            error: anyhow!("The Voice target changed before Chet admission"),
+        };
+        if request.id.is_empty()
+            || request.text.trim().is_empty()
+            || request.text.len() > MAX_TRANSCRIPT_BYTES
+        {
+            return Err(NotStarted {
+                reason: "relay_invalid_action",
+                error: anyhow!("Invalid realtime Voice task"),
+            });
+        }
+        self.ensure_open().map_err(unavailable)?;
+        let mut state = Arc::clone(&self.state).lock_owned().await;
+        self.ensure_open().map_err(unavailable)?;
+        let binding = session
+            .realtime()
+            .ok_or_else(|| unavailable(anyhow!("Expected a realtime Voice owner")))?;
+        if state
+            .active
+            .as_ref()
+            .is_none_or(|active| !Arc::ptr_eq(active, session))
+            || !session.info().connected
+        {
+            return Err(unavailable(anyhow!(
+                "The original Voice call is no longer active"
+            )));
+        }
+        let call = session.call();
+        let call_generation = call.generation();
+        let lease_id = call.relay_lease_id().map_err(unavailable)?;
+        let owner = format!("codex-voice:{call_generation}");
+        let check = || {
+            let current = cccc_core::voice_recording_lease::with_realtime_voice_lease(
+                home,
+                &owner,
+                &lease_id,
+                |_, actual| actual == revision,
+            )
+            .map_err(|error| NotStarted {
+                reason: if error.code == "permission_denied" {
+                    "permission_denied"
+                } else {
+                    "target_unavailable"
+                },
+                error: error.into(),
+            })?;
+            if current { Ok(()) } else { Err(superseded()) }
+        };
+        check()?;
+        chet_lifecycle::require_chet_enabled(home).map_err(|gate| NotStarted {
+            reason: gate.code(),
+            error: gate.into(),
+        })?;
+        if self.chet_epoch() != chet_epoch {
+            return Err(unavailable(anyhow!(
+                "The Chet owner changed before admission"
+            )));
+        }
+        let attached = session.analyst().filter(|analyst| {
+            if analyst.reusable_for_call() {
+                return true;
+            }
+            session.detach_realtime_analyst(analyst.analyst.generation());
+            false
+        });
+        let analyst = match attached {
+            Some(analyst) => analyst,
+            None => {
+                let (next, analyst) = self
+                    .prepare_chet_locked(home, state, AnalystStart::Automatic)
+                    .await?;
+                state = next;
+                self.ensure_open().map_err(unavailable)?;
+                if !session.info().connected {
+                    return Err(unavailable(anyhow!(
+                        "The original Voice call is no longer connected"
+                    )));
+                }
+                analyst
+            }
+        };
+        analyst
+            .require_current_profile()
+            .map_err(|gate| NotStarted {
+                reason: gate.code(),
+                error: gate.into(),
+            })?;
+        let _admission = binding.admission.lock().await;
+        check()?;
+        if binding.cancelled.load(Ordering::Acquire) {
+            return Err(unavailable(anyhow!("The original Voice call is closing")));
+        }
+        if session.analyst().is_none() {
+            session
+                .bind_realtime_analyst(Arc::clone(&analyst))
+                .map_err(unavailable)?;
+        }
+        let local = ProviderDelegation {
+            id: format!(
+                "realtime:{call_generation}:{:.32x}",
+                Sha256::digest(request.id.as_bytes())
+            ),
+            text: request.text.clone(),
+        };
+        let input_id = chet_events::voice_input_id(analyst.analyst.generation(), &local.id);
+        let unconfirmed = |error| Unconfirmed { input_id, error };
+        if !analyst
+            .record_voice_delegation(VoiceProvider::Codex, call_generation, &local)
+            .await
+        {
+            self.mark_chet_history_write_failed();
+        }
+        let event = serde_json::json!({
+            "type":"delegation.created",
+            "item":{"id":local.id,"type":"delegation","target":"client",
+                    "content":[{"type":"input_text","text":local.text}]},
+        });
+        let empty_context = VoiceHandoffContext::default();
+        let context = if binding.allows_private_context() {
+            context
+        } else {
+            &empty_context
+        };
+        let accepted = match call
+            .route_provider_event(call_generation, &event, context)
+            .await
+            .map_err(unconfirmed)?
+        {
+            Some(VoiceDelegationAdmission::NativeInput {
+                delegation_id,
+                text,
+            }) => {
+                matches!(
+                    analyst
+                        .submit_native_voice_input_interruptible(
+                            &delegation_id,
+                            &text,
+                            Arc::clone(&binding.cancelled)
+                        )
+                        .await,
+                    Ok(true)
+                ) || !call
+                    .reject_native_delegation(call_generation, &delegation_id)
+                    .await
+                    .map_err(unconfirmed)?
+            }
+            Some(VoiceDelegationAdmission::Turn(_) | VoiceDelegationAdmission::Queued { .. }) => {
+                true
+            }
+            Some(VoiceDelegationAdmission::NativeInputPending) | None => false,
+        };
+        drop(state);
+        Ok((input_id, accepted))
+    }
+
     /// Prepare the shared Analyst without opening a recording or Realtime call.
     /// The caller holds the manager lock so Voice and text cannot launch
     /// competing owners. Preparation retains that lock if the caller is
@@ -150,14 +405,30 @@ impl CodexVoiceSessions {
         &self,
         home: &HomeLayout,
         mut state: tokio::sync::OwnedMutexGuard<ManagedState>,
+        start: AnalystStart,
     ) -> Result<(
         tokio::sync::OwnedMutexGuard<ManagedState>,
         Arc<AnalystRuntime>,
     )> {
-        let analyst_settings = cccc_core::codex_voice_settings::load(home)?;
-        let custom_environment = cccc_core::codex_voice_settings::private_environment(home)?;
-        let analyst_runtime =
-            cccc_core::codex_voice_settings::resolve(home, &analyst_settings, &custom_environment)?;
+        let explicit_start = !matches!(start, AnalystStart::Automatic);
+        let (analyst_runtime, fresh_workdir) = match start {
+            AnalystStart::Fresh { workdir, runtime } => (runtime, Some(workdir)),
+            _ => (persistence::analyst_runtime(home)?, None),
+        };
+        if state
+            .analyst
+            .as_ref()
+            .is_some_and(|owner| owner.analyst.holder_gone())
+        {
+            self.set_chet_owner(&mut state, None);
+        }
+        if let Some(owner) = state.analyst.as_ref()
+            && owner.profile_home.is_some()
+            && !owner.matches_launch(analyst_runtime.fingerprint())
+        {
+            return Err(chet_lifecycle::ChetAdmissionGate::RestartRequired.into());
+        }
+        let resuming_from_pause = explicit_start && chet_lifecycle::manually_stopped(home)?;
         let sessions = self.clone();
         let analyst_home = home.clone();
         tokio::spawn(async move {
@@ -175,31 +446,58 @@ impl CodexVoiceSessions {
                 if state
                     .active
                     .as_ref()
-                    .and_then(|session| session.analyst.as_ref())
+                    .and_then(|session| session.analyst())
                     .is_some()
                 {
                     bail!("Stop the active Voice call before replacing its Analyst");
                 }
                 let previous = state.analyst.clone();
                 if let Some(previous) = previous.as_ref()
-                    && previous.analyst.is_busy().await
+                    && previous.analyst.is_busy_for_replacement().await
                 {
                     bail!("Wait for or cancel Chet's current work before replacing its Runtime");
                 }
                 if let Some(previous) = previous.as_ref() {
                     // A disconnected Claude replacement may resume the exact same Agent View job.
                     // Keep the old owner in state until both parts have stopped.
-                    if previous.retire_for_replacement().await.is_err() {
-                        return Err(sessions.replacement_recovery_pending().into());
+                    if explicit_start {
+                        sessions
+                            .retire_chet_owner(&analyst_home, &mut state, false)
+                            .await?;
+                    } else {
+                        if previous.retire_for_replacement(false).await.is_err() {
+                            return Err(sessions.replacement_recovery_pending().into());
+                        }
+                        sessions.set_chet_owner(&mut state, None);
                     }
-                    state.analyst = None;
                 }
-                let analyst = Arc::new(
-                    persistence::launch_analyst(&analyst_home)
-                        .await
-                        .context("launch persistent Voice Analyst")?,
-                );
-                state.analyst = Some(Arc::clone(&analyst));
+                let launched = if let Some(workdir) = fresh_workdir {
+                    persistence::launch_exact(
+                        sessions.daemon_owned.load(Ordering::Acquire),
+                        &analyst_home,
+                        workdir,
+                        analyst_runtime,
+                        None,
+                        "waiting",
+                        String::new(),
+                    )
+                    .await
+                } else {
+                    persistence::launch_for(
+                        &analyst_home,
+                        sessions.daemon_owned.load(Ordering::Acquire),
+                    )
+                    .await
+                };
+                if let Err(error) = &launched {
+                    sessions.offer_fresh_start(
+                        &mut state,
+                        failed_resume(error),
+                        resuming_from_pause,
+                    );
+                }
+                let analyst = Arc::new(launched.context("launch persistent Voice Analyst")?);
+                sessions.set_chet_owner(&mut state, Some(Arc::clone(&analyst)));
                 analyst.start_monitor(
                     analyst_home.clone(),
                     Arc::clone(&sessions.chet_history_write_failed),
@@ -209,23 +507,33 @@ impl CodexVoiceSessions {
                     &analyst,
                     analyst.analyst.tui_ready() || analyst.analyst.structured_only(),
                 ) {
-                    if analyst.retire_for_replacement().await.is_err() {
+                    if explicit_start {
+                        sessions
+                            .retire_chet_owner(&analyst_home, &mut state, false)
+                            .await?;
+                    } else if analyst.retire_for_replacement(false).await.is_err() {
                         return Err(sessions.replacement_recovery_pending().into());
                     }
-                    state.analyst = None;
+                    sessions.set_chet_owner(&mut state, None);
                     return Err(error.context("persist replacement Voice Analyst receipt"));
+                }
+                // Give the replacement owner the same observations made
+                // while the Group work waited. A paused inbox is not blocking it.
+                state
+                    .group_waits
+                    .retain(|entry| entry.wait.strong_count() > 0);
+                for (input_id, wait) in state
+                    .group_waits
+                    .iter()
+                    .filter_map(|entry| entry.wait.upgrade().map(|w| (entry.input_id, w)))
+                {
+                    if resuming_from_pause {
+                        wait.observe_idle(tokio::time::Instant::now());
+                    }
+                    analyst.analyst.observe_held_wait(input_id, &wait).await?;
                 }
                 analyst
             };
-            // Register sources that arrived together while Chet was stopped,
-            // before a private input can acquire this owner.
-            for wait in state
-                .cold_group_waits
-                .drain(..)
-                .filter_map(|wait| wait.upgrade())
-            {
-                analyst.analyst.observe_group_wait(&wait).await;
-            }
             Ok::<_, anyhow::Error>((state, analyst))
         })
         .await
@@ -240,94 +548,66 @@ impl CodexVoiceSessions {
         home: &HomeLayout,
         id: uuid::Uuid,
         request: &cccc_core::chet_history::TextRequest,
+        epoch: u64,
     ) -> std::result::Result<(), ChetSubmitError> {
-        self.submit_chet_input_with_origin(home, id, request, None)
+        let PreparedChet { state, analyst } = self
+            .prepare_chet_for_admission(home, Some(epoch))
+            .await?
+            .ok_or(ChetSubmitError::NotStarted)?;
+        self.submit_chet_input_with_origin(state, analyst, home, id, request, None)
             .await
     }
 
-    /// `wait` ends the wait of a Group input the host could not yet hand
-    /// over; see [`Self::chet_group_wait_expired`].
+    /// Admit a claimed Group input through its prepared owner. Return that
+    /// lifecycle for the worker to settle the input's wait, if it expires.
     pub(crate) async fn submit_chet_group_input(
         &self,
+        prepared: PreparedChet,
         home: &HomeLayout,
         id: uuid::Uuid,
-        source: &cccc_contracts::chet::GroupInput,
         request: &cccc_core::chet_history::TextRequest,
-        wait: &cccc_daemon::experimental_codex_voice::GroupWaitDeadline,
-    ) -> std::result::Result<(), ChetSubmitError> {
-        self.submit_chet_input_with_origin(home, id, request, Some((source, wait)))
-            .await
+        source: (&cccc_contracts::chet::GroupInput, &GroupWaitDeadline),
+    ) -> std::result::Result<Arc<CodexVoiceAnalyst>, ChetSubmitError> {
+        let PreparedChet { state, analyst } = prepared;
+        let owner = analyst.analyst();
+        self.submit_chet_input_with_origin(state, analyst, home, id, request, Some(source))
+            .await?;
+        Ok(owner)
     }
 
     /// Lets a running Chet note whether this Group message's wait runs out
     /// while a private input holds its inbox. Never starts Chet. It waits for
     /// a busy owner: a missed registration cannot be made up later.
-    pub(crate) async fn observe_chet_group_wait(&self, wait: &Arc<GroupWaitDeadline>) {
+    pub(crate) async fn observe_chet_group_wait(
+        &self,
+        input_id: uuid::Uuid,
+        group_id: &str,
+        wait: &Arc<GroupWaitDeadline>,
+    ) {
         let mut state = self.state.lock().await;
-        let Some(analyst) = state.analyst.clone() else {
-            state
-                .cold_group_waits
-                .retain(|source| source.strong_count() > 0);
-            state.cold_group_waits.push(Arc::downgrade(wait));
-            return;
-        };
-        drop(state);
-        analyst.analyst.observe_group_wait(wait).await;
-    }
-
-    /// Whether the running Chet holds this Group input unsent past its
-    /// deadline. It stays queued, and is never sent, until the expiry is
-    /// recorded and confirmed. A busy owner reads as not yet expired.
-    pub(crate) async fn chet_group_wait_expired(&self, id: uuid::Uuid) -> bool {
-        let Some(analyst) = self.current_analyst() else {
-            return false;
-        };
-        analyst
-            .analyst
-            .group_wait_expired(&format!("chet-group:{id}"))
-            .await
-    }
-
-    /// Call only once the daemon has recorded the expiry. Returns false when
-    /// the owner is busy, so the caller tries again.
-    pub(crate) async fn confirm_chet_group_wait_expiry(&self, id: uuid::Uuid) -> bool {
-        let Ok(state) = self.state.try_lock() else {
-            return false;
-        };
-        let analyst = state.analyst.clone();
-        drop(state);
-        if let Some(analyst) = analyst {
-            analyst
+        state
+            .group_waits
+            .retain(|entry| entry.wait.strong_count() > 0);
+        state.group_waits.push(ChetGroupWait {
+            input_id,
+            group_id: group_id.to_owned(),
+            wait: Arc::downgrade(wait),
+        });
+        if let Some(analyst) = &state.analyst
+            && analyst
                 .analyst
-                .confirm_group_wait_expiry(&format!("chet-group:{id}"))
-                .await;
+                .observe_held_wait(input_id, wait)
+                .await
+                .is_err()
+        {
+            self.mark_chet_history_write_failed();
         }
-        true
-    }
-
-    /// Lets go of an expired Group input whose history already holds another
-    /// outcome. Returns false when the owner is busy, so the caller tries again.
-    pub(crate) async fn release_chet_group_wait_unconfirmed(&self, id: uuid::Uuid) -> bool {
-        let Ok(state) = self.state.try_lock() else {
-            return false;
-        };
-        let analyst = state.analyst.clone();
-        drop(state);
-        if let Some(analyst) = analyst {
-            analyst
-                .analyst
-                .release_group_wait_unconfirmed(&format!("chet-group:{id}"))
-                .await;
-        }
-        true
-    }
-
-    fn current_analyst(&self) -> Option<Arc<AnalystRuntime>> {
-        self.state.try_lock().ok()?.analyst.clone()
     }
 
     async fn submit_chet_input_with_origin(
         &self,
+        state: tokio::sync::OwnedMutexGuard<ManagedState>,
+        analyst: Arc<AnalystRuntime>,
         home: &HomeLayout,
         id: uuid::Uuid,
         request: &cccc_core::chet_history::TextRequest,
@@ -339,18 +619,6 @@ impl CodexVoiceSessions {
         let group_input = group.map(|(source, _)| source);
         use cccc_daemon::experimental_codex_voice::VoiceDelegationAdmission;
 
-        self.ensure_open()
-            .map_err(|_| ChetSubmitError::NotStarted)?;
-        let epoch = self.chet_admission_epoch.load(Ordering::Acquire);
-        let state = Arc::clone(&self.state).lock_owned().await;
-        self.ensure_open()
-            .map_err(|_| ChetSubmitError::NotStarted)?;
-        // An admission ahead of this one ended in doubt while this input
-        // waited. It belongs to that batch and is not handed to a new Chet.
-        if self.chet_admission_epoch.load(Ordering::Acquire) != epoch {
-            return Err(ChetSubmitError::NotStarted);
-        }
-        let (state, analyst) = self.prepare_chet_locked(home, state).await?;
         self.ensure_open()
             .map_err(|_| ChetSubmitError::NotStarted)?;
         let input = if let Some(context) = request.context.as_ref() {
@@ -396,10 +664,10 @@ impl CodexVoiceSessions {
         } else {
             format!("chet-input:{id}")
         };
-        let admission = if let Some((_, wait)) = group {
+        let admission = if let Some((source, wait)) = group {
             analyst
                 .analyst
-                .submit_group_input_until(&correlation_id, &input, wait)
+                .submit_group_source_until(&correlation_id, &source.group_id, &input, wait)
                 .await
         } else {
             analyst
@@ -416,18 +684,20 @@ impl CodexVoiceSessions {
             }
             return Err(ChetSubmitError::Unconfirmed);
         };
-        drop(state);
         if let VoiceDelegationAdmission::NativeInput {
             delegation_id,
             text,
         } = admission
         {
-            let delivered = analyst.submit_native_voice_input(&text).await;
+            let delivered = analyst
+                .submit_native_voice_input(&delegation_id, &text)
+                .await;
             if !matches!(delivered, Ok(true)) {
                 let _ = analyst.analyst.reject_native_input(&delegation_id).await;
                 return Err(ChetSubmitError::Unconfirmed);
             }
         }
+        drop(state);
         if let Some(source) = voice_source {
             let owned_home = home.clone();
             let generation = analyst.analyst.generation().to_owned();
@@ -452,39 +722,69 @@ impl CodexVoiceSessions {
     pub(crate) async fn prepare_chet_for_group_input(
         &self,
         home: &HomeLayout,
-    ) -> std::result::Result<(), ChetSubmitError> {
+    ) -> std::result::Result<Option<PreparedChet>, ChetSubmitError> {
+        self.prepare_chet_for_admission(home, None).await
+    }
+
+    async fn prepare_chet_for_admission(
+        &self,
+        home: &HomeLayout,
+        epoch: Option<u64>,
+    ) -> std::result::Result<Option<PreparedChet>, ChetSubmitError> {
         self.ensure_open()
             .map_err(|_| ChetSubmitError::NotStarted)?;
         let state = Arc::clone(&self.state).lock_owned().await;
         self.ensure_open()
             .map_err(|_| ChetSubmitError::NotStarted)?;
-        let (_state, _) = self.prepare_chet_locked(home, state).await?;
+        // A private input waiting on a retired owner cannot arrive at its replacement.
+        if epoch.is_some_and(|expected| expected != self.chet_epoch()) {
+            return Err(ChetSubmitError::NotStarted);
+        }
+        if chet_lifecycle::manually_stopped(home).map_err(|_| ChetSubmitError::NotStarted)?
+            || state
+                .analyst
+                .as_ref()
+                .is_some_and(|owner| owner.restart_required())
+        {
+            return Ok(None);
+        }
+        let (state, analyst) = self
+            .prepare_chet_locked(home, state, AnalystStart::Automatic)
+            .await
+            .map_err(|_| ChetSubmitError::NotStarted)?;
         self.ensure_open()
             .map_err(|_| ChetSubmitError::NotStarted)?;
-        Ok(())
+        if analyst.restart_required() {
+            return Ok(None);
+        }
+        Ok(Some(PreparedChet { state, analyst }))
     }
 
     /// Starts or reuses Chet's assistant. A failed start whose cause CCCC
     /// recognizes stays in the Chet status until Chet runs; free provider text
     /// never reaches it.
-    async fn prepare_chet_locked(
+    pub(super) async fn prepare_chet_locked(
         &self,
         home: &HomeLayout,
         state: tokio::sync::OwnedMutexGuard<ManagedState>,
+        start: AnalystStart,
     ) -> std::result::Result<
         (
             tokio::sync::OwnedMutexGuard<ManagedState>,
             Arc<AnalystRuntime>,
         ),
-        ChetSubmitError,
+        RealtimeChetSubmitError,
     > {
         let attempted_runtime = Self::saved_analyst_runtime(home);
         // While Claude's own prompt waits for the user, Chet is not started again and its
         // start problem stays reported. An answer Claude records closes the prompt.
         if state.analyst.is_none() && self.chet_confirmation.blocks_start() {
-            return Err(ChetSubmitError::NotStarted);
+            return Err(RealtimeChetSubmitError::NotStarted {
+                reason: "claude_workspace_untrusted",
+                error: anyhow::anyhow!("Claude's workspace confirmation is waiting for the user"),
+            });
         }
-        match self.prepare_analyst_locked(home, state).await {
+        match self.prepare_analyst_locked(home, state, start).await {
             Ok((state, analyst)) => {
                 *self
                     .chet_start_problem
@@ -494,14 +794,40 @@ impl CodexVoiceSessions {
                 Ok((state, analyst))
             }
             Err(error) => {
+                if let Some(gate) = error.downcast_ref::<chet_lifecycle::ChetAdmissionGate>() {
+                    return Err(RealtimeChetSubmitError::NotStarted {
+                        reason: gate.code(),
+                        error,
+                    });
+                }
+                let problem = chet_start_problem(&error);
+                let reason = match problem
+                    .as_ref()
+                    .and_then(|problem| problem["code"].as_str())
+                {
+                    None => "voice_relay_closed",
+                    Some("claude_workspace_untrusted") => "claude_workspace_untrusted",
+                    Some("hermes_setup_required") => "hermes_setup_required",
+                    Some("start_timeout") => "codex_voice_analyst_start_timeout",
+                    Some(cccc_contracts::RetiredRuntime::CODE) => {
+                        cccc_contracts::RetiredRuntime::CODE
+                    }
+                    Some(code) => error
+                        .downcast_ref::<HermesLaunchFailure>()
+                        .map(|reason| reason.code())
+                        .or_else(|| {
+                            AcpAuthenticationRequired::from_code(code).map(|reason| reason.code())
+                        })
+                        .unwrap_or("codex_voice_analyst_start_failed"),
+                };
                 if attempted_runtime == Some(cccc_contracts::ActorRuntime::Claude)
                     && let Ok(workspace) = cccc_core::codex_voice_settings::workdir(home)
                 {
                     self.chet_confirmation.open_for(&error, &workspace);
                 }
-                self.record_chet_start_problem(home, attempted_runtime, chet_start_problem(&error))
+                self.record_chet_start_problem(home, attempted_runtime, problem)
                     .await;
-                Err(ChetSubmitError::NotStarted)
+                Err(RealtimeChetSubmitError::NotStarted { reason, error })
             }
         }
     }
@@ -556,7 +882,7 @@ impl CodexVoiceSessions {
                 state.analyst.clone(),
             )
         };
-        let analyst = if let Some(analyst) = analyst {
+        let analyst = if let Some(analyst) = analyst.filter(|a| !a.analyst.holder_gone()) {
             let busy = analyst.analyst.is_busy().await;
             Some(with_authoritative_busy(analyst.info(), busy))
         } else {
@@ -590,6 +916,11 @@ impl CodexVoiceSessions {
     }
 
     pub(crate) async fn chet_status(&self) -> serde_json::Value {
+        let state = self.state.try_lock().ok();
+        self.chet_status_locked(state.as_deref())
+    }
+
+    pub(super) fn chet_status_locked(&self, state: Option<&ManagedState>) -> serde_json::Value {
         let mut preparing: Vec<_> = self
             .chet_preparing
             .lock()
@@ -598,14 +929,18 @@ impl CodexVoiceSessions {
             .copied()
             .collect();
         preparing.sort_unstable();
-        let host_failure = self.chet_history_write_failed.load(Ordering::Acquire);
+        let host_failure = self.chet_history_write_failed.load(Ordering::Acquire)
+            || state
+                .as_ref()
+                .and_then(|s| s.analyst.as_ref())
+                .is_some_and(|a| a.analyst.history_failed());
         let start_problem = self
             .chet_start_problem
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
         let confirmation = self.chet_confirmation.generation();
-        let Ok(state) = self.state.try_lock() else {
+        let Some(state) = state else {
             return serde_json::json!({"generation":null,"preparing":preparing,"queued":[],
                                       "working":[],"history_write_failed":host_failure,
                                       "start_problem":start_problem,"owner_busy":true,
@@ -621,32 +956,42 @@ impl CodexVoiceSessions {
         }
         let mut queued = Vec::new();
         let mut working = Vec::new();
-        let generation = if let Some(analyst) = &state.analyst {
-            let Some((pending_ids, working_ids)) = analyst.analyst.try_in_flight() else {
-                return serde_json::json!({"generation":analyst.analyst.generation(),
+        let generation =
+            if let Some(analyst) = state.analyst.as_ref().filter(|a| !a.analyst.holder_gone()) {
+                let Some((pending_ids, working_ids)) = analyst.analyst.try_in_flight() else {
+                    return serde_json::json!({"generation":analyst.analyst.generation(),
                                           "preparing":preparing,"queued":[],"working":[],
                                           "history_write_failed":host_failure,
                                           "start_problem":null,"owner_busy":true,
                                           "confirmation_terminal":false,
                                           "confirmation_generation":null});
+                };
+                let mut voice = analyst.analyst.voice_map();
+                voice.extend(
+                    analyst
+                        .chet_voice
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .iter()
+                        .map(|(k, v)| (k.clone(), *v)),
+                );
+                let live = analyst
+                    .chet_live
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                (queued, working) =
+                    chet_events::in_flight_status(&live, &voice, &pending_ids, &working_ids);
+                Some(analyst.analyst.generation().to_owned())
+            } else {
+                None
             };
-            let voice = analyst
-                .chet_voice
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let live = analyst
-                .chet_live
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            (queued, working) =
-                chet_events::in_flight_status(&live, &voice, &pending_ids, &working_ids);
-            Some(analyst.analyst.generation().to_owned())
-        } else {
-            None
-        };
         // A failed history write is recorded before its live entry is removed.
         // Read the flag after the live snapshot so this response cannot miss both.
-        let host_failure = self.chet_history_write_failed.load(Ordering::Acquire);
+        let host_failure = self.chet_history_write_failed.load(Ordering::Acquire)
+            || state
+                .analyst
+                .as_ref()
+                .is_some_and(|a| a.analyst.history_failed());
         serde_json::json!({"generation":generation,"preparing":preparing,"queued":queued,
                            "working":working,"history_write_failed":host_failure,
                            "start_problem":if generation.is_some() { serde_json::Value::Null } else { start_problem.unwrap_or(serde_json::Value::Null) },
@@ -673,7 +1018,7 @@ impl CodexVoiceSessions {
     ) -> Result<Arc<AnalystRuntime>> {
         let analyst = self.require_analyst(analyst_generation).await?;
         if !analyst.analyst.tui_ready() {
-            bail!("Chet's activity terminal becomes available after its first task begins");
+            bail!("Chet's current session has no native terminal");
         }
         Ok(analyst)
     }
@@ -794,9 +1139,8 @@ impl CodexVoiceSessions {
                                 session.call.generation() == generation
                                     && session.info().connected
                                     && session
-                                        .analyst
-                                        .as_ref()
-                                        .is_some_and(|current| Arc::ptr_eq(current, &analyst))
+                                        .analyst()
+                                        .is_some_and(|current| Arc::ptr_eq(&current, &analyst))
                             })
                             .ok_or_else(|| {
                                 anyhow!(
@@ -807,6 +1151,7 @@ impl CodexVoiceSessions {
                 } else {
                     None
                 };
+                analyst.require_current_profile()?;
                 let id = format!("manual-input:{input_id}");
                 let text = text.trim();
                 let newly_registered = analyst
@@ -816,7 +1161,11 @@ impl CodexVoiceSessions {
                     let input = call
                         .and_then(|session| session.call.application_context())
                         .map_or_else(|| text.to_owned(), |context| context.analyst_input(text));
-                    if let Err(error) = analyst.analyst.submit_input(&id, &input).await {
+                    if let Err(error) = analyst
+                        .analyst
+                        .submit_manual_input(&id, text, call_generation, &input)
+                        .await
+                    {
                         analyst.remove_unadmitted_manual_task(&id);
                         return Err(error);
                     }
@@ -845,6 +1194,15 @@ pub(crate) struct ChetPreparation {
     id: uuid::Uuid,
 }
 
+fn reusable_start(session: &Arc<ActiveSession>) -> StartOutcome {
+    StartOutcome::Started(StartedSession {
+        session: Arc::clone(session),
+        answer_sdp: session.answer_sdp.clone(),
+        provider_connection: session.provider_connection.clone(),
+        newly_created: false,
+    })
+}
+
 impl Drop for ChetPreparation {
     fn drop(&mut self) {
         self.pending
@@ -865,17 +1223,46 @@ fn with_authoritative_busy(mut info: AnalystInfo, busy: bool) -> AnalystInfo {
     info
 }
 
+/// An empty Codex offer asks this process to hold the WebRTC connection itself.
 async fn create_realtime_answer_with_heartbeat(
     call: &Arc<CodexVoiceCall>,
     realtime: &RealtimeCallConfig,
     offer_sdp: &str,
-) -> Result<(String, Option<GrokRealtimeConnection>)> {
+    instructions: Option<&str>,
+) -> Result<(
+    String,
+    Option<GrokRealtimeConnection>,
+    Option<Arc<bridge::Bridge>>,
+)> {
     let generation = call.generation().to_owned();
     let answer = async {
         if realtime.provider == cccc_contracts::codex_voice::VoiceProvider::Grok {
-            Ok((String::new(), Some(create_grok_connection(realtime).await?)))
+            Ok((
+                String::new(),
+                Some(create_grok_connection(realtime).await?),
+                None,
+            ))
+        } else if offer_sdp.is_empty() {
+            let offer = bridge::Offer::new()?;
+            let answer =
+                create_realtime_answer_with_instructions(realtime, offer.sdp(), instructions)
+                    .await?;
+            let local = reqwest::Url::parse(&realtime.base_url)
+                .is_ok_and(|url| cccc_core::local_network::is_loopback_url(&url));
+            let bridge = offer.connect(&answer, local, |server| {
+                if local {
+                    crate::proxy_tunnel::Route::Direct
+                } else {
+                    crate::proxy_tunnel::Route::for_target(&server.ip().to_string(), server.port())
+                }
+            })?;
+            Ok((String::new(), None, Some(bridge)))
         } else {
-            Ok::<_, anyhow::Error>((create_realtime_answer(realtime, offer_sdp).await?, None))
+            Ok::<_, anyhow::Error>((
+                create_realtime_answer_with_instructions(realtime, offer_sdp, instructions).await?,
+                None,
+                None,
+            ))
         }
     };
     tokio::pin!(answer);
@@ -897,6 +1284,20 @@ async fn create_realtime_answer_with_heartbeat(
     }
 }
 
+/// Authentication, setup and other recognized problems have their own
+/// remedies. Only a failed controlled launch with a matching saved target
+/// can offer recovery by starting a new session.
+fn failed_resume(error: &anyhow::Error) -> Option<&persistence::ControlledResume> {
+    let attempt = error.downcast_ref::<persistence::ControlledResume>()?;
+    if error.is::<chet_lifecycle::ChetAdmissionGate>() {
+        return None;
+    }
+    match chet_start_problem(error)?["code"].as_str()? {
+        "start_failed" | "hermes_start_failed" => Some(attempt),
+        _ => None,
+    }
+}
+
 /// The part of a failed Chet start that is safe and useful to show: a cause
 /// CCCC recognizes by type (never raw provider text or paths). Gate errors
 /// such as restarts or pending process recovery have their own controls and
@@ -908,7 +1309,16 @@ fn chet_start_problem(error: &anyhow::Error) -> Option<serde_json::Value> {
     {
         return None;
     }
+    if let Some(problem) = error.downcast_ref::<HermesLaunchFailure>() {
+        return Some(serde_json::json!({"code": problem.code()}));
+    }
     if let Some(workspace) = error.chain().find_map(|cause| {
+        use cccc_daemon::session_owner::chet::LaunchRejection;
+        if let Some(LaunchRejection::UntrustedWorkspace(path)) =
+            cause.downcast_ref::<LaunchRejection>()
+        {
+            return Some(path.as_path());
+        }
         let io = cause.downcast_ref::<std::io::Error>()?;
         cccc_daemon::experimental_codex_voice::untrusted_claude_workspace(io)
     }) {

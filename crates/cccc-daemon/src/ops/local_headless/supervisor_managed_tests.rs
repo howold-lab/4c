@@ -46,6 +46,7 @@ fn managed_launch_preserves_errors_and_reports_task_failure() {
 
 #[cfg(unix)]
 mod structured_admission {
+    use crate::ops::local_headless::gateway_fixture::GatewayFixture;
     use crate::ops::{actor_delivery, local_headless, runtime_delivery};
     use cccc_contracts::{Actor, ActorRuntime, Event, RuntimeMode};
     use cccc_core::{GroupDoc, GroupStore, HomeLayout};
@@ -62,6 +63,7 @@ mod structured_admission {
         temp: tempfile::TempDir,
         home: HomeLayout,
         group: GroupDoc,
+        _gateway: Option<GatewayFixture>,
     }
 
     impl Fixture {
@@ -116,6 +118,7 @@ mod structured_admission {
                 ActorRuntime::Qoder => "qoder",
                 ActorRuntime::Vibe => "vibe-acp",
                 ActorRuntime::Copilot => "copilot",
+                ActorRuntime::Auggie => "auggie",
                 ActorRuntime::Droid => "droid",
                 _ => "kiro-cli",
             });
@@ -154,9 +157,26 @@ mod structured_admission {
                         .into_owned(),
                 ),
             ]);
+            let gateway = if runtime == ActorRuntime::Hermes && mode == RuntimeMode::Default {
+                let gateway = GatewayFixture::start(temp.path().to_path_buf());
+                actor
+                    .env
+                    .insert("CCCC_GATEWAY_FIXTURE_PORT".into(), gateway.port.to_string());
+                Some(gateway)
+            } else {
+                None
+            };
             group.actors.push(actor.clone());
             store.save(&group).expect("save actor");
-            (Self { temp, home, group }, actor)
+            (
+                Self {
+                    temp,
+                    home,
+                    group,
+                    _gateway: gateway,
+                },
+                actor,
+            )
         }
 
         fn put_launcher_on_path(&mut self, actor: &mut Actor) {
@@ -233,6 +253,11 @@ mod structured_admission {
                 .state_dir(&self.group.group_id)
                 .expect("state")
                 .join("headless/events.jsonl");
+            // Polling can overlap an append. Take the writer's lock in shared
+            // mode so an incomplete event cannot look like corrupt JSON.
+            let lock =
+                std::fs::File::open(path.with_file_name("events.lock")).expect("journal lock");
+            fs2::FileExt::lock_shared(&lock).expect("read journal under lock");
             std::fs::read_to_string(path)
                 .expect("headless journal")
                 .lines()
@@ -312,12 +337,12 @@ mod structured_admission {
         ) {
             return;
         }
-        let upgrades: [(&[&str], bool, bool); 3] = [
-            (&[], false, true),
-            (&["kimi", "--auto"], false, false),
-            (&[], true, false),
+        let upgrades: [(&[&str], bool, Option<&str>); 3] = [
+            (&[], false, None),
+            (&["kimi", "--auto"], false, Some("resume_settings")),
+            (&[], true, Some("resume_storage")),
         ];
-        for (command, change_home, should_resume) in upgrades {
+        for (command, change_home, refusal) in upgrades {
             let (mut fixture, mut actor) =
                 Fixture::unstarted(ActorRuntime::Kimi, RuntimeMode::Acp, &[]);
             // The v0.4.62 supervisor resolved the empty command to this exact argv.
@@ -341,8 +366,17 @@ mod structured_admission {
             let first = fixture.send("BEFORE_KIMI_UPGRADE");
             fixture.wait(|| fixture.outcome(&first).as_deref() == Some("accepted"));
             control(&fixture, "actor_stop");
-            let old = saved();
+            let mut old = saved();
             assert_eq!(old["attempted"], true);
+            if refusal.is_none() {
+                // Reproduce the v0.4.62 receipt as well as its inherited argv.
+                // Explicit changes below start from a current receipt.
+                let fields = old.as_object_mut().expect("record");
+                for key in ["parts", "model", "runtime_mode"] {
+                    fields.remove(key);
+                }
+                cccc_core::fs::write_json(&receipt, &old).expect("legacy receipt");
+            }
 
             let mut patch = json!({"command":command});
             if change_home {
@@ -364,13 +398,25 @@ mod structured_admission {
             );
             assert!(updated.ok, "{:?}", updated.error);
             let at_restart = fixture.requests().len();
-            control(&fixture, "actor_start");
+            if let Some(reason) = refusal {
+                let refused =
+                    fixture.request("actor_start", json!({"actor_id":actor.id,"by":"user"}));
+                let error = refused.error.expect("refuse before loading the session");
+                assert_eq!(error.code, "resume_settings_changed");
+                assert_eq!(error.details["reason"], reason);
+                assert_eq!(saved(), old);
+                assert_eq!(fixture.requests().len(), at_restart);
+                control(&fixture, "actor_new_session");
+            } else {
+                control(&fixture, "actor_start");
+            }
             fixture.group = GroupStore::new(fixture.home.clone())
                 .expect("store")
                 .load(&group_id)
                 .expect("restarted group");
             let new = saved();
             let current_id = &new["provider_session_id"];
+            let should_resume = refusal.is_none();
             assert_eq!(current_id == &old["provider_session_id"], should_resume);
             assert_ne!(new["identity"], old["identity"]);
             let requests = fixture.requests();
@@ -420,6 +466,15 @@ mod structured_admission {
             ActorRuntime::Vibe,
             "vibe_credentials_required",
             "vibe-acp --setup",
+        );
+    }
+
+    #[test]
+    fn auggie_login_refusal_pauses_delivery_until_the_user_retries() {
+        check_authentication_pause_and_retry(
+            ActorRuntime::Auggie,
+            "auggie_login_required",
+            "auggie auth login",
         );
     }
 
@@ -503,9 +558,8 @@ mod structured_admission {
 
     #[test]
     fn a_grok_sign_in_pause_shows_on_the_member_and_holds_new_messages() {
-        // Grok Build members run a managed session without an ACP mode. The refusal
-        // itself is covered in grok_session; this records the pause it leaves.
-        let (fixture, actor) = Fixture::unstarted(ActorRuntime::Grok, RuntimeMode::Default, &[]);
+        // The Grok ACP refusal itself is covered in grok_session.
+        let (fixture, actor) = Fixture::unstarted(ActorRuntime::Grok, RuntimeMode::Acp, &[]);
         local_headless::pause_authentication(
             &fixture.home,
             &fixture.group.group_id,
@@ -1056,16 +1110,279 @@ mod structured_admission {
                 .count(),
             2
         );
-        assert_eq!(
-            requests
+        assert!(
+            !requests
                 .iter()
-                .filter(|request| request["method"] == "session/prompt"
-                    && request.to_string().contains("AFTER_SETUP"))
-                .count(),
-            1
+                .any(|request| request["method"] == "session/prompt")
+        );
+        let prompt: Value = cccc_core::fs::read_json(&root.join("v3_gateway_prompt.json"))
+            .expect("delivery through Gateway after setup");
+        assert!(
+            prompt["text"]
+                .as_str()
+                .expect("input")
+                .contains("AFTER_SETUP")
         );
         assert_eq!(fixture.setup_runs().len(), 1);
         assert!(!local_headless::confirmation_paused(&group, "worker").expect("pause"));
+    }
+
+    #[test]
+    fn hermes_default_connects_its_gateway_and_terminal_to_the_bootstrapped_session() {
+        let fixture = Fixture::build(ActorRuntime::Hermes, RuntimeMode::Default, &[]);
+        let group = fixture.group.group_id.clone();
+        let state = local_headless::structured_state(&group, "worker").expect("managed Hermes");
+        assert_eq!(state["runner"], "pty");
+        assert_eq!(state["runtime_mode"], "default");
+        let viewer = cccc_runtime::status(&group, "worker").expect("Hermes terminal");
+        assert!(viewer.running);
+        fixture.wait(|| fixture.temp.path().join("v3_viewer_ready").exists());
+        let process: Value = serde_json::from_slice(
+            &std::fs::read(fixture.temp.path().join("v3_viewer_process.json"))
+                .expect("viewer process observation"),
+        )
+        .expect("viewer process record");
+        assert_eq!(
+            process["pid"].as_u64(),
+            Some(u64::from(viewer.pid.expect("viewer pid")))
+        );
+        let args: Vec<String> =
+            serde_json::from_value(process["argv"].clone()).expect("actual viewer arguments");
+        assert!(args.iter().any(|arg| arg == "--tui"), "{args:?}");
+        assert!(!args.iter().any(|arg| arg == "--yolo"), "{args:?}");
+        let resume = args
+            .iter()
+            .position(|arg| arg == "--resume")
+            .expect("the terminal resumes the member session");
+
+        let event = fixture.send("THROUGH_GATEWAY");
+        fixture.wait(|| fixture.outcome(&event).as_deref() == Some("accepted"));
+        let prompt: Value =
+            cccc_core::fs::read_json(&fixture.temp.path().join("v3_gateway_prompt.json"))
+                .expect("delivered through Gateway");
+        assert_eq!(args[resume + 1], prompt["session_id"].as_str().expect("id"));
+        assert!(
+            prompt["text"]
+                .as_str()
+                .expect("input")
+                .contains("THROUGH_GATEWAY")
+        );
+        assert!(
+            !fixture
+                .requests()
+                .iter()
+                .any(|request| request["method"] == "session/prompt")
+        );
+        fixture.wait(|| {
+            fixture
+                .journal()
+                .iter()
+                .any(|row| row["type"] == "headless.turn.completed")
+        });
+        let journal = fixture.journal();
+        assert_eq!(
+            journal
+                .iter()
+                .filter(|row| row["type"] == "headless.turn.started")
+                .count(),
+            1
+        );
+        assert!(
+            !journal
+                .iter()
+                .any(|row| row.to_string().contains("TERMINAL_ONLY"))
+        );
+
+        actor_delivery::shutdown_actor(&group, "worker");
+        local_headless::stop(&group, "worker").expect("stop");
+        assert!(
+            cccc_runtime::status(&group, "worker").map_or(true, |status| !status.running),
+            "stop closes the terminal"
+        );
+        // The Gateway prompt finished; the terminal gets Ctrl+C for any turn
+        // typed there, and CCCC records only that it asked.
+        let journal = fixture.journal();
+        let stopped = journal
+            .iter()
+            .rfind(|item| item["type"] == "headless.session.stopped")
+            .expect("stopped event");
+        assert_eq!(
+            stopped["data"]["interrupt"],
+            serde_json::json!({"terminal":"requested"})
+        );
+    }
+
+    #[test]
+    fn hermes_reports_a_terminal_typed_turn_as_work_without_owning_it() {
+        let fixture = Fixture::build(
+            ActorRuntime::Hermes,
+            RuntimeMode::Default,
+            &["v3_gateway_native_turn"],
+        );
+        let group = fixture.group.group_id.clone();
+        let status = || local_headless::status(&group, "worker").expect("running");
+        let cancellable = || {
+            local_headless::structured_state(&group, "worker").expect("running")["working"]
+                .as_bool()
+                .expect("working")
+        };
+        // Hermes runs a turn typed in its terminal: the member shows as working
+        // and a Mail notice waits, but CCCC owns no task it could cancel.
+        fixture.wait(|| status().status == "working");
+        let working = status();
+        assert!(working.task_id.is_none());
+        assert!(!cancellable(), "a typed turn is not CCCC's to cancel");
+        assert!(!local_headless::ready_for_mail_notice(&group, "worker"));
+
+        std::fs::write(
+            fixture.temp.path().join("v3_gateway_native_turn_release"),
+            "",
+        )
+        .expect("finish the typed turn");
+        fixture.wait(|| status().status == "idle");
+        // Each change carries its own time, so views ordering updates by time
+        // do not keep showing the earlier state.
+        let at = |state: &local_headless::HeadlessStatus| {
+            chrono::DateTime::parse_from_rfc3339(&state.updated_at).expect("status time")
+        };
+        assert!(at(&status()) > at(&working), "{working:?}");
+        assert!(local_headless::ready_for_mail_notice(&group, "worker"));
+        assert!(!cancellable());
+
+        // CCCC submitted nothing and recorded no turn of its own.
+        assert!(
+            !fixture
+                .temp
+                .path()
+                .join("v3_gateway_requests.jsonl")
+                .exists()
+        );
+        assert!(
+            !fixture
+                .journal()
+                .iter()
+                .any(|row| row["type"] == "headless.turn.started")
+        );
+        local_headless::stop(&group, "worker").expect("stop");
+    }
+
+    #[test]
+    fn hermes_permissions_follow_the_owned_execution_and_its_one_time_policy() {
+        for allow_once in [false, true] {
+            let (fixture, mut actor) = Fixture::unstarted(
+                ActorRuntime::Hermes,
+                RuntimeMode::Default,
+                &["v3_gateway_permissions"],
+            );
+            if allow_once {
+                actor.command.push("--yolo".into());
+            }
+            local_headless::start(&fixture.home, &fixture.group, &actor).expect("Hermes");
+            let group = &fixture.group.group_id;
+            let event = fixture.send("ASK_FOR_ONE_APPROVAL");
+            fixture.wait(|| fixture.outcome(&event).as_deref() == Some("accepted"));
+            let log = fixture.temp.path().join("v3_gateway_approvals.jsonl");
+            if !allow_once {
+                let state =
+                    || local_headless::structured_state(group, "worker").expect("Hermes state");
+                fixture.wait(|| {
+                    state()["permissions"]
+                        .as_array()
+                        .is_some_and(|value| !value.is_empty())
+                });
+                assert_eq!(
+                    state()["permissions"],
+                    json!([{
+                        "request_id":"fixture-approval", "kind":"permission", "title":"Fixture action",
+                    }])
+                );
+                assert!(
+                    !log.exists(),
+                    "interactive runs wait for the user to answer"
+                );
+                let state = state();
+                let generation = state["generation"].as_str().expect("generation");
+                local_headless::respond_interaction(
+                    group,
+                    "worker",
+                    generation,
+                    "fixture-approval",
+                    json!({"allow":false}),
+                )
+                .expect("deny this approval");
+            }
+            fixture.wait(|| {
+                fixture
+                    .journal()
+                    .iter()
+                    .any(|row| row["type"] == "headless.turn.completed")
+            });
+            let frames: Vec<Value> = std::fs::read_to_string(log)
+                .expect("approval sent")
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("approval shape"))
+                .collect();
+            assert_eq!(
+                frames.len(),
+                1,
+                "a native turn's approval is never answered by CCCC"
+            );
+            assert_eq!(frames[0]["prompt_id"], "fixture-approval");
+            assert_eq!(frames[0]["execution_generation"], 2);
+            assert_eq!(
+                frames[0]["choice"],
+                if allow_once { "once" } else { "deny" }
+            );
+        }
+    }
+
+    #[test]
+    fn hermes_recovers_an_unanswered_submission_without_replaying_it() {
+        for (fault, confirmed) in [
+            (None, true),
+            (Some("v3_gateway_foreign_receipt"), false),
+            (Some("v3_gateway_stale_receipt"), false),
+        ] {
+            let markers = ["v3_gateway_lose_response"]
+                .into_iter()
+                .chain(fault)
+                .collect::<Vec<_>>();
+            let fixture = Fixture::build(ActorRuntime::Hermes, RuntimeMode::Default, &markers);
+            let event = fixture.send("LOSE_SUBMISSION_RESPONSE");
+            fixture.wait(|| {
+                fixture.outcome(&event).as_deref()
+                    == Some(if confirmed { "accepted" } else { "ambiguous" })
+            });
+            if confirmed {
+                fixture.wait(|| {
+                    fixture
+                        .journal()
+                        .iter()
+                        .any(|row| row["type"] == "headless.turn.completed")
+                });
+            } else {
+                assert!(
+                    fixture
+                        .journal()
+                        .iter()
+                        .any(|row| row["type"] == "headless.control.failed"
+                            && row["data"]["status"] == "unconfirmed")
+                );
+                assert!(
+                    !fixture
+                        .journal()
+                        .iter()
+                        .any(|row| row["type"] == "headless.turn.started")
+                );
+            }
+            assert_eq!(
+                std::fs::read_to_string(fixture.temp.path().join("v3_gateway_requests.jsonl"))
+                    .expect("submitted prompt")
+                    .lines()
+                    .count(),
+                1
+            );
+        }
     }
 
     /// A Hermes that stopped reading leaves the protocol loop blocked on its

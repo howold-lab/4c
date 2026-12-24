@@ -1,14 +1,20 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, AlertTriangle, Lock, Terminal } from "lucide-react";
+import { AlertCircle, AlertTriangle, Lock } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ProcessRecoveryDialog } from "../../../components/modals/ProcessRecoveryDialog";
+import {
+  TerminalActionBar,
+  TerminalHeader,
+} from "../../../components/agentTerminal/TerminalChrome";
+import { getTerminalTheme } from "../../../components/agentTerminal/terminalTheme";
 import { Button } from "../../../components/ui/button";
-import { LcdIcon } from "../../../components/Icons";
+import { EditIcon, LcdIcon, PlusIcon, StopIcon } from "../../../components/Icons";
 import { useUIStore } from "../../../stores/useUIStore";
-import { RUNTIME_INFO } from "../../../types";
+import { structuredVoiceRuntimeLabel } from "../../../features/voice/voiceRuntimeOptions";
 import * as api from "../../../services/api";
 import type { ProcessRecoveryOwner } from "../../../services/api/processRecovery";
 import type { SecretaryRuntimeState } from "../../../services/api/voiceSecretary";
+import type { TerminalInterrupt } from "../../../features/voice/NativeSessionTerminal";
 import { secretaryTaskSubject } from "./secretaryTaskPresentation";
 import { secretaryReadinessIssue } from "../../../features/voice/secretaryReadiness";
 import { classNames } from "../../../utils/classNames";
@@ -23,13 +29,24 @@ const NativeSessionTerminal = lazy(() =>
 );
 
 /** Observes the daemon-owned global session; reads never start model work. */
-export function SecretaryRuntimePanel({ active, isDark }: { active: boolean; isDark: boolean }) {
+export function SecretaryRuntimePanel({
+  active,
+  isDark,
+  onEdit,
+  runtimeSavedRevision = 0,
+}: {
+  active: boolean;
+  isDark: boolean;
+  onEdit?: () => void;
+  runtimeSavedRevision?: number;
+}) {
   const { t } = useTranslation("settings");
   const restricted = useUIStore((s) => s.canAccessGlobalSettings) === false;
   const [state, setState] = useState<SecretaryRuntimeState | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [terminalInterrupt, setTerminalInterrupt] = useState<TerminalInterrupt | null>(null);
   const visit = useRef(0);
   const mutation = useRef<number | null>(null);
   const sequence = useRef(0);
@@ -96,6 +113,15 @@ export function SecretaryRuntimePanel({ active, isDark }: { active: boolean; isD
       window.clearInterval(timer);
     };
   }, [active, load, restricted]);
+  // 编辑运行环境并保存后，允许重新拉起一次新会话，避免保持面板打开时停在 not_started
+  const appliedSavedRevision = useRef(runtimeSavedRevision);
+  useEffect(() => {
+    if (runtimeSavedRevision === appliedSavedRevision.current) return;
+    appliedSavedRevision.current = runtimeSavedRevision;
+    if (!active || restricted) return;
+    startAsked.current = null;
+    void load(visit.current);
+  }, [active, load, restricted, runtimeSavedRevision]);
   const generation = state?.generation || "";
   const buildWebSocketUrl = useCallback(
     (query: string) => api.getSecretaryTerminalWebSocketUrl(generation, query),
@@ -143,13 +169,14 @@ export function SecretaryRuntimePanel({ active, isDark }: { active: boolean; isD
       </section>
     );
   const running = state?.phase === "working" || state?.phase === "starting";
-  const starting = state?.phase === "starting";
   const confirming = Boolean(state?.confirmation_terminal && generation);
   const connected = state?.phase === "ready" || running;
   const showTerminal = Boolean((state?.native_terminal && generation && connected) || confirming);
   const runtime = state?.runtime;
   const readinessIssue = secretaryReadinessIssue(state);
   const diagnostic = error || readinessIssue?.detail || (!readinessIssue && state?.diagnostic);
+  const activeInterrupt =
+    showTerminal && terminalInterrupt?.generation === generation ? terminalInterrupt : null;
 
   const statusTone: "error" | "warning" | "active" | "ready" | "idle" =
     diagnostic || readinessIssue
@@ -179,7 +206,11 @@ export function SecretaryRuntimePanel({ active, isDark }: { active: boolean; isD
       ? t(`voiceSettings.resident.phases.${state.phase}`)
       : t("common:loading");
 
-  const headerSubtitle =
+  const headerName = runtime
+    ? structuredVoiceRuntimeLabel(runtime, "secretary")
+    : t("voiceSettings.resident.title");
+
+  const taskSummary =
     running && state?.task
       ? [
           state.group_title || state.task.target.group_id,
@@ -188,86 +219,72 @@ export function SecretaryRuntimePanel({ active, isDark }: { active: boolean; isD
         ]
           .filter(Boolean)
           .join(" · ")
-      : t(
-          readinessIssue
-            ? readinessIssue.hintKey
-            : state?.manual_turn
-              ? "voiceSettings.resident.manualTurn"
-              : "voiceSettings.resident.sharedHint",
-        );
+      : running && state?.manual_turn
+        ? t("voiceSettings.resident.manualTurn")
+        : "";
+
+  const canCancelTask = Boolean(running && state?.task);
+  const canResetSession = Boolean(!canCancelTask && generation && !confirming);
+  const hasFooterActions = Boolean(canCancelTask || canResetSession || showTerminal || onEdit);
+  const terminalTheme = getTerminalTheme();
 
   return (
-    <section data-secretary-runtime className="flex min-h-0 flex-1 flex-col gap-2.5">
-      {/* 压缩单行状态栏：将主要垂直空间留给下方 PTY 预览区 */}
-      <header className="flex shrink-0 items-center justify-between gap-2.5 rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--color-bg-secondary)] px-3 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+    <section
+      data-secretary-runtime
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+    >
+      <TerminalHeader
+        isDark={isDark}
+        name={headerName}
+        runtime={runtime}
+        status={
           <span
-            aria-hidden="true"
-            data-status-motion={statusTone === "active" ? "working" : undefined}
-            data-status-dot={
-              statusTone === "error"
-                ? "failed"
-                : statusTone === "warning"
-                  ? "attention"
-                  : statusTone === "active" || statusTone === "ready"
-                    ? "active"
-                    : "inactive"
-            }
-            className={classNames("h-2 w-2 shrink-0 rounded-full", statusDotClass)}
-          />
-          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <p
-              role="status"
-              className="shrink-0 text-[13px] font-medium text-[var(--color-text-primary)]"
+            role="status"
+            className="inline-flex min-w-0 items-center gap-1.5 text-[var(--color-text-secondary)]"
+          >
+            <span
+              aria-hidden="true"
+              data-status-motion={statusTone === "active" ? "working" : undefined}
+              data-status-dot={
+                statusTone === "error"
+                  ? "failed"
+                  : statusTone === "warning"
+                    ? "attention"
+                    : statusTone === "active" || statusTone === "ready"
+                      ? "active"
+                      : "inactive"
+              }
+              className={classNames("h-2 w-2 shrink-0 rounded-full", statusDotClass)}
+            />
+            <span className="truncate">{statusLabel}</span>
+          </span>
+        }
+        details={
+          taskSummary ? (
+            <span
+              className="hidden min-w-0 truncate border-l border-[var(--glass-border-subtle)] pl-3 text-xs text-[var(--color-text-secondary)] sm:block"
+              title={taskSummary}
             >
-              {runtime ? `${RUNTIME_INFO[runtime]?.label || runtime} · ` : ""}
-              {statusLabel}
-            </p>
-            <p
-              className="min-w-0 truncate text-xs text-[var(--color-text-muted)]"
-              title={headerSubtitle}
+              {taskSummary}
+            </span>
+          ) : undefined
+        }
+        mobileDetails={
+          taskSummary ? (
+            <span
+              className="mt-0.5 block min-w-0 truncate text-xs text-[var(--color-text-secondary)] sm:hidden"
+              title={taskSummary}
             >
-              {headerSubtitle}
-            </p>
-            {state?.activity && running ? (
-              <span className="min-w-0 truncate text-xs text-[var(--color-text-secondary)]">
-                · {state.activity}
-              </span>
-            ) : null}
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {running && state?.task ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy}
-              onClick={() => void act("cancel")}
-              className="h-7 min-h-7 px-2.5 text-xs"
-            >
-              {t("voiceSettings.cancelTask")}
-            </Button>
-          ) : (
-            generation &&
-            !confirming && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy || running || !connected}
-                onClick={() => void act("reset")}
-                className="h-7 min-h-7 px-2.5 text-xs"
-              >
-                {t("voiceSettings.resident.newSession")}
-              </Button>
-            )
-          )}
-        </div>
-      </header>
+              {taskSummary}
+            </span>
+          ) : undefined
+        }
+      />
 
       {state?.process_recovery_pending ? (
         <div
           data-secretary-process-recovery
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 dark:border-amber-400/30 dark:bg-amber-400/10"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/10 px-4 py-2 sm:px-5 dark:border-amber-400/25 dark:bg-amber-400/10"
         >
           <div className="flex min-w-0 flex-1 items-start gap-2">
             <LcdIcon
@@ -296,7 +313,7 @@ export function SecretaryRuntimePanel({ active, isDark }: { active: boolean; isD
       ) : null}
 
       {diagnostic && (
-        <div className="flex shrink-0 items-start gap-2 rounded-xl border border-rose-500/25 bg-rose-500/8 px-3 py-2 dark:border-rose-400/30 dark:bg-rose-500/12">
+        <div className="flex shrink-0 items-start gap-2 border-b border-rose-500/25 bg-rose-500/8 px-4 py-2 sm:px-5 dark:border-rose-400/30 dark:bg-rose-500/12">
           <LcdIcon
             icon={AlertCircle}
             glyph="square-alert"
@@ -314,37 +331,37 @@ export function SecretaryRuntimePanel({ active, isDark }: { active: boolean; isD
         </div>
       )}
 
-      {showTerminal ? (
-        <div
-          className={classNames(
-            "flex min-h-[16rem] flex-1 flex-col overflow-hidden rounded-xl border shadow-sm",
-            confirming
-              ? "border-amber-500/45 dark:border-amber-400/40"
-              : "border-[var(--glass-border-subtle)]",
-          )}
-        >
-          {confirming ? (
-            <div className="flex shrink-0 items-start gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-2 dark:border-amber-400/25 dark:bg-amber-400/12">
-              <LcdIcon
-                icon={AlertTriangle}
-                glyph="warning-diamond"
-                size={14}
-                aria-hidden="true"
-                className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-300"
-              />
-              <p
-                data-secretary-confirmation
-                data-status-tone="warning"
-                className="min-w-0 flex-1 break-words text-xs leading-5 text-amber-800 dark:text-amber-200"
-              >
-                {t("voiceSettings.resident.confirmationHint")}
-              </p>
-            </div>
-          ) : null}
+      {confirming ? (
+        <div className="flex shrink-0 items-start gap-2 border-b border-amber-500/25 bg-amber-500/10 px-4 py-2 sm:px-5 dark:border-amber-400/25 dark:bg-amber-400/12">
+          <LcdIcon
+            icon={AlertTriangle}
+            glyph="warning-diamond"
+            size={14}
+            aria-hidden="true"
+            className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-300"
+          />
+          <p
+            data-secretary-confirmation
+            data-status-tone="warning"
+            className="min-w-0 flex-1 break-words text-xs leading-5 text-amber-800 dark:text-amber-200"
+          >
+            {t("voiceSettings.resident.confirmationHint")}
+          </p>
+        </div>
+      ) : null}
+
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {showTerminal ? (
           <div className="min-h-0 flex-1" data-secretary-native-terminal>
             <Suspense
               fallback={
-                <div className="flex h-full items-center justify-center bg-[#111214] text-xs text-slate-400">
+                <div
+                  className="flex h-full items-center justify-center text-xs"
+                  style={{
+                    backgroundColor: terminalTheme.background,
+                    color: terminalTheme.brightBlack,
+                  }}
+                >
                   {t("common:loading")}
                 </div>
               }
@@ -355,6 +372,7 @@ export function SecretaryRuntimePanel({ active, isDark }: { active: boolean; isD
                 runtime={runtime || ""}
                 isVisible={active}
                 buildWebSocketUrl={buildWebSocketUrl}
+                onInterruptChange={setTerminalInterrupt}
                 lifecycleHint={t(
                   confirming
                     ? "voiceSettings.resident.confirmationHint"
@@ -365,47 +383,103 @@ export function SecretaryRuntimePanel({ active, isDark }: { active: boolean; isD
               />
             </Suspense>
           </div>
-        </div>
-      ) : (
-        <div
-          data-secretary-runtime-output
-          className={classNames(
-            "flex min-h-[14rem] flex-1 flex-col overflow-y-auto rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--color-bg-secondary)] p-4 scrollbar-subtle",
-            !state?.progress && "items-center justify-center text-center",
-          )}
-        >
-          {state?.progress ? (
-            <pre
-              className={classNames(
-                "whitespace-pre-wrap break-words font-sans text-sm leading-6",
-                isDark ? "text-slate-200" : "text-slate-700",
-              )}
-            >
-              {state.progress}
-            </pre>
-          ) : (
-            <div className="flex max-w-md flex-col items-center gap-2.5">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--color-bg-tertiary)] text-[var(--color-text-secondary)]">
-                <LcdIcon
-                  icon={Terminal}
-                  glyph="terminal"
-                  size={18}
+        ) : (
+          <div
+            data-secretary-runtime-output
+            className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5 font-mono text-[13px] leading-6 scrollbar-subtle sm:px-5"
+            style={{ backgroundColor: terminalTheme.background, color: terminalTheme.foreground }}
+          >
+            {state?.activity ? (
+              <p
+                data-secretary-runtime-activity
+                className="mb-2 flex items-center gap-2 text-xs leading-5"
+                style={{ color: terminalTheme.brightBlack }}
+              >
+                <span
                   aria-hidden="true"
-                  className={starting ? "animate-pulse text-[var(--color-accent-primary)]" : ""}
+                  className={classNames(
+                    "h-1.5 w-1.5 shrink-0 rounded-full",
+                    running ? "animate-pulse bg-emerald-400" : "bg-slate-500",
+                  )}
                 />
-              </div>
-              <p className="text-sm font-medium text-[var(--color-text-primary)]">{statusLabel}</p>
-              <p className="text-xs leading-5 text-[var(--color-text-muted)]">
+                <span className="min-w-0 break-words">{state.activity}</span>
+              </p>
+            ) : null}
+            {state?.progress ? (
+              <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-6">
+                {state.progress}
+              </pre>
+            ) : !state?.activity ? (
+              <p className="text-xs leading-5" style={{ color: terminalTheme.brightBlack }}>
                 {t(
-                  state?.phase === "not_started"
-                    ? "voiceSettings.resident.notStartedHint"
-                    : "voiceSettings.resident.outputHint",
+                  readinessIssue?.hintKey ??
+                    (state?.phase === "not_started"
+                      ? "voiceSettings.resident.notStartedHint"
+                      : "voiceSettings.resident.outputHint"),
                 )}
               </p>
-            </div>
-          )}
-        </div>
-      )}
+            ) : null}
+          </div>
+        )}
+      </div>
+
+      {hasFooterActions ? (
+        <TerminalActionBar>
+          {canCancelTask ? (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void act("cancel")}
+              data-lcd-key
+              className="flex-shrink-0"
+            >
+              <StopIcon size={16} />
+              {t("voiceSettings.cancelTask")}
+            </Button>
+          ) : canResetSession ? (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy || running || !connected}
+              onClick={() => void act("reset")}
+              data-lcd-key
+              className="flex-shrink-0"
+            >
+              <PlusIcon size={16} />
+              {t("voiceSettings.resident.newSession")}
+            </Button>
+          ) : null}
+          {showTerminal ? (
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={!activeInterrupt || busy}
+              onClick={() => activeInterrupt?.sendInterrupt()}
+              data-lcd-key
+              className="flex-shrink-0"
+              title={t("actors:sendInterruptTitle")}
+              aria-label={t("actors:sendInterruptLabel")}
+            >
+              ⌃C
+            </Button>
+          ) : null}
+          {onEdit ? (
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy}
+              onClick={onEdit}
+              data-lcd-key
+              className="flex-shrink-0"
+            >
+              <EditIcon size={16} />
+              {t("common:edit")}
+            </Button>
+          ) : null}
+        </TerminalActionBar>
+      ) : null}
+
       <ProcessRecoveryDialog
         isOpen={recoveryOpen}
         owners={DAEMON_RECORDS}

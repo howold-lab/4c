@@ -201,7 +201,7 @@
         },
         "reviewed_body": {
           "type": "object",
-          "description": "For a new local Send to user, use this in place of text to send the scoped UTF-8 file matching the reviewed SHA256.",
+          "description": "Scoped UTF-8 file matching SHA256, instead of text. New local to=user, mode=send. No refs. Send questions separately.",
           "properties": {
             "path": {
               "type": "string"
@@ -217,7 +217,7 @@
         "insight": {
           "type": "string",
           "maxLength": 1200,
-          "description": "A concise, visible, provisional judgment that helps the recipient assess this work beyond the message itself. Required for agent-facing messages in the MCP profile; optional for replies to the human user. Maximum 1200 characters. Include the conclusion, not private reasoning."
+          "description": "Help a teammate see what matters. Where do effort and stakes, actions and results, or question and purpose diverge most? What would fix the cause? Use actual feedback, choices and constraints. Label guesses about future users or uses. Share conclusions only. Required for agent messages via MCP, optional for replies to the user. Max 1200 characters."
         },
         "to": {
           "anyOf": [
@@ -248,6 +248,7 @@
         },
         "refs": {
           "type": "array",
+          "description": "To link a task, use {\"kind\":\"task_ref\",\"task_id\":\"T12\"}.",
           "items": {
             "type": "object"
           }
@@ -323,7 +324,7 @@
         },
         "suggested_user_message": {
           "type": "string",
-          "description": "Optional next message to suggest to the human in the CCCC Web composer when this message is addressed to user. It is not sent automatically and must not be used for approvals, permissions, or decisions."
+          "description": "Only to user. Suggest a draft in the Web composer. Never auto-sent. Do not use for approvals, permissions or decisions."
         },
         "dst_instance_id": {
           "type": "string",
@@ -364,7 +365,7 @@
         "insight": {
           "type": "string",
           "maxLength": 1200,
-          "description": "A concise, visible, provisional judgment that helps the recipient assess this work beyond the message itself. Required for agent-facing messages in the MCP profile; optional for replies to the human user. Maximum 1200 characters. Include the conclusion, not private reasoning."
+          "description": "Help a teammate see what matters. Where do effort and stakes, actions and results, or question and purpose diverge most? What would fix the cause? Use actual feedback, choices and constraints. Label guesses about future users or uses. Share conclusions only. Required for agent messages via MCP, optional for replies to the user. Max 1200 characters."
         },
         "to": {
           "anyOf": [
@@ -436,6 +437,7 @@
         },
         "refs": {
           "type": "array",
+          "description": "To link a task, use {\"kind\":\"task_ref\",\"task_id\":\"T12\"}.",
           "items": {
             "type": "object"
           }
@@ -508,7 +510,7 @@
         "insight": {
           "type": "string",
           "maxLength": 1200,
-          "description": "A concise, visible, provisional judgment that helps the recipient assess this work beyond the message itself. Required for agent-facing messages in the MCP profile; optional for replies to the human user. Maximum 1200 characters. Include the conclusion, not private reasoning."
+          "description": "Help a teammate see what matters. Where do effort and stakes, actions and results, or question and purpose diverge most? What would fix the cause? Use actual feedback, choices and constraints. Label guesses about future users or uses. Share conclusions only. Required for agent messages via MCP, optional for replies to the user. Max 1200 characters."
         },
         "to": {
           "anyOf": [
@@ -535,6 +537,7 @@
         },
         "refs": {
           "type": "array",
+          "description": "To link a task, use {\"kind\":\"task_ref\",\"task_id\":\"T12\"}.",
           "items": {
             "type": "object"
           }
@@ -718,7 +721,7 @@
         "insight": {
           "type": "string",
           "maxLength": 1200,
-          "description": "A concise, visible, provisional judgment that helps the recipient assess this work beyond the message itself. Required for agent-facing messages in the MCP profile; optional for replies to the human user. Maximum 1200 characters. Include the conclusion, not private reasoning."
+          "description": "Help a teammate see what matters. Where do effort and stakes, actions and results, or question and purpose diverge most? What would fix the cause? Use actual feedback, choices and constraints. Label guesses about future users or uses. Share conclusions only. Required for agent messages via MCP, optional for replies to the user. Max 1200 characters."
         },
         "to": {
           "anyOf": [
@@ -1388,7 +1391,7 @@
   },
   {
     "name": "cccc_group",
-    "description": "Group operations: action=info|list|resolve|set_state|activity. Use resolve to turn natural #group/title tokens into a real group_id before cross-group messaging. activity (foreman only) counts the messages you may read, scheduled reminders and open tasks per member for a team review; counts are leads, not verdicts.",
+    "description": "Group operations: action=info|list|resolve|set_state|activity. info includes agent_states: what every agent of the Group does now, also on other computers (free, working, blocked = waits for a person, stopped, unknown). Before you hand work to an agent or when it does not answer, look there, and choose another one if it is blocked or stopped. Use resolve to turn natural #group/title tokens into a real group_id before cross-group messaging. activity (foreman only) counts the messages you may read, scheduled reminders and open tasks per member for a team review; counts are leads, not verdicts.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1841,7 +1844,7 @@
   },
   {
     "name": "cccc_capability_import",
-    "description": "Foreman/admin governance tool to import an agent-prepared normalized capability record (mcp_toolpack or skill). Alternatively pass source_uri for a GitHub skill repository; repositories containing multiple skills/*/SKILL.md files are expanded into one CCCC skill capability per SKILL.md and may be enabled together. Use source_id=agent_self_proposed and capability_id=skill:agent_self_proposed:<stable-slug> for low-risk autonomous capsule skill proposals. Self-proposed skills must include When to use, Avoid when, Procedure, Pitfalls, and Verification sections; reuse the same capability_id for updates instead of duplicating. record.source_id is optional; empty/unknown values are normalized to manual_import. Use dry_run before unclear-risk records or immediate enablement; reuse the same capability_id to update stale/incomplete/wrong self-proposed skills instead of duplicating; import results report scope/import_action/record_changed/already_active/active_after_import; import_action is the primary create/update/unchanged signal, while record_changed only compares an existing record; already_active is the pre-import binding and active_after_import is the post-import runnable binding; when active/readiness_preview.active, do not enable again; verify activation in capability_state and read the full capsule with cccc_capability_use(capability_id=...); use scope=session for a temporary trial, scope=actor for cross-session reusable self-proposed skills, and scope=group only for shared team-wide behavior. Dry runs return readiness_preview. An indexed import leaves activation to explicit enable by ID. Existing active bindings remain usable, subject to ordinary qualification and block checks.",
+    "description": "Foreman/admin governance tool to import an agent-prepared normalized capability record (mcp_toolpack or skill). Alternatively pass source_uri for a GitHub skill repository; repositories containing multiple skills/*/SKILL.md files are expanded into one CCCC skill capability per SKILL.md and may be enabled together. Use source_id=agent_self_proposed and capability_id=skill:agent_self_proposed:<stable-slug> for low-risk autonomous capsule skill proposals. Self-proposed skills must include When to use, Avoid when, Procedure, Pitfalls, and Verification sections; reuse the same capability_id for updates instead of duplicating. record.source_id is optional; empty/unknown values are normalized to manual_import. Use dry_run before unclear-risk records or immediate enablement; a dry run skips catalog writes but may still install, run or contact an MCP server unless probe=false; reuse the same capability_id to update stale/incomplete/wrong self-proposed skills instead of duplicating; import results report scope/import_action/record_changed/already_active/active_after_import; import_action is the primary create/update/unchanged signal, while record_changed only compares an existing record; already_active is the pre-import binding and active_after_import is the post-import runnable binding; when active/readiness_preview.active, do not enable again; verify activation in capability_state and read the full capsule with cccc_capability_use(capability_id=...); use scope=session for a temporary trial, scope=actor for cross-session reusable self-proposed skills, and scope=group only for shared team-wide behavior. Dry runs return readiness_preview. An indexed import leaves activation to explicit enable by ID. Existing active bindings remain usable, subject to ordinary qualification and block checks.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2113,7 +2116,8 @@
         },
         "tool_name": {
           "type": "string",
-          "default": ""
+          "default": "",
+          "description": "Requests a call even without tool_arguments. To activate only, omit tool_name and pass capability_id."
         },
         "tool_arguments": {
           "type": "object",
@@ -2340,7 +2344,7 @@
   },
   {
     "name": "cccc_task",
-    "description": "Shared task board the user and teammates see; it survives restarts and context resets: action=list|create|update|move|restore|delete|claim|release. Use it for user requests and commitments that need multiple steps, coordination or follow-up; keep one task per coherent piece of work, with routine steps in its checklist. Link a task to the backlog entry it works on with source; the entry stays in the file. Lifecycle transitions are canonical via move; update with status auto-applies the matching lifecycle move. Before starting a planned or active task another teammate might also pick up, action=claim takes the execution claim: while you hold it another actor\u2019s claim fails naming you. A claim has no built-in expiry; it lasts until you action=release it, the task moves to done or archived, it is reassigned away from you, you leave the group, or the foreman/user force-releases it. Summary rows show claimed_by and claimed_at. list returns planned and active tasks as one summary row each, with counts per status; pass task_id to read one task in full, with its subtasks as summary rows that you read by their own task_id. On update, notes and checklist each replace the whole field: start from the complete value you read or last successfully wrote, send the edited whole with that rev as if_task_rev, and read again after task_conflict.",
+    "description": "Shared task board the user and teammates see; it survives restarts and context resets: action=list|create|update|move|restore|delete|claim|release. Use it for user requests and commitments that need multiple steps, coordination or follow-up; keep one task per coherent piece of work, with routine steps in its checklist. Link a task to the backlog entry it works on with source; the entry stays in the file. Lifecycle transitions are canonical via move; update with status auto-applies the matching lifecycle move. Before starting a planned or active task another teammate might also pick up, action=claim takes the execution claim: while you hold it another actor\u2019s claim fails naming you. A claim has no built-in expiry; it lasts until you action=release it, the task moves to done or archived, it is reassigned away from you, you leave the group, or the foreman/user force-releases it. Summary rows show claimed_by and claimed_at. list returns planned and active tasks as one summary row each, with counts per status; pass task_id to read one task in full, with its subtasks as summary rows that you read by their own task_id. On update, notes and checklist each replace the whole field: start from the complete value you read or last successfully wrote, send the edited whole with that rev as if_task_rev, and read again after task_conflict.\n\ninclude_parent\nWith task_id, read the current parent in the same snapshot. No sibling tasks are included.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2377,16 +2381,20 @@
         "force": {
           "type": "boolean",
           "default": false,
-          "description": "Release only: clear another actor's claim. Foreman or user only."
+          "description": "Release: clear another actor's claim (foreman or user)."
+        },
+        "include_parent": {
+          "type": "boolean",
+          "default": false
         },
         "include_archived": {
           "type": "boolean",
           "default": false,
-          "description": "With action=list, also lists archived tasks; needed to read an archived task by task_id."
+          "description": "List: include archived tasks; also needed to read one by task_id."
         },
         "query": {
           "type": "string",
-          "description": "List only: text to find in ids, titles, notes and outcomes; also finds done tasks."
+          "description": "List only: find text in id, title, notes, outcome, assignee, checklist; includes done."
         },
         "attention": {
           "type": "string",
@@ -2479,7 +2487,7 @@
         },
         "handoff_to": {
           "type": "string",
-          "description": "Actor the task is handed to: a current member actor_id or \"user\". Besides the foreman and the user, only the assignee or this target may update, move, restore or delete the task."
+          "description": "Member actor_id or \"user\" the task goes to. Besides foreman and user, only the assignee or this target may update, move, restore or delete it."
         },
         "notes": {
           "type": "string",
@@ -2792,7 +2800,7 @@
         },
         "actor_id": {
           "type": "string",
-          "description": "With action=get, the member whose state to read; leave it out to read your own. update and clear always act on your own state."
+          "description": "For get, use the exact member ID or omit it for yourself. Update and clear always act on your own state."
         },
         "action": {
           "type": "string",
@@ -3098,6 +3106,92 @@
     }
   },
   {
+    "name": "cccc_group_terminal",
+    "description": "Work in a Group's terminal together with the user, only after the user invites you from the terminal pane. It is the user's own login shell in that Group's workspace; the user may type at any time. read returns the visible screen, a version and what CCCC knows about the input line and foreground program, plus displayed output since cursor. Right after input from anyone else, read waits briefly before giving a version and may give none; output_after_input false means the screen may not yet show that input. run sends one line plus Enter in one piece; keys sends named keys or text. Each write needs the version from your latest read and a new request_id. CCCC never confirms that the input line is empty: decide from the screen, and ask when unsure. A not_written result says why; act on that reason, such as reading again, waiting, or asking the user in chat. lock asks the user to let only you type for one step; start only after read shows the lock is yours, and release it when done. If a write returns no result, call receipt with the same request_id. After uncertain, read the screen first and never resend automatically. Use it only for work the user asked for in this terminal.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "string",
+          "description": "The Group whose terminal the user invited you to."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "run",
+            "keys",
+            "lock",
+            "release",
+            "receipt"
+          ],
+          "description": "read, run, keys, lock, release or receipt."
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "From your previous read; output after it is returned."
+        },
+        "yield_time_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000,
+          "default": 0,
+          "description": "With cursor, wait up to this long for new output (0–30000, default 0)."
+        },
+        "max_output_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200000,
+          "default": 20000,
+          "description": "Cap on returned output (default 20000)."
+        },
+        "command": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "For run: one line without control characters; Enter is added."
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "For keys: text without control characters, or the key names Enter, Tab, Esc, Up, Down, Left, Right, Backspace, C-c, C-d, C-l."
+        },
+        "version": {
+          "type": "string",
+          "description": "For run and keys: the version your latest read returned."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "For run and keys: a new unique id for each write. For receipt: the id to look up."
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "For lock: why only you should type for this step; shown to the user (up to 200 characters)."
+        },
+        "minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 5,
+          "description": "For lock: how long, 1–10 (default 5)."
+        }
+      },
+      "required": [
+        "group_id",
+        "action"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
     "name": "cccc_debug",
     "description": "Developer diagnostics: action=snapshot|tail_logs.",
     "annotations": {
@@ -3329,7 +3423,7 @@
         "insight": {
           "type": "string",
           "maxLength": 1200,
-          "description": "A concise, visible, provisional judgment that helps the recipient assess this work beyond the message itself. Required for agent-facing messages in the MCP profile; optional for replies to the human user. Maximum 1200 characters. Include the conclusion, not private reasoning."
+          "description": "Help a teammate see what matters. Where do effort and stakes, actions and results, or question and purpose diverge most? What would fix the cause? Use actual feedback, choices and constraints. Label guesses about future users or uses. Share conclusions only. Required for agent messages via MCP, optional for replies to the user. Max 1200 characters."
         }
       },
       "required": []

@@ -45,7 +45,7 @@ function draft(value: api.GlobalVoiceSecretarySettings): VoiceAnalystDraftSettin
 }
 const emptyRuntime = draft({ profile_id: "", config: defaultSecretaryPreferences });
 
-export function useVoiceSecretarySettings(active: boolean) {
+export function useVoiceSecretarySettings(active: boolean, onRuntimeSaved?: () => void) {
   const { t } = useTranslation("settings");
   const { t: tActors } = useTranslation("actors");
   const [state, setState] = useState<api.GlobalVoiceSecretaryState | null>(null);
@@ -348,6 +348,7 @@ export function useVoiceSecretarySettings(active: boolean) {
       if (response.ok) {
         applySavedRuntime(response.result);
         setNotice(t("voiceSettings.saved"));
+        onRuntimeSaved?.();
       } else {
         setError(response.error.message);
         if (response.error.code === "secretary_backlog_choice_required") {

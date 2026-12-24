@@ -17,7 +17,7 @@ interface CreateGroupDirectoryBrowserProps {
   onClearCreateError?: () => void;
   onRetry?: () => void;
   creatingDirectory: boolean;
-  onSelect: (path: string, name: string) => void;
+  onSelect?: (path: string, name: string) => void;
   onFetch: (path: string) => void;
   onCreateDirectory: (parent: string, name: string) => Promise<boolean>;
 }
@@ -42,7 +42,7 @@ export function CreateGroupDirectoryBrowser({
   const inputRef = useRef<HTMLInputElement>(null);
   const directories = dirItems.filter((item) => item.is_dir);
   const open = (path: string, name = directoryNameFromPath(path)) => {
-    onSelect(path, name);
+    onSelect?.(path, name);
     onFetch(path);
   };
   useEffect(() => {
@@ -110,10 +110,11 @@ export function CreateGroupDirectoryBrowser({
           {currentDir && (
             <div className="flex min-w-0 items-center gap-2 border-b px-3 py-1.5 border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)]">
               <div
-                className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--color-text-muted)]"
+                className="min-w-0 flex-1 truncate text-left font-mono text-xs text-[var(--color-text-muted)]"
+                dir="rtl"
                 title={currentDir}
               >
-                {currentDir}
+                <bdi dir="ltr">{currentDir}</bdi>
               </div>
               <Button
                 type="button"

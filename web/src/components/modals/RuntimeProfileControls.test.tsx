@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { RuntimeCommandControl, RuntimeProfilePicker } from "./RuntimeProfileControls";
 import type { ActorProfile } from "../../types";
 import { actorProfileIdentityKey } from "../../utils/actorProfiles";
+import type { StructuredVoiceRole } from "../../features/voice/voiceRuntimeOptions";
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
@@ -52,6 +53,8 @@ describe("Runtime Profile surface summaries", () => {
       ["hermes", "acp", "Hermes Agent · ACP"],
       ["droid", "default", "Droid · TUI"],
       ["droid", "acp", "Droid · ACP"],
+      ["grok", "default", "Grok Build · TUI"],
+      ["grok", "acp", "Grok Build · ACP"],
     ] as const;
     const rendered = surfaces.map(([runtime, mode, label]) => {
       const profile = {
@@ -74,5 +77,56 @@ describe("Runtime Profile surface summaries", () => {
       return { label, occurrences: html.split(label).length - 1 };
     });
     expect(rendered).toEqual(surfaces.map(([, , label]) => ({ label, occurrences: 2 })));
+  });
+
+  it("names the mode Chet and the Voice Secretary run a Profile in", () => {
+    const picker = (runtime: string, structuredRole?: StructuredVoiceRole) => {
+      const profile = {
+        id: `${runtime}-native`,
+        name: "Saved",
+        scope: "global",
+        runtime,
+        runtime_mode: "default",
+        command: "",
+      } as ActorProfile;
+      return renderToStaticMarkup(
+        <RuntimeProfilePicker
+          value={actorProfileIdentityKey(profile)}
+          profiles={[profile]}
+          busy={false}
+          structuredRole={structuredRole}
+          onChange={() => {}}
+        />,
+      );
+    };
+    for (const role of ["chet", "secretary"] as const) {
+      expect(picker("kilo", role)).toContain("opencodeManagedModelHint");
+      expect(picker("kilo", role)).not.toContain("kiloManagedModelHint");
+      expect(picker("grok", role)).toContain("Grok Build · ACP");
+      expect(picker("grok", role)).not.toContain("Grok Build · TUI");
+    }
+    expect(picker("kilo")).toContain("kiloManagedModelHint");
+    expect(picker("grok")).toContain("Grok Build · TUI");
+    // Chet runs Hermes in its terminal, as it runs Codex; the Voice Secretary runs it over ACP.
+    expect(picker("hermes", "chet")).toContain("Hermes Agent");
+    expect(picker("hermes", "chet")).not.toContain("Hermes Agent · ");
+    expect(picker("hermes", "secretary")).toContain("Hermes Agent · ACP");
+  });
+
+  it("does not invent a surface for Custom or an unrecognized runtime", () => {
+    for (const runtime of ["custom", "third_party_agent"]) {
+      const profile = { id: "audit", runtime, command: "" } as ActorProfile;
+      const html = renderToStaticMarkup(
+        <RuntimeProfilePicker
+          value={actorProfileIdentityKey(profile)}
+          profiles={[profile]}
+          busy={false}
+          onChange={() => {}}
+        />,
+      );
+      expect(html).not.toContain(" · TUI");
+      expect(html).not.toContain(" · ACP");
+      expect(html).not.toContain(" · RPC");
+    }
   });
 });

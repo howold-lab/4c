@@ -1,17 +1,21 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/button";
+import { accountManagementUrl } from "../../components/modals/settings/reachMembershipModel";
 
 export function ConnectAddressNotice({
   name,
+  accountOrigin,
   failed,
   onCheck,
 }: {
   name: string;
+  accountOrigin?: string | null;
   failed: boolean;
   onCheck: () => Promise<void>;
 }) {
-  const { t } = useTranslation(["layout", "settings"]);
+  const { t, i18n } = useTranslation(["layout", "settings"]);
+  const devicesUrl = accountManagementUrl(accountOrigin, i18n.resolvedLanguage || i18n.language);
   const [check, setCheck] = useState<"idle" | "checking" | "checked">("idle");
   return (
     <section className="flex flex-1 items-center justify-center overflow-y-auto p-6 text-center">
@@ -58,6 +62,19 @@ export function ConnectAddressNotice({
                 : "connect.addressAutoOpen",
           )}
         </p>
+        {devicesUrl ? (
+          <p className="border-t border-[var(--glass-border-subtle)] pt-3 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+            {t("connect.removeDeviceHint")}{" "}
+            <a
+              href={devicesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-[var(--color-text-primary)] underline underline-offset-2"
+            >
+              {t("connect.openAccountDevices")}
+            </a>
+          </p>
+        ) : null}
       </div>
     </section>
   );

@@ -81,6 +81,61 @@ mod tests {
     }
 
     #[test]
+    fn shared_chat_without_a_local_default_stays_quiet() {
+        let mut group = group();
+        group.actors = (0..100).map(|i| Actor::new(format!("agent-{i}"))).collect();
+        group
+            .extra
+            .insert("messaging".into(), json!({"default_send_to":"broadcast"}));
+        let normalize = |group: &GroupDoc, to: serde_json::Value, mode: &str| {
+            let mut event = cccc_contracts::Event::new("chat.message", &group.group_id);
+            event.by = "user".into();
+            event
+                .data
+                .insert("text".into(), json!("A quoted @all is just text"));
+            event.data.insert("message_mode".into(), json!(mode));
+            event.data.insert("to".into(), to);
+            super::super::normalize_chat_data(group, "user", &mut event.data, false).map(|()| event)
+        };
+        assert_eq!(
+            normalize(&group, json!([]), "send").unwrap().data["to"],
+            json!(["@all"])
+        );
+        group.extra.insert(
+            "shared_group".into(),
+            json!({
+                "owner":true, "handle":"alice", "people":[
+                  {"handle":"bob","removed":false}, {"handle":"former","removed":true}
+                ]
+            }),
+        );
+        let targets = |event: &cccc_contracts::Event| {
+            group
+                .actors
+                .iter()
+                .filter(|actor| cccc_core::inbox::is_for_actor(&group, event, &actor.id))
+                .count()
+        };
+        // The local send path has already applied a default when eligible.
+        let chat = normalize(&group, json!([]), "send").unwrap();
+        assert_eq!(chat.data["to"], json!(["user", "user:bob"]));
+        assert_eq!(chat.data["group_chat"], true);
+        assert_eq!(targets(&chat), 0);
+        assert!(!cccc_core::unattended::copy_shape(&chat));
+        let direct = normalize(&group, json!(["agent-42"]), "send").unwrap();
+        assert_eq!(targets(&direct), 1);
+        assert!(!direct.data.contains_key("group_chat"));
+        assert_eq!(
+            targets(&normalize(&group, json!(["@all"]), "send").unwrap()),
+            100
+        );
+        for mode in ["mail", "request_reply"] {
+            assert!(normalize(&group, json!([]), mode).is_err());
+        }
+        assert!(normalize(&group, json!([""]), "send").is_err());
+    }
+
+    #[test]
     fn cross_group_routes_do_not_address_the_local_chet_service() {
         for sender in ["g_other::peer", "connect:source"] {
             let mut data = json!({"text":"hello","to":["@chet"],"message_mode":"send"})

@@ -1234,7 +1234,7 @@ describe("api bootstrap read cache", () => {
   });
 });
 
-describe("api.fetchGroupPrompts invalidation", () => {
+describe("invalidating in-flight reads", () => {
   beforeEach(() => {
     vi.resetModules();
     fetchMock.mockReset();
@@ -1246,207 +1246,80 @@ describe("api.fetchGroupPrompts invalidation", () => {
     api.clearAuthToken();
   });
 
-  it("clears the shared read request before updateGroupPrompt", async () => {
-    const firstRead = createDeferred<{
-      status: number;
-      ok: boolean;
-      text: () => Promise<string>;
-    }>();
+  const response = (result: unknown) => Response.json({ ok: true, result });
 
-    fetchMock.mockImplementation((path: string, init?: RequestInit) => {
-      const method = String(init?.method || "GET").toUpperCase();
-      if (path === "/api/v1/groups/g-demo/prompts" && method === "GET") {
-        if (
-          fetchMock.mock.calls.filter(
-            ([calledPath, calledInit]) =>
-              calledPath === "/api/v1/groups/g-demo/prompts" &&
-              String((calledInit as RequestInit | undefined)?.method || "GET").toUpperCase() ===
-                "GET",
-          ).length === 1
-        ) {
-          return firstRead.promise;
-        }
-        return Promise.resolve({
-          status: 200,
-          ok: true,
-          text: async () =>
-            JSON.stringify({
-              ok: true,
-              result: {
-                preamble: {
-                  kind: "preamble",
-                  source: "builtin",
-                  filename: "AGENTS.md",
-                  content: "next-preamble",
-                },
-                help: {
-                  kind: "help",
-                  source: "builtin",
-                  filename: "AGENTS.help.md",
-                  content: "next-help",
-                },
-              },
-            }),
-        });
-      }
-      if (path === "/api/v1/groups/g-demo/prompts/help" && method === "PUT") {
-        return Promise.resolve({
-          status: 200,
-          ok: true,
-          text: async () =>
-            JSON.stringify({
-              ok: true,
-              result: {
-                kind: "help",
-                source: "home",
-                filename: "AGENTS.help.md",
-                content: "updated-help",
-              },
-            }),
-        });
-      }
-      return Promise.reject(new Error(`unexpected request: ${method} ${path}`));
-    });
+  it.each(["update", "reset"] as const)(
+    "reads fresh prompts after %s while an old read is pending",
+    async (action) => {
+      const api = await import("../../src/services/api");
+      const pending = createDeferred<Response>();
+      const help = (content: string) => ({
+        kind: "help",
+        source: "home",
+        filename: "AGENTS.help.md",
+        content,
+      });
+      fetchMock
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(response(help("new")))
+        .mockResolvedValueOnce(response({ help: help("new") }));
 
-    const api = await import("../../src/services/api");
-    const staleRead = api.fetchGroupPrompts("g-demo");
-    await Promise.resolve();
+      const old = api.fetchGroupPrompts("g-demo");
+      const shared = api.fetchGroupPrompts("g-demo");
+      await Promise.resolve();
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/groups/g-demo/prompts");
+      const update = action === "update";
+      const write = update
+        ? await api.updateGroupPrompt("g-demo", "help", "new")
+        : await api.resetGroupPrompt("g-demo", "help");
+      expect(write.ok).toBe(true);
+      const path = "/api/v1/groups/g-demo/prompts";
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        2,
+        path + (update ? "/help" : "/help?confirm=help"),
+        expect.objectContaining({ method: update ? "PUT" : "DELETE" }),
+      );
+      const fresh = api.fetchGroupPrompts("g-demo");
+      pending.resolve(response({ help: help("old") }));
+      expect(await shared).toEqual(await old);
+      await expect(old).resolves.toMatchObject({ result: { help: { content: "old" } } });
+      await expect(fresh).resolves.toMatchObject({ result: { help: { content: "new" } } });
+    },
+  );
 
-    await api.updateGroupPrompt("g-demo", "help", "updated-help");
-    await api.fetchGroupPrompts("g-demo");
+  it.each(["update actor", "start group"] as const)(
+    "reads fresh actors after %s while an old read is pending",
+    async (action) => {
+      const api = await import("../../src/services/api");
+      const pending = createDeferred<Response>();
+      fetchMock
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(response({}))
+        .mockResolvedValueOnce(response({ actors: [{ id: "new" }] }));
 
-    const getCalls = fetchMock.mock.calls.filter(
-      ([path, init]) =>
-        path === "/api/v1/groups/g-demo/prompts" &&
-        String((init as RequestInit | undefined)?.method || "GET").toUpperCase() === "GET",
-    );
-    expect(getCalls).toHaveLength(2);
-
-    firstRead.resolve({
-      status: 200,
-      ok: true,
-      text: async () =>
-        JSON.stringify({
-          ok: true,
-          result: {
-            preamble: {
-              kind: "preamble",
-              source: "builtin",
-              filename: "AGENTS.md",
-              content: "stale-preamble",
-            },
-            help: {
-              kind: "help",
-              source: "builtin",
-              filename: "AGENTS.help.md",
-              content: "stale-help",
-            },
-          },
-        }),
-    });
-    await staleRead;
-  });
-
-  it("clears the shared read request before resetGroupPrompt", async () => {
-    const firstRead = createDeferred<{
-      status: number;
-      ok: boolean;
-      text: () => Promise<string>;
-    }>();
-
-    fetchMock.mockImplementation((path: string, init?: RequestInit) => {
-      const method = String(init?.method || "GET").toUpperCase();
-      if (path === "/api/v1/groups/g-demo/prompts" && method === "GET") {
-        if (
-          fetchMock.mock.calls.filter(
-            ([calledPath, calledInit]) =>
-              calledPath === "/api/v1/groups/g-demo/prompts" &&
-              String((calledInit as RequestInit | undefined)?.method || "GET").toUpperCase() ===
-                "GET",
-          ).length === 1
-        ) {
-          return firstRead.promise;
-        }
-        return Promise.resolve({
-          status: 200,
-          ok: true,
-          text: async () =>
-            JSON.stringify({
-              ok: true,
-              result: {
-                preamble: {
-                  kind: "preamble",
-                  source: "builtin",
-                  filename: "AGENTS.md",
-                  content: "builtin-preamble",
-                },
-                help: {
-                  kind: "help",
-                  source: "builtin",
-                  filename: "AGENTS.help.md",
-                  content: "builtin-help",
-                },
-              },
-            }),
-        });
-      }
-      if (path === "/api/v1/groups/g-demo/prompts/help?confirm=help" && method === "DELETE") {
-        return Promise.resolve({
-          status: 200,
-          ok: true,
-          text: async () =>
-            JSON.stringify({
-              ok: true,
-              result: {
-                kind: "help",
-                source: "builtin",
-                filename: "AGENTS.help.md",
-                content: "builtin-help",
-              },
-            }),
-        });
-      }
-      return Promise.reject(new Error(`unexpected request: ${method} ${path}`));
-    });
-
-    const api = await import("../../src/services/api");
-    const staleRead = api.fetchGroupPrompts("g-demo");
-    await Promise.resolve();
-
-    await api.resetGroupPrompt("g-demo", "help");
-    await api.fetchGroupPrompts("g-demo");
-
-    const getCalls = fetchMock.mock.calls.filter(
-      ([path, init]) =>
-        path === "/api/v1/groups/g-demo/prompts" &&
-        String((init as RequestInit | undefined)?.method || "GET").toUpperCase() === "GET",
-    );
-    expect(getCalls).toHaveLength(2);
-
-    firstRead.resolve({
-      status: 200,
-      ok: true,
-      text: async () =>
-        JSON.stringify({
-          ok: true,
-          result: {
-            preamble: {
-              kind: "preamble",
-              source: "home",
-              filename: "AGENTS.md",
-              content: "stale-preamble",
-            },
-            help: {
-              kind: "help",
-              source: "home",
-              filename: "AGENTS.help.md",
-              content: "stale-help",
-            },
-          },
-        }),
-    });
-    await staleRead;
-  });
+      const old = api.fetchActors("g-demo");
+      const shared = api.fetchActors("g-demo");
+      await Promise.resolve();
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/groups/g-demo/actors");
+      const update = action === "update actor";
+      const write = update
+        ? await api.updateActor("g-demo", "peer-1", "codex")
+        : await api.startGroup("g-demo");
+      expect(write.ok).toBe(true);
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        2,
+        "/api/v1/groups/g-demo/" + (update ? "actors/peer-1" : "start?by=user"),
+        expect.objectContaining({ method: "POST" }),
+      );
+      const fresh = api.fetchActors("g-demo");
+      pending.resolve(response({ actors: [{ id: "old" }] }));
+      expect(await shared).toEqual(await old);
+      await expect(old).resolves.toMatchObject({ result: { actors: [{ id: "old" }] } });
+      await expect(fresh).resolves.toMatchObject({ result: { actors: [{ id: "new" }] } });
+    },
+  );
 });
 
 describe("api.fetchContext dedupe", () => {
@@ -1620,135 +1493,5 @@ describe("api.fetchContext dedupe", () => {
         }),
     });
     await stalePromise;
-  });
-});
-
-describe("api.fetchActors invalidation", () => {
-  beforeEach(() => {
-    vi.resetModules();
-    fetchMock.mockReset();
-    sessionStorageMock.clear();
-  });
-
-  afterEach(async () => {
-    const api = await import("../../src/services/api");
-    api.clearAuthToken();
-  });
-
-  it("clears the shared pure-read request before actor writes", async () => {
-    const firstRead = createDeferred<{
-      status: number;
-      ok: boolean;
-      text: () => Promise<string>;
-    }>();
-
-    fetchMock.mockImplementation((path: string, init?: RequestInit) => {
-      const method = String(init?.method || "GET").toUpperCase();
-      if (path === "/api/v1/groups/g-demo/actors" && method === "GET") {
-        if (
-          fetchMock.mock.calls.filter(
-            ([calledPath, calledInit]) =>
-              calledPath === "/api/v1/groups/g-demo/actors" &&
-              String((calledInit as RequestInit | undefined)?.method || "GET").toUpperCase() ===
-                "GET",
-          ).length === 1
-        ) {
-          return firstRead.promise;
-        }
-        return Promise.resolve({
-          status: 200,
-          ok: true,
-          text: async () => JSON.stringify({ ok: true, result: { actors: [{ id: "peer-new" }] } }),
-        });
-      }
-      if (path === "/api/v1/groups/g-demo/actors/peer-1" && method === "POST") {
-        return Promise.resolve({
-          status: 200,
-          ok: true,
-          text: async () => JSON.stringify({ ok: true, result: { actor: { id: "peer-1" } } }),
-        });
-      }
-      return Promise.reject(new Error(`unexpected request: ${method} ${path}`));
-    });
-
-    const api = await import("../../src/services/api");
-    const staleRead = api.fetchActors("g-demo", false);
-    await Promise.resolve();
-
-    await api.updateActor("g-demo", "peer-1", "codex");
-    await api.fetchActors("g-demo", false);
-
-    const getCalls = fetchMock.mock.calls.filter(
-      ([path, init]) =>
-        path === "/api/v1/groups/g-demo/actors" &&
-        String((init as RequestInit | undefined)?.method || "GET").toUpperCase() === "GET",
-    );
-    expect(getCalls).toHaveLength(2);
-
-    firstRead.resolve({
-      status: 200,
-      ok: true,
-      text: async () => JSON.stringify({ ok: true, result: { actors: [{ id: "peer-old" }] } }),
-    });
-    await staleRead;
-  });
-
-  it("clears the shared pure-read request before group lifecycle writes", async () => {
-    const firstRead = createDeferred<{
-      status: number;
-      ok: boolean;
-      text: () => Promise<string>;
-    }>();
-
-    fetchMock.mockImplementation((path: string, init?: RequestInit) => {
-      const method = String(init?.method || "GET").toUpperCase();
-      if (path === "/api/v1/groups/g-demo/actors" && method === "GET") {
-        if (
-          fetchMock.mock.calls.filter(
-            ([calledPath, calledInit]) =>
-              calledPath === "/api/v1/groups/g-demo/actors" &&
-              String((calledInit as RequestInit | undefined)?.method || "GET").toUpperCase() ===
-                "GET",
-          ).length === 1
-        ) {
-          return firstRead.promise;
-        }
-        return Promise.resolve({
-          status: 200,
-          ok: true,
-          text: async () =>
-            JSON.stringify({ ok: true, result: { actors: [{ id: "peer-started" }] } }),
-        });
-      }
-      if (path === "/api/v1/groups/g-demo/start?by=user" && method === "POST") {
-        return Promise.resolve({
-          status: 200,
-          ok: true,
-          text: async () => JSON.stringify({ ok: true, result: {} }),
-        });
-      }
-      return Promise.reject(new Error(`unexpected request: ${method} ${path}`));
-    });
-
-    const api = await import("../../src/services/api");
-    const staleRead = api.fetchActors("g-demo", false);
-    await Promise.resolve();
-
-    await api.startGroup("g-demo");
-    await api.fetchActors("g-demo", false);
-
-    const getCalls = fetchMock.mock.calls.filter(
-      ([path, init]) =>
-        path === "/api/v1/groups/g-demo/actors" &&
-        String((init as RequestInit | undefined)?.method || "GET").toUpperCase() === "GET",
-    );
-    expect(getCalls).toHaveLength(2);
-
-    firstRead.resolve({
-      status: 200,
-      ok: true,
-      text: async () => JSON.stringify({ ok: true, result: { actors: [{ id: "peer-stale" }] } }),
-    });
-    await staleRead;
   });
 });

@@ -198,7 +198,7 @@ it("shares one relay switch between pairing and settings, stops only from settin
       relay_url: null as string | null,
     },
     relay: { enabled: false, effective: false, public_url: null as string | null },
-    devices: [],
+    devices: [] as Array<{ node_id: string; name: string; enabled: boolean; connected: boolean }>,
     supported_runtimes: ["codex"] as string[],
   };
   const calls: Array<{ method: string; path: string; body?: unknown }> = [];
@@ -264,15 +264,36 @@ it("shares one relay switch between pairing and settings, stops only from settin
     expect(relaySwitch().getAttribute("aria-checked")).toBe("false");
     expect(relaySwitch().disabled).toBe(true);
     expect(host.textContent).toContain(labels.publicRelayRequiresRemoteAccess);
+    // On by default, it waits for a Remote Access address rather than asking to be turned on.
+    status.relay = { enabled: true, effective: false, public_url: null };
+    await refresh();
+    expect(relaySwitch().getAttribute("aria-checked")).toBe("true");
+    expect(host.textContent).toContain(labels.publicRelayWaitingRemoteAccess);
+    status.relay = { enabled: false, effective: false, public_url: null };
+    await refresh();
 
     status.relay = { enabled: false, effective: false, public_url: "https://hub.example.com/" };
     await refresh();
     expect(relaySwitch().disabled).toBe(false);
-    expect(host.textContent).toContain("https://hub.example.com/");
+    // The relay's address shows only while the relay uses it.
+    expect(host.textContent).not.toContain("https://hub.example.com/");
     expect(host.textContent).toContain(labels.publicRelayOffHint);
+    // The command the other computer needs first, and what its app needs, are on the page.
+    expect(host.textContent).toContain(labels.installTitle);
+    expect(host.textContent).toContain(labels.requirements.codex);
 
+    const step = () => host.querySelector('[aria-current="step"]')?.textContent ?? "";
+    expect(step()).toContain(labels.runStage);
     await click(labels.create);
     expect(clipboard).toHaveBeenLastCalledWith("synthetic-ticket-1");
+    expect(step()).toContain(labels.ticketStage);
+
+    // A computer that connects after the ticket was made is the one being paired.
+    status.devices = [{ node_id: "node-1", name: "Studio", enabled: true, connected: true }];
+    await refresh();
+    expect(step()).toContain(labels.connectStage);
+    expect(host.textContent).toContain(labels.joined.replace("{{name}}", "Studio"));
+    expect(host.textContent).toContain(labels.joinedNext.codex);
 
     await act(async () => relaySwitch().click());
     expect(calls.at(-1)).toEqual({
@@ -282,6 +303,7 @@ it("shares one relay switch between pairing and settings, stops only from settin
     });
     expect(relaySwitch().getAttribute("aria-checked")).toBe("true");
     expect(host.textContent).toContain(labels.publicRelayActiveHint);
+    expect(host.textContent).toContain("https://hub.example.com/");
     // Toggling relay invalidates any cached ticket so the next copy issues a fresh one.
     expect(button(labels.create)).toBeDefined();
     await click(labels.create);

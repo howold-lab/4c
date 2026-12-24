@@ -7,8 +7,9 @@ use cccc_core::active;
 use cccc_core::actors;
 use cccc_core::group_prompts::{
     BUILTIN_HELP_MARKDOWN, DEFAULT_PREAMBLE_BODY, HELP_FILENAME, PREAMBLE_FILENAME,
-    compose_effective_help_markdown, delete_help, delete_preamble, parse_help_markdown, read_help,
-    read_preamble, select_help_markdown, update_actor_help_note, write_help, write_preamble,
+    SECTION_BREAK_MESSAGE, breaks_section, compose_effective_help_markdown, delete_help,
+    delete_preamble, parse_help_markdown, read_help, read_preamble, select_help_markdown,
+    update_actor_help_note, write_help, write_preamble,
 };
 use cccc_core::ledger;
 use cccc_core::permissions;
@@ -148,8 +149,12 @@ fn show_snapshot(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let group = load(home, request)?;
     let by = string_arg(request, "by").unwrap_or_else(|| "user".into());
     let scope = actor_runtime::caller_scope(&group, &by)?;
+    let agent_states = crate::shared_group_net::presence::agents(home, &group);
     object(json!({
         "group": group_runtime::group(home, group),
+        // Every agent here and on other members' computers: free, working, blocked,
+        // stopped or unknown.
+        "agent_states": agent_states,
         // A caller-scoped read projection, outside GroupDoc/Actor persistence.
         "effective_scope": scope
             .map(actor_runtime::displayed_scope)
@@ -297,18 +302,6 @@ fn load_help_group(home: &HomeLayout, group_id: &str) -> Result<GroupDoc, OpErro
         .map_err(|_| OpError::new("group_not_found", format!("group not found: {group_id}")))
 }
 
-fn canonical_actor_id(group: &GroupDoc, value: &str, extras: &[String]) -> String {
-    let value = value.trim();
-    group
-        .actors
-        .iter()
-        .map(|actor| actor.id.as_str())
-        .chain(extras.iter().map(String::as_str))
-        .find(|candidate| candidate.eq_ignore_ascii_case(value))
-        .unwrap_or(value)
-        .to_owned()
-}
-
 fn caller_role(group: &GroupDoc, by: &str) -> Result<Option<ActorRole>, OpError> {
     if matches!(by, "user" | "system") {
         return Ok(None);
@@ -335,19 +328,11 @@ fn help_get(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let actor = if actor_id.trim().is_empty() {
         None
     } else {
-        Some(
-            group
-                .actors
-                .iter()
-                .find(|actor| actor.id.eq_ignore_ascii_case(actor_id.trim()))
-                .ok_or_else(|| {
-                    OpError::new("actor_not_found", format!("actor not found: {actor_id}"))
-                })?,
-        )
+        Some(actors::find(&group, actor_id.trim()).ok_or_else(|| {
+            OpError::new("actor_not_found", format!("actor not found: {actor_id}"))
+        })?)
     };
-    if role == Some(ActorRole::Peer)
-        && actor.is_some_and(|actor| !actor.id.eq_ignore_ascii_case(&by))
-    {
+    if role == Some(ActorRole::Peer) && actor.is_some_and(|actor| actor.id != by) {
         return Err(OpError::new(
             "permission_denied",
             "actors can only read their own effective help",
@@ -404,7 +389,7 @@ fn authorize_actor_notes(
                 "listing all actor notes requires foreman or user access",
             ));
         }
-        if !target_actor_id.eq_ignore_ascii_case(by) {
+        if target_actor_id != by {
             return Err(OpError::new(
                 "permission_denied",
                 "actors can only read their own actor notes",
@@ -419,35 +404,30 @@ fn actor_notes_get(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let group = load_help_group(home, &group_id)?;
     let by = string_arg(request, "by").unwrap_or_else(|| "user".into());
     let requested = string_arg(request, "target_actor_id").unwrap_or_default();
+    let target = requested.trim();
+    authorize_actor_notes(&group, &by, target, false)?;
     let help = help_source(home, &group_id)?;
     let parsed = parse_help_markdown(&help.content);
-    let actor_ids = group
-        .actors
-        .iter()
-        .map(|actor| actor.id.clone())
-        .collect::<Vec<_>>();
-    let extras = parsed
-        .actor_notes
-        .keys()
-        .filter(|actor_id| !actor_ids.contains(actor_id))
-        .cloned()
-        .collect::<Vec<_>>();
-    let target = canonical_actor_id(&group, &requested, &extras);
-    authorize_actor_notes(&group, &by, &target, false)?;
-    if !requested.trim().is_empty() {
+    if !target.is_empty() {
         return object(json!({
             "target_actor_id": target,
-            "content": parsed.actor_notes.get(&target).cloned().unwrap_or_default(),
+            "content": parsed.actor_notes.get(target).cloned().unwrap_or_default(),
             "source": help.source,
             "path": help.path,
         }));
     }
-    let mut ordered = actor_ids;
-    for actor_id in extras {
-        if !ordered.contains(&actor_id) {
-            ordered.push(actor_id);
-        }
-    }
+    let mut ordered = group
+        .actors
+        .iter()
+        .map(|actor| actor.id.clone())
+        .collect::<Vec<_>>();
+    let historical = parsed
+        .actor_notes
+        .keys()
+        .filter(|actor_id| actors::find(&group, actor_id).is_none())
+        .cloned()
+        .collect::<Vec<_>>();
+    ordered.extend(historical);
     object(json!({
         "actor_notes": ordered.into_iter().map(|actor_id| json!({
             "content": parsed.actor_notes.get(&actor_id).cloned().unwrap_or_default(),
@@ -474,12 +454,15 @@ fn actor_notes_write(home: &HomeLayout, request: &DaemonRequest, clear: bool) ->
     let group = load_help_group(home, &group_id)?;
     let by = string_arg(request, "by").unwrap_or_else(|| "user".into());
     authorize_actor_notes(&group, &by, &requested, true)?;
-    let target = canonical_actor_id(&group, &requested, &[]);
-    if !group.actors.iter().any(|actor| actor.id == target) {
+    let target = requested.trim();
+    if actors::find(&group, target).is_none() {
         return Err(OpError::new(
             "actor_not_found",
             format!("actor not found: {requested}"),
         ));
+    }
+    if breaks_section(&content) {
+        return Err(OpError::new("invalid_args", SECTION_BREAK_MESSAGE));
     }
     let help = help_source(home, &group_id)?;
     let actor_order = group
@@ -487,7 +470,7 @@ fn actor_notes_write(home: &HomeLayout, request: &DaemonRequest, clear: bool) ->
         .iter()
         .map(|actor| actor.id.clone())
         .collect::<Vec<_>>();
-    let next = update_actor_help_note(&help.content, &target, &content, &actor_order);
+    let next = update_actor_help_note(&help.content, target, &content, &actor_order);
     let changed = next != help.content;
     if changed {
         let group_store = store(home)?;
@@ -504,7 +487,7 @@ fn actor_notes_write(home: &HomeLayout, request: &DaemonRequest, clear: bool) ->
     let parsed = parse_help_markdown(&refreshed.content);
     object(json!({
         "target_actor_id": target,
-        "content": parsed.actor_notes.get(&target).cloned().unwrap_or_default(),
+        "content": parsed.actor_notes.get(target).cloned().unwrap_or_default(),
         "source": refreshed.source,
         "path": refreshed.path,
         "changed": changed,
@@ -587,6 +570,7 @@ fn delete(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let browser_work = actor_runtime::hold_group_browser_work(home, &group)?;
     super::voice_secretary::cancel_group(home, &group.group_id).map_err(OpError::io)?;
     actor_delivery::shutdown_group(&group.group_id);
+    super::group_terminal::retire(home, &group.group_id)?;
     actor_runtime::stop_group(home, &group)?;
     // Complete the authorized stop before fallible settings/directory cleanup.
     // Escaped children must not survive a later filesystem error.
@@ -601,6 +585,8 @@ fn delete(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
             .map_err(OpError::io)?;
         super::actor_secrets::remove_group(home, &group.group_id)?;
         super::voice_secretary::purge_deleted_group(home, &group.group_id).map_err(OpError::io)?;
+        cccc_core::shared_group::SharedGroupStore::purge_local(home, &group.group_id)
+            .map_err(OpError::io)?;
         drop(browser_work);
         cccc_core::web_model_connectors::remove_browser_work_locks(home, &group.group_id);
     }
@@ -616,7 +602,7 @@ fn delete(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
 
 fn set_state(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let group = load(home, request)?;
-    authorize(&group, request)?;
+    authorize_lifecycle(home, &group, request)?;
     let raw = required_arg(request, "state")?;
     let state: GroupState = serde_json::from_value(Value::String(raw)).map_err(OpError::invalid)?;
     if state == GroupState::Stopped {
@@ -644,7 +630,6 @@ fn set_state(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         }
         actor_delivery::pause_group(&group.group_id);
         super::local_headless::stop_group(&group.group_id).map_err(OpError::io)?;
-        super::deepseek_runtime::stop_group(&group.group_id);
     }
     let updated = store(home)?
         .mutate(&group.group_id, |doc| {
@@ -757,7 +742,7 @@ fn set_foreman(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
 
 fn running(home: &HomeLayout, request: &DaemonRequest, value: bool) -> OpResult {
     let group = load(home, request)?;
-    authorize(&group, request)?;
+    authorize_lifecycle(home, &group, request)?;
     if value && !group.running {
         cccc_core::automation::reset_rule_timers_on_resume(home, &group.group_id)
             .map_err(OpError::io)?;
@@ -837,12 +822,46 @@ fn load(home: &HomeLayout, request: &DaemonRequest) -> Result<GroupDoc, OpError>
         .map_err(OpError::not_found)
 }
 
-fn authorize(group: &GroupDoc, request: &DaemonRequest) -> Result<(), OpError> {
+pub(super) fn authorize(group: &GroupDoc, request: &DaemonRequest) -> Result<(), OpError> {
+    // Only lifecycle operations delegate authority to a different Group.
+    if string_arg(request, "by_group_id")
+        .is_some_and(|id| !id.trim().is_empty() && id.trim() != group.group_id)
+        && string_arg(request, "by").is_some_and(|by| !matches!(by.trim(), "" | "user" | "system"))
+    {
+        return Err(OpError::new(
+            "permission_denied",
+            "this operation requires authority in the target Group",
+        ));
+    }
     permissions::require_group(
         group,
         &string_arg(request, "by").unwrap_or_else(|| "user".into()),
     )
     .map_err(OpError::invalid)
+}
+
+fn authorize_lifecycle(
+    home: &HomeLayout,
+    group: &GroupDoc,
+    request: &DaemonRequest,
+) -> Result<(), OpError> {
+    let by = string_arg(request, "by").unwrap_or_else(|| "user".into());
+    let who = by.trim();
+    let caller_group = if who.is_empty() || who == "user" || who == "system" {
+        None
+    } else if let Some(by_group_id) = string_arg(request, "by_group_id")
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty() && value.as_str() != group.group_id.as_str())
+    {
+        Some(
+            store(home)?
+                .load(&by_group_id)
+                .map_err(|_| OpError::invalid(format!("unknown caller group: {by_group_id}")))?,
+        )
+    } else {
+        None
+    };
+    permissions::require_group_in(group, caller_group.as_ref(), &by).map_err(OpError::invalid)
 }
 
 pub(super) fn append_group_event(
@@ -855,6 +874,15 @@ pub(super) fn append_group_event(
     let mut event = Event::new(kind, &group.group_id);
     event.by = string_arg(request, "by").unwrap_or_else(|| "user".into());
     event.data = data.as_object().cloned().unwrap_or_default();
+    if !matches!(event.by.trim(), "" | "user" | "system")
+        && let Some(by_group_id) = string_arg(request, "by_group_id")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty() && value.as_str() != group.group_id.as_str())
+    {
+        event
+            .data
+            .insert("by_group_id".into(), Value::String(by_group_id));
+    }
     ledger::append(
         &store(home)?
             .ledger_path(&group.group_id)

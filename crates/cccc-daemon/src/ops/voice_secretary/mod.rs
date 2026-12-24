@@ -251,6 +251,9 @@ pub(super) fn resolve_operation(request: &DaemonRequest) -> Option<Operation> {
         "voice_secretary_task_candidate" => Operation::new(Policy::Read, candidate),
         "voice_secretary_task_handoff" => Operation::new(Policy::Write, task_controls::handoff),
         "voice_secretary_task" => Operation::new(Policy::ResourceOwned, task_actions::call),
+        "voice_secretary_terminal_attachment_status" => {
+            Operation::new(Policy::ResourceOwned, terminal::attachment_status)
+        }
         "voice_secretary_terminal_resize" => {
             Operation::new(Policy::ResourceOwned, terminal::resize)
         }
@@ -715,6 +718,21 @@ fn refused_before_prompt(error: &io::Error, attempted: bool) -> bool {
     !attempted && super::codex_voice_analyst::claude_confirmation_launch(error).is_some()
 }
 
+// A rejected launch never showed this snapshot to a model. A retry must
+// read the current document, including edits made while trust was pending.
+fn clear_queued_snapshot(task: &mut SecretaryTask) {
+    if task.phase == SecretaryTaskPhase::Queued
+        && task.target.kind == SecretaryTaskKind::Document
+        && task.cleanup_confirmed
+        && task.generation.is_empty()
+        && task.receipt.is_none()
+        && task.prepared_version.is_empty()
+    {
+        task.base_version.clear();
+        task.document_file = None;
+    }
+}
+
 struct RefusalHold {
     records: Vec<PathBuf>,
     signature: Vec<Option<(std::time::SystemTime, u64)>>,
@@ -895,6 +913,8 @@ impl Manager {
                 {
                     return Ok(false);
                 }
+                // A queue written by an older daemon can still carry the refused snapshot.
+                clear_queued_snapshot(task);
                 task.phase = SecretaryTaskPhase::Starting;
                 task.cleanup_confirmed = false;
                 task.runtime_fingerprint = digest(&config.fingerprint());
@@ -982,6 +1002,9 @@ impl Manager {
                 },
                 |receipt| receipt.status,
             );
+            if refused_before_prompt {
+                clear_queued_snapshot(task);
+            }
             if let Err(error) = &outcome {
                 task.diagnostic = if confirmation_opened {
                     "Claude Code needs your confirmation before the Secretary can start. Answer Claude's prompt in Execution details and exit Claude; this task and the queued ones then continue automatically. No model prompt was sent.".into()

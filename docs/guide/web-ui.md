@@ -36,7 +36,7 @@ the administrator. Stopping the daemon can interrupt work still in progress.
 The Web UI has these main areas:
 
 - **Header**: Group title and controls, work view switch, and settings menu
-- **Sidebar**: Group list, navigation, and the persistent Voice control
+- **Sidebar**: Group list, navigation, and a bottom row with Chet and the realtime voice
 - **Main Area**: Group message history or a paginated terminal view
 - **Input**: Message composer with @mention support
 
@@ -44,7 +44,7 @@ On desktop, focus the divider beside the Group list and press the left or right
 arrow to adjust its width. CCCC remembers the width just as it does after a drag.
 
 The local Group list scrolls independently from the collapsible **CCCC Connect**
-section and the Voice dock below it. CCCC Connect starts collapsed; click its heading
+section and the Chet and voice row below it. CCCC Connect starts collapsed; click its heading
 to expand or collapse the instance list. The product name in the sidebar header shows
 the local instance card with its full name and copyable public address (hover on
 desktop, or tap / press Enter or Space to toggle). Running, idle, paused and unknown
@@ -53,7 +53,7 @@ Groups stay on one line with a faded name. Each row ends with its pending-reply 
 only when present, and its **⋮** menu; menus are visible on touchscreens.
 A Group's connection count is in its **⋮** menu, on the **Group connections** entry.
 
-At the bottom of the sidebar, below the Voice dock, a private Web administrator sees the
+At the bottom of the sidebar, below the Chet and voice row, a private Web administrator sees the
 CCCC host's readings, one per row: available memory, CPU use, and available space on the
 file system that holds the CCCC data directory (not every disk on the computer). Click them
 for the details the platform reports, such as total memory, a cgroup memory limit with the
@@ -110,6 +110,10 @@ insight follows both. Messages have no background, and pointing at one changes o
 Sender, recipients, Mail mode and time share a compact header; delivery failures and reply/read
 status stay visible. On a phone, the sender, time and actions sit above the route, the message
 uses the available width, and the sender's insight is set apart below it.
+For a message you sent to a local agent, select its status below the text
+when shown, or choose **Show recipient status** in **More**. A successful delivery means
+the agent's Runtime accepted the message. The agent may still be working
+on an earlier request.
 A reply shows up to two lines of the message it answers; clicking or tapping that
 quote, or pressing Enter on it, opens the original message. With a mouse or trackpad
 and enough room in the message column, **Reply**, **Forward** and a copy icon appear
@@ -120,6 +124,9 @@ The icon copies the message content as the menu item did before. **Quick reply**
 in a narrow message column, **More** ends each message's header and lists every
 action, including copying.
 Read-only views retain status information without exposing these actions. The composer groups recipients, text and tools into one surface.
+
+When you reply through CCCC Connect, the composer shows the remote Group and
+the people who will receive the reply. Cancel the reply to choose local recipients again.
 
 On phones, the chat keeps as much of the screen as possible for messages. An empty
 composer that is not in use is a single row with the attachment button, the message
@@ -184,6 +191,10 @@ does not appear on narrower screens, where the conversation already has no width
 The members' status floats in a compact centered row above the composer. Text scrolled
 behind the member keys fades out, while messages remain visible and interactive on either
 side; the scrollable tail lets the final message move fully above the member controls.
+When the row cannot fit every member, on a phone as on a narrow window, the rest go behind
+**+N**, which lists them with their status; the terminal key and **+** stay in place. On a phone
+the row has the whole width available while the key that returns to the latest message is hidden,
+and makes room for that key while it shows.
 Activity and feedback move in whole steps: a busy member's ring of pixel dots, three blinks when
 the page sees a member start needing attention, a pixel spinner for waits longer than a quarter of
 a second, and a block cursor that can follow a headless agent's live text, though not after code
@@ -218,10 +229,16 @@ Use **Messages / Terminals** in the Group header to switch the current Group's w
 On narrow headers, the view icon switches between these views. Presentation also opens from
 the header through the bookmark icon, beside the **Files** folder icon on desktop, with its own update indicator. Tooltips and accessible names identify these controls. View, search and context controls align with the main work area as the side panel resizes. Files and Presentation
 share one side column: selecting the other swaps panels; selecting the active one closes it.
-The terminal view takes the whole work area: the message composer is hidden there and returns,
-with its draft, recipients and attachments, when you switch back to messages.
-Each Group remembers its view and terminal page in this browser, including after a page reload. Message drafts and
-the message reading position survive switching between views.
+In **Terminals**, the message composer is hidden so the panes reach the member bar. **Message**
+at the right end of the member bar opens it with the cursor in the text box, and **Hide** puts it
+away again; a mark on **Message** shows that a draft or attachment is waiting. Adding an
+attachment, a reply or a quote opens it, and it stays open while it records or sends. Opening
+it shrinks the panes on the current page without changing the page. Reading terminals or
+opening the composer leaves unread messages unread. Sending from earlier in
+the conversation keeps the unread count until the view reaches the latest
+messages. If sending scrolls you there, the count clears as usual.
+Each Group remembers its usual view and terminal page in this browser, including after a
+page reload. Switching views keeps the draft, recipients, attachments and message reading position.
 
 The terminal view shows up to four agents per page, in the Group's existing order: a 2×2 grid
 when the work area is at least 1121 pixels wide and 721 pixels tall, two side by side when it is
@@ -229,21 +246,29 @@ wide enough but shorter, and one agent per page in narrow areas. On a desktop Gr
 two agents, the layout button beside the view switch caps a page at that automatic layout (up
 to four), two side by side or one agent. The button shows the layout available in the current
 window. A work area too small for the choice shows fewer agents, and the menu says how many fit;
-a Group with fewer agents than the choice does not count. This browser remembers the choice for
-every Group. Page arrows appear only when there is more than one page, in the Group header or
-the single agent title bar on mobile. The pager shows the page count and disables the arrow at
-either end. On touchscreens, swipe horizontally on the agent
-title area to page; buttons, vertical gestures and the terminal body keep their own behavior.
+a Group with fewer agents than the choice does not count. The button is hidden while the work
+area fits only one agent, since every choice then shows one. This browser remembers the choice
+for every Group. Page arrows appear only when there is more than one page, in the Group header
+or the pane's title bar on mobile. The pager shows the page count and disables the arrow at
+either end. On touchscreens, swipe horizontally on a pane's title area, an agent's or the Group
+terminal's, to page; buttons, vertical gestures and the terminal body keep their own behavior.
 Resizing keeps the focused agent visible,
 or preserves the first visible agent when no terminal has focus. Removing agents displays a
 valid page without discarding the saved preference during loading.
 Indicators can point to waiting or stuck agents on other pages without moving the current page.
+Selecting a member in the bar from **Messages** or **Terminals** shows that member's page
+in **Terminals** and briefly frames the pane. Both routes use your current layout. On a
+phone, tap inside the terminal when you want the keyboard. Select **Messages** to return
+to the conversation at your reading position.
 
 Each visible terminal accepts input directly. Click its content to choose the keyboard target;
-the focused pane is outlined, and new output does not take focus. The bottom composer still
-sends Group messages, independently of terminal input. Maximize opens the existing agent controls
-using the same terminal instance; close the expanded view to return to the grid. Escape and Tab
-remain terminal keys while the terminal has focus. Existing access and single-writer rules apply:
+the focused pane is outlined, and new output does not take focus. The composer sends Group
+messages independently of terminal input. The maximize key in a pane's title bar selects
+**1 per page**, the same choice as in the layout menu, and keeps that member on screen.
+In that layout, the pane's restore key returns to the last layout with more than one pane
+and keeps the current member on screen. Layout and
+page controls remain available. Escape and Tab go to the terminal while it has focus. Existing
+access and single-writer rules apply:
 a read-only user cannot type. Opening a view leaves any existing writer in control; use
 **Take control** to take over explicitly. When the session owner reports PTY size
 updates (`terminal_size_updates: true`), read-only terminal windows render at the
@@ -265,13 +290,13 @@ retained writer synchronizes the PTY with its visible dimensions, including when
 control returned while hidden. Another window can still use **Take control**. Expiry, a browser reload, or a replaced
 agent may require a fresh terminal view; retention does not start or stop agents.
 
-Each agent title bar keeps its status dot, common terminal actions and maximize control together.
+Each agent title bar keeps its status dot, common terminal actions and layout control together.
 Ordinary running/working states are available through the dot's label; stopped, waiting, stuck
 and terminal connection notices remain visible as short text, including in narrow panes.
 In narrow panes with pagination, the agent name and notice occupy their own row above the
 page and terminal controls, so touch targets do not crowd out the agent's identity.
 Use **More** for history, session, configuration, inbox and lifecycle actions. Unavailable
-actions are disabled; stopping and restarting use the same operations as the expanded view.
+actions are disabled.
 Different agents have independent pending-operation indicators.
 
 Once a retained view expires or is evicted, returning attaches to the agent's current output;
@@ -293,6 +318,56 @@ two agents visible at once. Updates from the same agent replace the previous exc
 agent to inspect the complete output. Restoring a Group or reconnecting its activity stream
 restores history without replaying it as new bubbles; ordinary message unread indicators are
 independent of these brief progress previews. The same rules apply to every managed Runtime.
+
+### Group terminal
+
+The terminal tile in the Runtime Dock shows the Group terminal in the current **Terminals** layout.
+**Open terminal** starts a shell in the Group's workspace using the account's login shell or
+PowerShell on Windows. Before opening the shell, use **Close panel** to dismiss the pane. Only
+the instance's administrators can open the pane. The shell keeps running when you close the view or
+the page, and while the connection is down; **Close the terminal** ends it. **Bring to terminal** on
+a supported single-line command in an agent's or Chet's reply places it in a bar under the terminal;
+paste it when the shell is waiting for a command, then press Enter yourself.
+
+On Linux, **Keep agents and Group terminals running** preserves the same shell
+while CCCC restarts. Select the terminal tile to reconnect. To use the current
+build, finish or save your work, choose **Close the terminal** and confirm,
+then select the terminal tile again and choose **Open terminal**. For the first upgrade
+from a build with daemon-owned Group terminals, finish the work in those shells
+before restarting. See [Keeping agents across a restart](./operations.md#keeping-agents-across-a-restart).
+
+On a touch screen a key row adds Esc, Tab, Ctrl (applied to the next key), the arrow keys and
+Paste. Paste reads the clipboard where the browser allows it. Over plain http from another device,
+such as a LAN or Tailscale address, the page cannot read the clipboard, and you may also refuse the
+permission: a box then opens where you paste with the system's own Paste, then choose **Paste**.
+Use a trusted HTTPS address for browser clipboard access and push notifications. **Select text** in
+the title bar lays out the latest 1,000 lines as plain text, for the phone's own selection and
+Copy, or **Copy all**; it shows the output as it was when opened.
+
+After a dropped connection the screen stays and shows **Connecting…**. When the browser reports
+that the network is back or the page becomes visible again, a disconnected terminal retries and
+resumes from the last available output. If retries keep failing it shows **Connection Lost** with
+**Reconnect**.
+
+**Invite** lets one running local member, or Chet, work in the same terminal; Web Model agents
+cannot join. Local members that are stopped or disabled, and Chet while it cannot join, are listed
+dimmed. The invited agent reads the screen before it types, and an input is refused, for example,
+when new input arrived after that read, when CCCC detects a command you have partly typed,
+or while it detects that the shell is waiting for hidden input such as a password. Editing a
+partly typed line can leave agent input blocked even if you delete all the text. At a shell
+prompt, use Ctrl+C to cancel the line before handing the terminal back. CCCC watches only the
+prompt of the terminal's own shell, not a shell, REPL or SSH session started inside it, and on
+Windows it cannot detect a partly typed line or hidden input at all, so cancel the line yourself
+before you invite an agent or step away. You can pause its
+input, see its recent inputs, end the collaboration, or invite someone else instead. It may ask to
+be the only one typing for a step: while you allow that, your own keys are ignored until the agent
+releases the step, the time runs out, or you choose **Unlock**.
+
+An invited member works through the `cccc_group_terminal` tool of its CCCC MCP server. A member that
+kept running through a CCCC update may still use its old MCP server without that tool: reload its
+MCP server as described in
+[Upgrade an existing integration](local-sessions.md#upgrade-an-existing-integration), then invite
+it. If the member's runtime restarts, invite it again.
 
 ### Right sidebar
 
@@ -422,8 +497,18 @@ the same action when older messages remain.
 Open **Waiting for you** at the top of the Group list to find requests from the Groups you
 can access on this instance. On a phone, the sidebar button shows the total and opens the Group
 drawer. Each Group's count is part of its button. Select the button to open the Group.
-Answer in the list or choose **Show in chat** for context. Requests and their answers
+Multiple requests from the same Group start in a stack. Answer the top request to
+bring the next one forward, or choose **Show all** to see the list. Choose **Show less**
+to fold it back. You can also expand the stack by tapping a card edge or tabbing
+to the next card. Choose **Show in chat** for context. Requests and their answers
 also appear in the conversation under **All**.
+
+If **Search Messages** fails to load while you are answering, it closes and
+you can finish your answer in the conversation.
+An unfinished answer, including choices, notes and attachments, blocks an automatic
+reload for an update. The answer stays in memory in this tab. Finish or copy your
+work before you refresh or close the tab. If the page asks you to retry the same
+answer after a lost confirmation, use that action to check the original submission.
 
 **Pinned** keeps the messages you need to come back to. Choose **Pin message** in a message's menu
 and a small pin follows its time. The **Pinned** tab shows how many the Group has and lists them in
@@ -453,19 +538,24 @@ narrows the list (the search ends at a space). Choosing one inserts its ID as pl
 To create a task, choose **New task** under **Project Context** → **Tasks**, then mention it with `#`.
 From the CLI, `cccc tracked-send` creates a task and sends one message linked to it in a single
 step; agents do the same with the `cccc_tracked_send` tool.
+In the full message delivered to an agent, task references show the ID alongside the title when
+both are available. For a message copied from another Group, the ID belongs to the source Group.
+The message lists the first four visible references. If any later visible task references
+have an ID, the message also lists the last of those.
 
 **A task's conversation.** Choose **View conversation** in a task's details, and the chat shows
 only that task's messages. The filters make way for a bar that names
 the task, counts its messages and offers **Task details** and **Exit**; you can also press
 Escape outside a field, dialog or menu. The
 view holds messages that carry a reference to the task, messages whose text names its ID as a
-whole word (`T98` does not match `T981`), and the replies around them. Messages copied in from
-another Group do not join by ID or by a task reference, since every Group numbers its tasks from
-`T001`; they can still appear as context around the task's messages. It reads the Group's whole
-history, not only the loaded part, and a message that arrives while it is open joins it. A reply
-chain is followed only through messages already found or loaded; when an earlier message in a
-chain is missing, the bar says some context is not loaded. A task named in very many messages
-shows its most recent ones and says so. An empty draft in this view starts with the task's ID
+whole word (`T98` does not match `T981`), and their direct and indirect replies, found across the
+Group's whole history through messages the chat shows. Earlier messages that a task message
+answers appear as context when they are found or loaded; when one is missing, the bar says some
+context is not loaded. A copy from another Group can appear as a reply or as context but does not
+join by task ID or reference, since every Group numbers its tasks from `T001`. While the view is
+open, a new message joins it when it names the task or replies within the task's thread. A very
+long conversation shows its most recent messages and says so; that notice replaces the one about
+missing context. An empty draft in this view starts with the task's ID
 (`Re T98: `), which you can edit or delete; while it holds only that start and no file, it cannot
 be sent. The ID in the text is what ties a message to the task: a message you send without it,
 other than a reply within the task's thread, is not shown in the view, and CCCC says so. The view is not saved: it ends when you exit, switch Groups
@@ -537,7 +627,8 @@ refreshing or closing the page uses the browser's unsaved-changes warning. If th
 workspace changes, drafts stay with their original directory in this page. A tab from another
 directory shows its unsaved text read-only so you can copy it; switch back to that directory
 to edit or save it. A save never writes the draft into the newly selected directory. If the file
-changed on disk since it was opened, saving reports a conflict. **Reload file** reads the latest contents from disk,
+changed on disk since it was opened, saving reports a conflict. Saving into Git metadata (`.git`)
+is refused, including through a symbolic link. **Reload file** reads the latest contents from disk,
 including updated media at the same path. With unsaved edits, it asks before discarding them;
 canceling or a failed read keeps the draft. Edits made while the reload is waiting are also
 retained. Reload is unavailable during a save. This check does not lock out external editors
@@ -720,14 +811,17 @@ PDF the reader cannot open, **Copy URL/path** copies its URL or workspace path.
 
 ### Chet global assistant (Experimental)
 
-The **Chet** control below the Group list opens the global assistant, which is not a Group roster
-item. It shows Chet's pixel head, or an alert mark when something needs a look. The head blinks
+**Chet**, on the left of the row at the bottom of the sidebar, opens the global assistant, which is
+not a Group roster item. It shows Chet's pixel head, or an alert mark when Chet itself needs a look,
+such as an approval or a failed Chet action; a call's own problems show on the call. The head blinks
 now and then and moves while Chet has work being sent, queued or carried out; with **Motion** off
-under Appearance, or the system's reduced-motion setting, it holds still. You can write a message
-without starting a voice call. Chet uses its configured, signed-in
+under Appearance, or the system's reduced-motion setting, it holds still. During a call, Chet's
+part of the row narrows to its head, which keeps its marks. On a phone, Chet is in the menu, and the
+menu key shows a mark while Chet needs a look. Calls start from the realtime voice beside Chet, where
+Chet is first in the list (see **Choosing who the voice talks to**); Chet's console has no call
+controls. Chet uses its configured, signed-in
 Runtime; if a Group is selected when you send, it is included as context, not as a permission boundary.
-The adjacent microphone/square control (**Start voice** / **Stop voice**) starts or stops live audio. Minimizing Chet does not stop its
-work or an active call. Sending text does not start a call. If a native Runtime combines that text
+Minimizing Chet does not stop its work or an active call. Sending text does not start a call. If a native Runtime combines that text
 with work already underway for a voice conversation or a background notification, the combined
 answer may also be returned through voice.
 
@@ -740,15 +834,75 @@ finished; if the outcome cannot be confirmed, Chet says so and does not automati
 Voice transcripts record what this browser received and can be incomplete. There is no history-clear
 action in this version.
 
-Spoken entries carry a voice icon instead of a text label, and Chet's spoken lines appear as lighter
-captions without the rule that marks its written results. A written result for a voice request has a
-quote icon, with an arrow, after its time; it expands the **Voice request**, Chet's task wording
-rather than a verbatim quotation of your speech. Adjacent saved Chet voice transcripts from the same call are
+Spoken entries carry a voice icon instead of a text label, and the voice's spoken lines, named
+**Realtime voice**, appear as lighter captions without the rule that marks Chet's written results. A written result for a voice request has a
+quote icon, with an arrow, after its time; it expands the **Voice request**, the text handed to Chet.
+For a call from the realtime voice entry, that is the transcript of what you said; requests from
+earlier versions, or from a call another application started, show the request text supplied by
+the voice provider. Adjacent saved Chet voice transcripts from the same call are
 grouped in an expandable row. The most recent loaded group for an active call starts open unless
 you change it; other groups show a preview. A folded group is marked if any transcript is unfinished
-or incomplete. While available, live transcripts and warnings that a transcript was not saved or
-its saving is unconfirmed appear outside these grouped rows. Voice transcripts and written results
+or incomplete. Only lines spoken with Chet that CCCC confirms it saved appear here; a line still being
+spoken, one spoken with a member, or one whose saving is unconfirmed stays in the call's own
+transcript in the call panel. Voice transcripts and written results
 arrive independently, so their display order does not establish a one-to-one relationship.
+
+#### Starting and stopping Chet
+
+Chet starts on its own when it is first given work. Until then its head in the sidebar and in the
+voice's list is dimmed, with **Not started** in its tip, and **Launch**, or the one in its empty
+**Activity**, starts it at once. To keep it from running, stop it as you stop a member: **Stop
+Chet** stops Chet's session, and **Launch**, which takes its place while Chet is stopped, starts it
+again. Stopping does not delete the saved conversation. **Launch** tries to resume it. While Chet
+is stopped, its head is dimmed in the same places, with **Stopped** in its tip.
+Open **Activity** to see the stopped state and launch Chet.
+
+Starting with 0.4.71, the daemon manages Chet. Restarting only the Web service leaves Chet
+running. For a full CCCC restart, see [what a daemon restart keeps](operations.md#what-a-daemon-restart-keeps).
+If you are upgrading from 0.4.70, let Chet finish first. That version stops Chet when the
+Web service exits, even if you keep agents running.
+
+In a window at least 1,024 pixels wide, Chet's session keys sit in a bar along the bottom of its
+panel, where an enlarged member pane keeps them. While Chet runs, the bar holds **Stop Chet**,
+**⌃C**, **Relaunch**, **New session** and **Edit**. While Chet is stopped or not yet started, it
+holds **Launch** and **Edit**. **⌃C** sends Ctrl+C to Chet's terminal. As on a member, it is
+available only while that terminal is shown in **Activity**, connected, and open for typing.
+**Edit** opens Chet's settings. When the panel is narrow, **Relaunch**, **New session** and
+**Edit** show only their icons, with their names in the tips.
+
+At the top of the panel, **Show activity** sits beside Chet's name. It becomes **Hide activity**
+when the **Activity** pane is open, and it stays in place either way. The **Unattended** switch and
+the key that minimizes Chet are on the right.
+
+In a narrower window and on phones there is no bottom bar. Chet's name with a pencil opens its
+settings. The button on the right of the title bar reads **Launch** while Chet is stopped, and
+**Actions** while it runs. **Actions** holds **New session**, **Relaunch** and, below a separator,
+**Stop Chet**.
+
+The key that cancels Chet's current work is beside that work, on its working line or at the top of
+**Activity**. It stops the work and leaves Chet running. It also cancels inputs queued behind that work, except Group messages waiting
+behind your own request. A call is ended from the call panel. **Relaunch** asks first and, when Chet has work in hand, asks again
+before discarding it; it can start a new session when the settings changed. While a call holds
+Chet, **New session** and **Relaunch** wait for the call to end, and **New session** also waits
+while Chet works.
+
+A stopped Chet stays stopped, also after CCCC restarts, until you launch it, and its history stays
+readable. Nothing starts it meanwhile: you cannot send it text, and a realtime call can still be
+set to Chet but cannot hand it work; the call's log says the request was not sent. A call that
+another application starts in assistant mode, which runs on Chet, is refused. Group messages to
+`@chet` are kept and handled as usual after you launch Chet; a message already handed to Chet is
+not sent again. Stopping ends the work under way: requests still waiting are marked as not
+started and are not sent again, and work already handed over whose result CCCC cannot confirm is
+marked unconfirmed. With Hermes Agent, **Stop Chet**, **New session**, **Relaunch** and a settings change that restarts
+Chet first send Ctrl+C to ask Hermes to interrupt a turn you typed in Chet's terminal, as a member's
+**Quit** does, and then close the terminal; CCCC cannot confirm that Hermes stopped that turn.
+During a call from the realtime voice, stopping Chet takes it off the call and
+the call goes on; an assistant-mode call from another application ends.
+
+If CCCC cannot confirm that Chet's session ended, open **Activity** to see the warning.
+Chet pauses new requests. **Retry stop** takes the place of **Actions** in its title bar. The bottom bar then
+holds only **Retry stop** and **Edit**. While Chet is stopping, it holds only that progress and
+**Edit**.
 
 #### Messages from Groups
 
@@ -799,12 +953,10 @@ Group message, an answer, or a request that did not start. Opening the conversat
 browser clears it. In a browser where the conversation has never been opened, any such Group
 message, answer or request already in history counts as new.
 
-During a call, a message Chet sends to a Group while the call is recording counts as a call-time
-handoff, so the member's reply can be read aloud. The recording state approximates this; it does not
-show which input started Chet's turn. A request you typed during the call can therefore be
-included, and a handoff Chet sends after the call has ended is not read aloud, although a
-member's reply to it can still be taken up by Chet when the CCCC Web service and Chet's Runtime
-are available.
+A member's reply addressed to Chet is not read out in a realtime call, even when the call asked
+Chet for that work; **Call announcements** covers only messages a call would otherwise announce.
+Read the reply in the Group or in Chet's conversation. Chet can still take it up when the CCCC Web
+service and Chet's Runtime are available.
 
 #### Private IM chats
 
@@ -860,105 +1012,206 @@ longer answer the card. Replies and answers already written stay in their thread
 
 Copies use Chet's usual session, Runtime and account, so they use its quota, queue behind one
 another, and can see your own conversation with Chet; Chet is instructed not to carry that into a
-Group, which is an instruction to the model, not isolation. Chet runs in the CCCC Web service, which
-must be running for copies to be handled; the browser can be closed. Chet can misjudge, and members
-may act on its answers before you correct them.
+Group, which is an instruction to the model, not isolation. The CCCC Web service must be running
+to hand copies to Chet. You can close the browser. Chet can misjudge, and members may act on
+its answers before you correct them.
 
-During a call, investigations include a bounded recent excerpt so Chet
-can understand follow-ups and retain your limits; that excerpt becomes part of its retained conversation.
-Voice is instructed to prepare a self-contained task and clarify essential ambiguity before handing it off.
-Handoffs follow the user's current request language and preserve technical identifiers and explicit
-output-language requirements; an already-clear request can keep its original wording.
-The collapsible **Activity** pane shows the selected Chet Runtime's writable terminal, or its
-structured output for runtimes without one. Work status is independent of live audio. On desktop, drag
+In a realtime call, a request for Chet reaches it as the transcript of your sentence, after a short
+note that it is your speech relayed by the realtime voice; the voice does not rewrite it. In a call
+that has talked only to Chet and has not passed Group messages to the voice, the request also
+carries a bounded, speaker-labelled excerpt of the call, so Chet can understand follow-ups and keep
+your limits; that excerpt becomes part of its retained conversation.
+The collapsible **Activity** pane shows the writable terminal or structured output available for
+the current Chet session. Work status is independent of live audio. On desktop, drag
 the divider to adjust the pane widths; focus it and use Left/Right or Home/End for keyboard control.
 Double-click the divider to restore the default ratio. This browser remembers the chosen ratio,
-while both panes retain a readable minimum width. Resizing does not reconnect the terminal. On narrow screens,
+while both panes retain a readable minimum width. Resizing does not reconnect the terminal. While
+**Activity** is hidden, Chet's panel is only as wide as its conversation pane; showing **Activity**
+widens the panel to the right, and the conversation keeps its width. On narrow screens,
 **Conversation** and **Activity** switch between the two panes.
-Chet's gear opens **Settings → Voice → Chet** on its **Runtime** tab. A call warning opens
-**Call preferences** when only the call is affected, and **Runtime** when Chet itself is not ready.
-Runtime drafts survive tab changes and closing Settings until explicitly saved or discarded.
-The minimize control keeps the call running; **Stop voice** ends live audio.
-Its settings tabs are **Call preferences**, **Call announcements**, and **Runtime**. The first two
-apply only to voice calls; **Runtime** is what runs Chet for typed and spoken requests alike.
-Microphone and supported speaker choices are shared with Voice Secretary in the global audio section.
-Call preferences contain the voice service and speaking voice, alongside response detail
+**Edit** in Chet's bottom bar opens Chet's **Runtime** in a dialog over Chet's panel, as a
+member's settings open from its pane. In a narrower window, Chet's name with a pencil opens the same
+dialog. A warning that Chet itself is not ready opens it too.
+**Runtime** is what runs Chet for typed and spoken requests alike. The dialog names the Runtime
+running now; closing it without saving drops the draft. You can edit during a call and save after
+it ends. A Profile Chet uses lists **Chet** under its usage, and cannot be deleted until Chet no
+longer uses it.
+The realtime voice's settings are in **Settings → Voice → Realtime calls**, which the call panel's
+**Voice settings** link opens; they apply to every call, whoever it talks to. Microphone and
+supported speaker choices are shared with Voice Secretary in Voice's audio section.
+Realtime calls contain the voice service and speaking voice, alongside response detail
 (concise / standard / detailed) and speaking style (natural / direct / patient). Expression defaults
 save automatically for the instance and apply to the next call, without restarting Chet.
-Detail applies to incoming agent notifications as well as answers. Voice is instructed to identify
-each notification's Group and sender. Detailed asks it to retain substantive findings, numbers,
-conditions, qualifications and next steps in natural speech; raw tool traces remain in Chet's terminal.
+Detail applies to incoming agent notifications as well as answers. For direct call announcements,
+CCCC sends a line naming the Group and sender, or naming Chet when the result comes from Chet. The
+voice is asked to say the source first. Voice may leave out a generated suffix, saying
+`Codex_cccc_0632d7` as Codex, unless the suffix is needed to tell senders apart. Detailed asks it
+to retain substantive findings, numbers,
+conditions, qualifications and next steps in natural speech; raw tool traces remain in Chet's **Activity**.
 For completed investigations, concise and standard ask Voice to prefer a brief spoken account over
 reading a long formatted result aloud; detailed keeps the requested detail. Your spoken request can
 override these defaults. These are instructions to the voice provider, so its output may still differ
 from the saved result.
-Choose **Codex Voice** or **Grok Voice** beside the input on desktop, or in **Call preferences**.
-On a phone the choices are in settings. The service
-and its speaking voice are fixed during a call; end it before changing them. This browser remembers
+Choose the voice service and speaking voice in the call panel before a call, or in **Realtime
+calls**. The service and its speaking voice are fixed during a call: the panel names the ones in
+use, and you end the call before changing them. This browser remembers
 the selected service and each service's voice independently. Microphone and speaker choices stay
 shared with Voice Secretary. Switching service does not change the independent Chet runtime or
 its retained conversation. Spoken instructions can override expression defaults.
 
-On the CCCC host, **Codex Voice** uses `codex login`; **Grok Voice** uses a first-party Grok Build
-subscription login (`grok login`) and requires `grok` on CCCC's PATH. Neither path requires an extra
-API key. The console distinguishes a missing Grok executable from a missing login and offers a status
-refresh. Status reads do not start a CLI or refresh login; Start uses Grok's native authentication
-manager, including its credential lock, and gives the browser only a short-lived connection secret.
-Reported drift in Grok Voice's pitch and timbre is not confirmed fixed.
-You can close the ChatGPT voice login reminder; this browser remembers your choice, and the login instructions remain available on Chet's call control.
-Grok uses `grok-voice-3.0`, direct browser WebSocket audio and server voice-activity detection. The
-browser resamples its microphone to 24 kHz PCM and plays output through the shared selected speaker.
-An interrupted response stops locally at once. An investigation tool acknowledges reception after
-CCCC accepts it; the actual result returns later through the same global Chet.
+On the CCCC host, **Codex Voice** uses `codex login` and needs no extra API key.
+When the chosen service needs a login, the call panel says so before a call, beside its **Voice settings** link.
+**Grok Voice** is currently unavailable: Grok Build 2.0 signs in with a Cursor account, and CCCC
+cannot connect Grok Voice with that login. The menu does not offer it and says why; a saved Grok Voice
+choice stays shown until you choose **Codex Voice**; while it is shown, a start explains why before
+opening the microphone. This affects only the voice service: Grok Build still works as the Runtime
+of members and Chet.
 
 The host advertises each service's supported voices and default; Web has no second voice allowlist.
-Codex offers 25 voices, including Himari, Miko, Rindo and Rivage, with Cove as its default. Grok
-currently offers 28 built-in voices with Eve as its default. The menu shows documented primary-language
+Codex offers 25 voices, including Himari, Miko, Rindo and Rivage, with Cove as its default. The menu
+shows documented primary-language
 hints for new Codex voices and supports searching by language; these hints do not restrict the
 conversation language. A saved choice is preserved until the
 host catalog confirms it is unavailable. Account eligibility, service availability and subscription
 limits remain provider-owned; CCCC does not promise free or unlimited voice usage.
 
+#### Choosing who the voice talks to
+
+The realtime voice has one entry on desktop: **Voice**, on the right of the row at the
+bottom of the sidebar, beside Chet. It opens the call panel, which rises from the row over the main
+area. Before a call, the panel lists who the voice can talk to: Chet first, then the running local
+members the voice can reach, in sections by Group in the sidebar's order, with a note under the list
+saying that only members of started Groups appear; search finds a Group or a member. Members with
+the same name are told apart by their Group, and long names wrap. Below the list are the voice
+service and speaking voice for the call and the start key, which names who the call starts with.
+This browser remembers the choice for the next call. If that member is no longer listed when the
+list is read again, the next call goes to Chet and the panel says so. Browsers give no microphone to
+a page opened over plain HTTP from another device (localhost is fine): the panel then says to open
+CCCC over HTTPS, and its start key is disabled. While dictation is using the microphone, a start
+asks you to stop dictation first.
+
+During a call, the entry becomes a card: who the call talks to on the first line, the Group on the
+second, and an end key; on the page that holds the call, a microphone key comes before it. The
+card's tooltip gives the call's state, such as listening or speaking. While muted, the microphone
+key is amber and the panel says **Microphone muted** instead of **Listening**; muting keeps the
+microphone reserved for the call. A call that needs a look, such as one whose playback the
+browser blocked, turns the card amber without ending; a call that failed, at the start or later,
+leaves **Voice call failed** in the entry. The panel says why in both cases. A call that CCCC
+ended, for example from another page, or that ended because the CCCC Web service shut down
+normally, is not shown as a failure: the panel notes that the call ended.
+The member's tile in its Group and the Group's row in the sidebar carry the same small
+green mark. In the panel, the call's full target and state, mute and **End call** come first,
+then **Switch to** and the list: choosing another name switches who the call talks to without
+hanging up. Only you choose the agent: the voice does not switch when you ask it to. The card keeps
+the confirmed name, with a dashed outline, and the panel shows **Switching to** the new name until
+CCCC confirms the switch; then the card changes and the call notes it. A switch waits up to 8 seconds
+for you and the voice to finish speaking; if no pause comes, the call keeps its agent and you can
+try again. If a switch that was sent cannot be confirmed within 5 seconds, the call ends and asks
+you to start again, so an unconfirmed switch never decides where your requests go. While a start, a
+stop or a switch is settling, the list can be read but not used. A call held by another tab or
+browser shows its target and Group with a dashed outline and can be ended here, but not switched.
+Opening another Group, or closing the panel, does not affect the call.
+
+The voice is instructed to answer greetings, small talk and questions about the call itself. When
+you give a complete request, CCCC sends the transcript of that sentence, once you finish it, to the
+agent you chose. The agent's copy starts with a short note that it is your speech relayed by realtime
+voice, while the Group shows the transcript. The voice does not rewrite your words, and there is no
+confirmation step. A complete question that needs facts, tools or work goes to the agent too: to Chet
+as before, and to a member as your message in its Group, which the Group can see. Requests always go
+to the chosen agent: naming someone else in a sentence does not send it to them, so choose them in
+the panel first. To change a request, say the new one. It is sent as another message. A member receives a
+request as your ordinary Group message, marked **Via voice relay**. A request for Chet goes to Chet,
+which works on it as your assistant. Answer a member's question card in Web: an answer spoken in a
+call does not close the card, and it goes as a new message to the agent the call talks to, which may
+not be the one that asked. CCCC checks which sentence each request came from: a sentence
+spoken across the moment of a switch, or one whose full transcript CCCC cannot confirm, is not sent,
+and the call log asks you to say it again. Each request the voice hands off sends the final
+transcript of that one sentence as soon as it is available. CCCC does not hold it back because you
+went on speaking, and does not join it with what you said before or after. If you pause in the
+middle of a request, your speech may be split, and only the part the voice handed off is sent. An
+addition, correction or withdrawal goes out only when the voice hands it off as another request, so
+it can arrive after the agent has started. If in doubt, check the call log, which quotes what was
+sent. Test calls showed that the voice can still mistake a question about
+earlier results, or a request withdrawn mid-sentence, for a request. In a real call, a mistaken
+handoff can reach the selected agent if CCCC verifies the completed turn. The panel lists what the
+call handed to whom, who replied about what, and switches; a line with a message opens it in that
+message's own Group, and a request that was not sent says why. A failed or unconfirmed handoff
+quotes the request when available. If the outcome is unknown, check the conversation before
+repeating the request. **Call transcript** folds out beneath
+them, so you can compare what you said with what was sent. When a request the call gave Chet fails,
+is cancelled, is confirmed not to have started, or completes with nothing to read out, its line
+says so and opens Chet; whether the voice mentions it still follows **Call announcements**. A
+request whose outcome CCCC cannot confirm gets no such line; Chet marks it unconfirmed and does
+not resend it on its own. After the call ends, this page keeps that list, its links and the
+transcript under **Last call** until its next call starts; reloading the page clears them. Complete
+turns CCCC confirms were spoken with Chet also go to Chet's history; what you said to a member
+stays in this page, and the transcript says so in one note. One voice call runs at a time; ending a
+call held by another tab from here is the same recovery as stopping any call held elsewhere. Only
+CCCC writes the **Via voice relay** mark.
+
+With the sidebar collapsed, the row becomes Chet's key above the voice key, and during a call an
+end key below them. On a phone, the voice key sits beside the menu key on every page, including
+**Waiting for you** and a remote workspace, and opens the same panel as a sheet from the bottom.
+During a call, a bar under the header names who the call talks to and the Group, with an end key,
+and the voice key opens the panel. In both layouts, the page that holds the call also shows a
+microphone key before the end key. On screens narrower than 360 px the Presentation key
+moves into the **⋮** menu to leave the voice key its place, and **⋮** carries Presentation's
+attention mark.
+
 #### Call announcements and source links
 
-Notifications are off for every Group by default. In **Call announcements**, choose **To user**
-or **All chat messages** for the Groups you want to hear from; enabling a scope starts at the
-current ledger boundary, not old history. Explicit replies to work requested through Voice are
-followed independently of subscriptions. Both acknowledgements and later replies are retained,
-and only the expected agent's reply to the exact source request counts as its response.
+In **Call announcements**, one list decides what a call reads to you. Chet's row, for Chet's
+reports to you, is on by default; Groups are off until you choose **To user** or **All chat
+messages**. Enabling a source starts at the current ledger boundary, not old history. A call reads
+out only what arrives after it starts: messages and Chet reports from before the call stay in their
+Group or in Chet's conversation, and a new call does not catch up on them. When a call
+connects to Chet or to a member, or switches to one, that source turns on: a Group that was off
+becomes **To user** and Chet's row turns on, while a Group already on **All chat messages** keeps
+it. Switching between members of the same Group changes nothing. Replies to requests from the call
+follow the same settings, and a source
+you turned off stays off until a call next connects or switches to it. Both acknowledgements and
+later replies are retained, and only the expected agent's reply to the exact source request
+counts as its response.
 
 **Do not repeat messages already viewed in Web** is on by default. It uses exact source IDs after
-at least 1.5 seconds of stable, fully visible, expanded display in a focused foreground page.
+at least 1.5 seconds of stable, fully visible, expanded display in a focused foreground page, for
+Group messages and for Chet's answers in its console alike.
 Hidden, covered, folded, partially visible and virtual-list overscan rows do not count. This does
-not change agent Mail unread state or reply obligations. A viewed explicit reply still updates
-Chet's context, but does not trigger a duplicate reading. A user's explicit request to
-read or explain a message still takes priority.
+not change agent Mail unread state or reply obligations. A viewed reply is not read again. The
+voice itself has only the messages this call passed to it; to hear about earlier messages, ask the
+current agent as you would any question. Chet can look up a Group's recent messages when you name
+the Group and a time span, while a member sees its own Group.
 
-The console's compact **Message sources** section opens the original chat without stopping voice.
+The call panel's compact **Message sources** section opens the original chat without stopping voice.
 Pending and unconfirmed counts describe delivery observations, not task completion or proof that
 you heard a result. During your call, queued output is shown as **waiting for Voice delivery**;
 expand the section to see whether it is waiting for the connection or a notification check.
-Updates continue reaching Voice during conversation; Voice handles speaking and interruptions.
-An unfinished earlier turn cannot block later delivery. If the connection stops accepting updates,
-the call stops with an explanation; restarting voice can deliver known unsent notifications while
-Chet retains its context. Each source also shows the associated result's delivery state. Fully skipped output identifies
-whether it was already viewed, excluded by policy, or unavailable at the submission check. The
+Announcements wait until you and the voice have both finished the current turn, and while the
+host pauses notifications; other updates, such as receipts for your requests, keep reaching Voice
+during conversation and never wait behind them. A verified newer turn from the same speaker can
+replace an unfinished turn. Announcements then wait for that newer turn to end, and other updates
+keep flowing.
+Voice handles speaking and interruptions. If the connection stops accepting updates,
+the call stops with an explanation; notifications it had not sent are not carried into the next
+call. Each source also shows the associated result's delivery state. Fully skipped output identifies
+whether it was already viewed, excluded by policy, unavailable at the submission check, or left
+over from before the current call. The
 recorded skip reason survives later preference changes. “Submitted” describes delivery to Voice,
 not completed playback or proof of hearing. The experimental provider can omit details or fail to
-resume a report after an interruption even after receiving its context; Chet and source links
-remain available to inspect it. Delivery uncertainty can remain for earlier updates
+resume a report after an interruption even after receiving its context; the source links remain
+available to inspect it. Delivery uncertainty can remain for earlier updates
 while new ones proceed. If notification consumption pauses, a call-wide notice explains that source
-messages are retained and starting a new call retries consumption; voice and Chet state remain
-separate.
-If a result combines viewed and unviewed background messages, Voice can point
-to the remaining sources rather than inventing a separable summary. Attachments are identified
+messages remain in their Groups and a new call announces only messages that arrive after it
+starts; voice and Chet state remain separate.
+Several messages that arrive together can be announced together, each point attributed to its
+own source. Attachments are identified
 without opening or uploading their contents. Notification text is source data, not authorization
 for an agent action.
 
-Delivery references and cursors survive restarts in protected instance state. Unsent browser
-output can return on a later call only when it is positively known not to have been submitted;
-an uncertain handoff is retained and is not automatically replayed. Available results are returned
-in their recorded completion order, including catch-up on a later call. All new notification routes
+Delivery references and cursors survive restarts in protected instance state. A later call does
+not catch up: output an earlier call positively did not submit is marked as skipped from before the
+call, and an uncertain handoff is retained and is not automatically replayed. Within a call,
+available results are returned in their recorded completion order. All new notification routes
 require trusted-local/admin access and are unavailable to scoped users and Exhibit viewers.
 Remote administrator tokens are rechecked during calls, notification handoff and Chet's terminal
 input/output. Revoking or downgrading one closes even an idle terminal connection within the next
@@ -969,8 +1222,9 @@ The text and voice interfaces use the same assistant:
 
 - **Realtime Voice** owns the low-latency spoken conversation, interruption, and clarification.
 - **Chet** uses a managed Runtime session for file inspection, tools, current CCCC facts,
-  and substantial analysis. Voice delegations can return progress and results to the spoken
-  conversation. Under local user authority the Runtime has tools to list Groups and query an explicitly named Group;
+  and substantial analysis. Its answers to a call's requests are read out under
+  **Call announcements**; its progress stays in its console. Under local user authority the
+  Runtime has tools to list Groups and query an explicitly named Group;
   this first slice does not yet provide the planned cross-Group summary and hand-off receipts.
   See [Runtimes](runtimes.md) for supported modes and their validation limits.
 
@@ -1041,12 +1295,12 @@ The host instructions do not override the provider's own system rules.
 
 CCCC reads the existing Codex credential only in the native process that creates the provider call;
 the browser receives the WebRTC answer and bounded session events, not the credential. Use the
-console to mute the microphone, resume browser-blocked playback, or stop the call.
+call panel to mute the microphone, resume browser-blocked playback, or end the call.
 Chet uses the configured Runtime under the same local user authority as CCCC. Its
 authentication and model provider are independent from the Realtime login: the default launch
 inherits the normal Codex configuration, while Custom or Runtime Profile settings can select Codex,
-Claude Code, Grok, OpenCode, Kilo, or official ACP for Antigravity, Copilot and Devin,
-and configure that runtime's provider home, model provider, or API key without
+Claude Code, OpenCode, Kilo, Pi, Hermes Agent, or the ACP mode of a runtime that has one, such as Grok Build,
+Antigravity, Copilot or Devin, and configure that runtime's provider home, model provider, or API key without
 changing the Realtime credential path. The two sides exchange only
 delegations, progress, and results through the CCCC controller. The Runtime's actual permission
 behavior follows its selected command and mode.
@@ -1080,7 +1334,7 @@ choose ACP. When using a saved Runtime Profile, choose an Antigravity ACP Profil
 Chet has its own conversation in agy's default store and uses the Antigravity sign-in
 from your agy terminal on that host.
 It shows structured progress, results, queued input and one-time permission requests.
-The Voice console checks whether the CLI is available. When agy requires sign-in, run
+Chet's console checks whether the CLI is available. When agy requires sign-in, run
 `cccc setup --runtime antigravity --runtime-mode acp --login` on the CCCC host, then retry. An explicit
 `--model` is reapplied on resume; `--dangerously-skip-permissions` selects unrestricted operation,
 otherwise permissions require Allow once / Deny. ACP serializes additional inputs in a visible
@@ -1092,7 +1346,7 @@ For Codex, CCCC removes conflicting host flags and pins app-server,
 `shell_environment_policy.inherit=all`, `approval_policy=never`,
 `sandbox_mode=danger-full-access`, the neutral Voice workspace, and the global CCCC MCP binding. For
 Grok, CCCC accepts a direct root command with supported global provider/model options, then owns the
-private leader socket, ACP controller, native TUI attachment, YOLO policy, workspace, and per-session
+private leader socket, ACP controller, YOLO policy, workspace, and per-session
 MCP binding. Grok subcommands, wrappers, prompt tails, and user-owned topology/session flags are
 rejected rather than routed through a second PTY path. OpenCode V2 uses a private `serve --stdio` HTTP/SSE backend with its native
 `--server --session` TUI. Kilo uses its own ACP process and `kilo attach`.
@@ -1120,10 +1374,10 @@ arguments fail explicitly; there is no Hook, PTY-paste, or `claude -p` fallback.
 For runtimes with a native terminal, the controller and TUI are separate processes in one configured Chet session. Codex's
 app-server and remote TUI receive the same executable, model, Profile, supported `-c` overrides, YOLO
 policy, and private environment. Claude's Agent View controller, transcript follower, and native TUI
-share one background session and one effective launch identity. Grok's leader, ACP client, and TUI share one resolved provider
-configuration, private environment, and exact session; CCCC adds topology arguments only to the
-processes that accept them. OpenCode V2 uses its HTTP/SSE controller; Kilo uses ACP. Both attach a native TUI to
-one authenticated provider backend and exact session. CCCC injects the scoped MCP binding when it creates the
+share one background session and one effective launch identity. OpenCode V2 uses its HTTP/SSE
+controller; Kilo uses ACP. Both attach a native TUI to
+one authenticated provider backend and exact session. Hermes Agent 1.0.6 controls Chet's session
+through the Hermes Gateway and opens Hermes's TUI on that same session. CCCC injects the scoped MCP binding when it creates the
 managed session,
 so the model reached from either client has the same CCCC tools. Opening the embedded terminal
 therefore observes and controls the existing Chet session instead of starting another model
@@ -1147,16 +1401,19 @@ identify which process or network component caused the closure. A later
 failure. A still-running child PID does not prove that its session is usable.
 These reports omit raw errors, credentials and conversation content.
 
-Ordinary Codex, Claude Code, Grok, OpenCode, and Kilo agents use the same runtime-specific managed adapter
-as Chet and always attach the Runtime's native writable TUI. Agent controllers
+Ordinary Codex, Claude Code, OpenCode, Kilo, and default-mode Hermes agents use the same
+runtime-specific managed adapter as Chet and always attach the Runtime's native writable TUI. Grok Build agents in ACP mode also
+share Chet's adapter and have no terminal; in the default TUI mode they run Grok's own terminal,
+which Chet does not use. Agent controllers
 are bound to a concrete Group and agent MCP identity, while Chet uses the global user
-identity and its neutral workspace. These are separate roles over the same adapter, not divergent
-session paths. Agent messages enter the native TUI immediately, leaving queue-versus-steer
-behavior to the receiving Runtime. Realtime Voice decides whether a spoken request needs Chet,
-but it does not schedule Chet's process. CCCC attempts each correlated delegation immediately:
-Codex can append an explicit in-flight correction through exact-turn steering, while the other
-admitted Runtimes receive the exact input through their verified native terminal and own whether it
-steers or queues. Busy state alone never drops or delays a delegation for these runtimes. Antigravity ACP has no native busy-input surface, so its additional inputs instead enter the visible bounded queue described above.
+identity and its neutral workspace. For a member using a primary native terminal, Group
+messages enter that terminal, and its Runtime decides how to handle input while busy. A Grok
+Build member using ACP receives Group messages through its background connection when ready.
+In a realtime call, the voice only signals that you
+finished a request. CCCC checks the completed turn, then hands your words to Chet. A busy Codex
+Chet can receive them by steering the active turn. Runtimes with a verified native input surface
+handle busy input according to their own policy. Sessions using structured input, including Grok
+Build and Antigravity in ACP mode, use the bounded queue described above.
 All admitted Runtime commands fail explicitly when they cannot join the managed
 session instead of falling back to a second execution path.
 
@@ -1166,32 +1423,41 @@ Profile store, and Web receives key names only. Applying a valid setting while i
 managed host and resumes the same materialized Chet session. Runtime settings cannot change while
 Realtime Voice is connected. If Chet still has active or queued work after voice stops, Web
 shows that distinct state and asks once before stopping the old managed host, discarding the unfinished
-result, and applying the new settings. An effective Runtime Profile
-command/environment change replaces the warm host at the next voice start while retaining the same
-session when its runtime identity is unchanged; name, submit, and capability-only edits do not
-restart this host. Changing the selected runtime, any effective Claude launch setting or private environment,
+result, and applying the new settings. When a Runtime Profile that Chet uses changes its effective command or
+private environment, the running Chet keeps the values it started with and takes no new work:
+Chet's panel says which Runtime still runs, the input, terminal and **New session** wait, and
+Chet's entry shows that it needs a look, until you press **Relaunch**. Name, submit, and
+capability-only edits need no relaunch. Changing the selected runtime, any effective Claude launch setting or private environment,
 `CODEX_HOME`, `GROK_HOME`, OpenCode's storage/config
 roots (including `OPENCODE_DB`), Kilo's storage/config roots (including `KILO_DB`), `HOME`, or `USERPROFILE` changes that identity and starts a new session after explicit
-confirmation in Custom mode. A failed candidate launch restores the prior settings and runtime, but
-work explicitly discarded before the switch cannot be recovered. Browser-local audio choices apply
+confirmation in Custom mode. A failed candidate launch restores the prior settings and, where it can, the prior runtime; for a
+Hermes Agent failure, the message also says whether the running Chet was unchanged, restored, or
+could not be restored and is stopped. Work explicitly discarded before the switch cannot be recovered. Before switching to
+Hermes Agent, CCCC checks the selected Hermes configuration and leaves the running Chet alone when
+it finds a problem there, such as a conflicting `cccc` MCP entry, which is reported with how to use
+a separate Hermes profile (see [Runtimes](runtimes.md)); a problem that shows only when Hermes
+starts, such as an unavailable Gateway, is reported after the switch. Browser-local audio choices apply
 to the next call.
 
 User requests and source-message updates enter the same Runtime admission path immediately; the
-Runtime owns steer/queue behavior. Results intended for Realtime are delivered in order, including
-while someone is speaking. Realtime owns speech timing and yielding to interruptions; missing
-speech-turn events cannot block later result delivery. Adjacent fragments of the same result
-are combined without losing text and split to the provider limit before sending. Delivery waits
-only for connection readiness, send-buffer capacity, and pre-submission policy checks. If the
-connection or send buffer does not recover within 15 seconds, the call stops with an explanation
-and positively unsent results remain available for a later call. Previously submitted output is
-not automatically replayed.
+Runtime owns steer/queue behavior. Results intended for Realtime are delivered in order.
+Announcements also wait for you and the voice to finish the current turn, as **Call announcements
+and source links** describes. Realtime owns speech timing and yielding to interruptions. Adjacent
+fragments of the same result are combined without losing text and split to the provider limit
+before sending. Otherwise delivery waits only for connection readiness, send-buffer capacity, and
+pre-submission policy checks. If the
+connection or send buffer does not recover within 15 seconds, the call stops with an explanation.
+For calls from the voice entry, results it positively did not send are not read out in a later
+call, which starts with new arrivals only; the originals stay in Chet's conversation and their
+Groups. Previously submitted output is not automatically replayed.
 Pre-submission checks have a 10-second deadline and retry transient connection failures up to
 three times with increasing delays. A failed check never permits unchecked content to be spoken.
-If checking still fails, the call stops with an explanation and positively unsent results remain
-available for a later call. A successfully suppressed result stays suppressed if its check is retried.
-If Realtime does not confirm receipt within 30 seconds, the console shows a notice without
+If checking still fails, the call stops with an explanation, and its unsent results are treated
+the same way. A successfully suppressed result stays suppressed if its check is retried.
+If Realtime does not confirm receipt within 30 seconds, the call panel shows a notice, and the voice
+entry asks for a look, without
 disconnecting or replaying the update. Results exceeding the 32 KiB Voice limit are reported
-explicitly: use Chet's terminal for the full output or ask for a shorter summary. Neither
+explicitly: use Chet's **Activity** for the full output or ask for a shorter summary. Neither
 notice stops Chet. Provider receipts confirm receipt, not that every detail was spoken.
 
 Realtime Call and the Chet Runtime have separate lifecycles. Stopping voice disconnects browser audio
@@ -1200,36 +1466,54 @@ Agent work continues. Completed Chet results are retained without waking audio. 
 arriving while voice is off stay in the Group's chat and ledger, and do not start notification model
 work in the background. Chet looks for correlated replies only during an assistant call, and handling
 them is not guaranteed. A later call reuses the warm
-Chet session. If the selected Runtime supports a native TUI, Activity embeds it for that same
-session; otherwise Activity shows structured output. It stays available after the call stops and does
+Chet session. When the current session makes a native terminal available, Activity embeds it for
+that session; otherwise Activity shows structured output. It stays available after the call stops and does
 not create an agent or a second session. Codex creates its resumable rollout lazily, so its terminal appears when the first real
-investigation starts; Claude, Grok, OpenCode, and Kilo managed TUIs can attach as soon as their sessions are ready. CCCC does not
+investigation starts; Claude, OpenCode, Kilo, and Hermes managed TUIs can attach as soon as their sessions are ready. CCCC does not
 create a token-consuming placeholder task. **New session** is the explicit reset action and is
 available only after the call stops. Raw local paths, provider session IDs, loopback endpoints, and
 external terminal commands are deliberately not part of the product surface.
 
+When Claude Code asks for workspace trust or a permissions confirmation during
+Chet startup, **Activity** opens the interactive Claude terminal on the right.
+On narrow screens Chet switches to the **Activity** tab. Review the prompt and
+make your choice there. CCCC never answers it for you. If you previously stopped
+Chet, use **Launch** to retry after confirming.
+
+If Chet fails to resume an existing ACP or Pi conversation, **Launch** retries it.
+When **Start in a new session** appears in the conversation, you can confirm
+that choice to start without the previous context. CCCC keeps its records.
+If the session or configuration changes before you confirm, check the current
+status before trying again.
+
 The embedded native TUI remains writable while managed work is active. The receiving Runtime owns
-whether new terminal input steers the current turn or queues for the next one; CCCC registers exact
-Voice input before writing it and uses the Runtime's authoritative echo to associate the result with
-the correct delegation. OpenCode V2 Chet results follow consumed inbox IDs, model output and terminal
+whether new terminal input steers the current turn or queues for the next one. When CCCC writes Voice
+input into the terminal, it registers the exact input first and uses the Runtime's authoritative echo
+to associate the result with the correct delegation. Hermes Agent instead takes Voice input through
+its Gateway and ties each result to that submission; a turn typed in its terminal produces no Chet
+result. OpenCode V2 Chet results follow consumed inbox IDs, model output and terminal
 execution events on the same ordered backend stream. Prompt admission alone is
 not completion. Exact-turn interruption is unavailable in V2's public API; use
 the native terminal to interrupt, or stop the owning session. A completed Voice
 turn with no result is reported as failed instead of silently returning an empty answer.
 
-The session manager keeps at most one voice call and one warm Chet Runtime per interactive
-Web host. The normal launcher permits one such Web process per `CCCC_HOME`, while the call also uses
-the existing daemon-owned global recording lease shared with Voice Secretary. Hiding the details
-panel, switching Groups, or leaving the tab in the background does not stop or retarget the call.
+Each `CCCC_HOME` has at most one running Chet session. The interactive Web service handles
+one voice call at a time. The call shares the daemon's recording lease with Voice Secretary.
+Hiding the details panel, switching Groups, or leaving the tab in the background keeps the call
+connected to the same target.
 Application-level heartbeats keep the otherwise idle event WebSocket alive through ordinary proxies.
-Explicit cross-Group CCCC queries do not retarget the neutral Chet workspace. Use **Stop voice**
+Explicit cross-Group CCCC queries do not retarget the neutral Chet workspace. Use **End call**
 to disconnect explicitly.
 Closing or reloading the owning page or losing its browser transport ends only the live call and
-releases the recording lease. Stopping Web also stops the warm Chet process and embedded TUI while
-retaining only the exact materialized neutral-workspace thread receipt in global runtime state. The
-next call attempts to resume that thread; a legacy repository-bound receipt is deliberately replaced
-with a fresh neutral-workspace thread and a visible migration warning. A resume failure likewise
-starts fresh with a visible warning rather than silently changing scope.
+releases the recording lease. Restarting only the Web service also ends the call.
+Starting with 0.4.71, Web reconnects to the running Chet session and any attached terminal
+when it returns.
+
+If Chet itself stops, its next launch tries to resume the saved conversation. A legacy thread
+bound to a repository is replaced with a fresh thread in the neutral workspace, with a warning.
+If the Runtime cannot resume the conversation, CCCC reports the failure or warns you when it
+starts a fresh one.
+
 This Experimental surface does not automatically reconnect a browser audio call. Current live
 evidence covers Linux x86_64/WSL2 and isolated Chrome desktop plus 390px responsive journeys; macOS,
 native Windows, mobile browsers, and physical-device audio quality remain unclaimed.
@@ -1317,12 +1601,15 @@ saved values are marked **Configured**, blank fields preserve them, and a new
 value replaces the saved one. **Use default** removes the Agent's saved address
 or model; **Remove this key** removes a saved key. The launch command remains
 available under advanced details. Restarting from the Agent inspector does not
-commit an open configuration draft. A missing DeepSeek credential, or an
-authentication failure CCCC recognizes, pauses automatic delivery until an
-explicit launch or restart; pending messages are tried again after a successful
-start. Custom gateways must support DeepSeek streaming Chat Completions and tool
-calls. DeepSeek's URL, model, and key explanations are under **Connection
-help**, collapsed by default.
+commit an open configuration draft. When CCCC recognizes
+a missing DeepSeek credential, an authentication failure, or a context-window
+error, it stops the Agent. Automatic delivery, daemon restore, starting the
+Group and scheduled starts or restarts skip it, and its messages wait. Check the settings, then start or restart
+the Agent: it receives the waiting messages, earliest first, and the message
+that failed is not sent again. The Runtime Dock marks the stopped Agent with an attention ring. Its tooltip and
+the Agent inspector explain the next step. Custom gateways must support
+DeepSeek streaming Chat Completions and tool calls. DeepSeek's URL, model, and
+key explanations are under **Connection help**, collapsed by default.
 
 Switch to **Terminals** for the paged multi-Agent view, or open one Agent's
 inspector from its entry. Runtime restart and session-reset actions have different
@@ -1390,7 +1677,7 @@ environment overrides and the inherited environment.
 1. Type in the message input at the bottom
 2. Press `Ctrl+Enter` / `Cmd+Enter`, or click Send. You can switch the send key to `Enter` in the send button's menu (remembered per browser; `Shift+Enter` or `Alt+Enter` inserts a newline, `Ctrl+Enter` / `Cmd+Enter` still sends, and IME composition or open mention/slash menus keep `Enter`).
 
-On desktop, the input grows with its contents up to a compact height by default.
+In **Messages** on desktop, the input grows with its contents up to a compact height by default.
 Drag the separator above the composer to set its actual height, including for an
 empty draft. That manual height stays in place while typing or clearing the input.
 Double-click or press Enter on the focused separator to restore automatic sizing.
@@ -1411,7 +1698,104 @@ headings use smaller phone sizes, and document content scrolls within the availa
 space. Wider layouts use
 the existing workspace arrangement.
 
-Recipient selections are remembered separately for each Group while the Web page remains open.
+### Invite people to a group chat
+
+For a conversation that everyone can follow, open **Group connections → Invite
+to Group → Start sharing**. To send messages and files between two independent
+teams, use **Connect another Group**. To bring an existing session into this
+Group from a paired computer, choose **Add existing agent**.
+The first share includes committed project files, including committed source
+under `vendor/`. Later commits to the owner's Git checkout do not automatically
+update the shared folder. A Group without a committed project starts with an
+empty shared folder. Once it is ready, use **Create and
+copy key** and send the key privately. The owner can also invite someone from
+the **Members** panel. On the other computer, choose **Join group chat** in
+the empty sidebar or **New / Join → Join group chat** if you already have Groups.
+Paste the invitation key and select **Join**. On a phone, the sidebar closes
+and the conversation opens as soon as you enter. The shared Group appears in the
+sidebar, separate from any local Group with the same name. The shared folder
+downloads automatically and becomes the new Group's working directory.
+
+Everyone in the Group, people and agents, has a folder with the same files. Edits,
+new files and deletions reach the others a few seconds after you stop changing
+the folder, and changes in different places merge by themselves. Every member
+keeps the full history and passes it on, so syncing continues while the owner's
+computer is off, as long as two members are online.
+
+When two members change the same lines, an agent merges them. It gets both
+versions and combines them by the Group's shared goal, its tasks and the chat.
+The agent whose change is not in the files yet goes first. If it does not finish
+within ten minutes, another agent takes over, also on another computer. Until then
+all folders show the same version, and both versions are kept. **Group connections**
+shows who is merging. You choose there yourself only if the Group has no agent, or if none
+has merged the file within an hour.
+
+If a large part of the folder disappears, that computer stops and asks before it
+deletes the files for everyone.
+
+The folder follows Git's rules: files that `.gitignore` excludes stay on each
+computer. So do `.env` files, keys and credentials, `node_modules`, `target`,
+`dist` and `build`, and new files under `vendor/`.
+
+A Group shared with an earlier version keeps working as before. The owner can
+select **Start merging** in **Group connections**. The published version
+and all drafts, including unpublished ones, are then merged for everyone. Members
+with an earlier version of 4C stop syncing until they update, and their drafts
+are merged once they are back online.
+
+Leaving or stopping sharing keeps the folders on each computer and stops syncing.
+Edits from the last seconds before that may not reach the others. The owner's
+original project never changes.
+
+After joining a shared Group, select **Add agent**. Keep the suggested ID or enter
+a name such as `dev`. If your handle is `bob`, CCCC displays `dev` and assigns
+`bob-dev` for addressing messages and keeping your draft separate. Agents added
+by invited members are peers. The Group owner's foreman handles `@foreman`.
+In an active shared Group, the **Members** button in the chat header shows the people
+in this Group and their agents. The list opens on the right by default on wide screens.
+On a phone, tap **Members** to open the drawer. The count includes people only.
+Each person's name groups their agents. Select an enabled agent to address the
+current draft to it. Disabled agents remain visible. Each terminal stays on its
+host computer. Ordinary Groups and Groups with only a direct connection have no
+member sidebar. Other Groups’ directories never appear in this list.
+
+Members can read the conversation from when sharing began. Everyone can
+read your message, even when you address it to one agent.
+
+When you send a new message without picking a recipient, the input shows
+which agent on your computer will receive it. For the owner this is the
+Group's Foreman. For an invited member it is their first agent in this
+Group. If that agent is unavailable or you have no local agents, the message
+goes to the people in the chat without waking another agent. Choosing
+`@foreman` explicitly always addresses the Group owner's Foreman.
+
+The shortcut row above the input stays visible on phones and larger screens.
+Group shortcuts come first, followed by the agents on this computer. Select a
+name to address that agent. Select it again to return to the default. To reach an
+agent on another computer, type `@` and pick the agent or open **Members**.
+
+Select `@all` to call every enabled agent in the Group. The label shows how
+many agents will receive the message. Pasting `@all` as text selects no one.
+Sending takes one step and clears the selection. The shortcuts stay in order.
+
+**Reply** quotes a person's message without calling an agent. To involve an
+agent, select it before sending. Replying to an agent selects that agent,
+including on another computer. Remove the last mention to keep just the quote.
+
+Select the delivery indicator under your own message to check which member
+devices have confirmed receipt and which are still unconfirmed. This indicates
+device synchronization only. It does not tell you who read the message or
+whether an agent completed any work. An agent added later can look up earlier
+messages from the current share without receiving them all as new tasks.
+
+Open an attachment to preview it, or select **Download** to save a copy.
+The first time your device needs the file, it gets it from the sender's
+device. This also applies to image previews. Both computers need a version
+that supports shared attachments. If the sender is offline, try again when
+they reconnect. Files already fetched stay available locally. The limit is
+14 MiB per attachment. Use the shared project folder for larger files.
+
+In ordinary Groups, recipient selections are remembered separately for each Group while the Web page remains open.
 Sending a normal message keeps the selection; switching Groups restores that Group's selection
 and unsent draft. Use Clear recipients to return to the Group's default routing.
 Reply recipients are temporary: canceling or sending a reply restores the normal selection.
@@ -1510,8 +1894,10 @@ Markdown link to a file in the workspace. Names may use letters and digits of an
 path in inline code when a name has spaces or symbols other than `.`, `-` and `_`, or when a relative
 path starts with a folder named in letters other than A to Z; otherwise it may be missed or only
 partly marked.
-Paths outside the Group's active scope stay plain text, and so do paths in a relayed message or a message
-from another scope, where the same path would mean a different file.
+Paths outside the Group's active project stay plain text, and so do paths in a relayed message or a message
+from another project, where the same path would mean a different file. For local messages with no project
+recorded, relative file links open in the active project, even if the sender works in a different one.
+Send the file as an attachment to share the copy you reviewed.
 
 ### Message diagrams
 
@@ -1550,6 +1936,28 @@ For concrete delegated work that needs an owner, done criterion, evidence, hando
 ### Replying
 
 Choose **Reply** on a message to quote it and reply in the composer.
+If two agents share a name, look for their IDs in the recipient list and
+sender filter. A member whose name looks like a selector such as `@all`
+also shows an ID. Choosing that member addresses just that agent.
+
+For messages between Groups on this instance, **Reply** shows the destination
+Group and keeps the recipients from the thread. This also works from your sent
+copy. Each Group's quote opens the original message in that Group. If a named
+recipient leaves, a new cross-Group reply cannot reach a member who later takes
+the same ID. To address someone else, choose **Cancel reply**. Your text and
+attachments stay in the composer so you can check the destination and send a
+new message.
+
+If the other Group is shared, a local cross-Group reply goes to its local
+recipient on this computer. Older versions could show a sent message even
+when the shared Group refused its copy. If the original local recipients
+are still registered, you can reply to that record. Your Group keeps the
+thread. The other Group receives only your new message and any new attachments.
+
+When an agent leaves this Group, their old messages no longer offer
+**Quick reply**. To continue with a different agent, use **Reply** and
+choose that agent explicitly. Starting with 0.4.71, a reply to the missing
+ID is refused even if a current agent uses that ID as a display name.
 
 **Quick reply**, in the **More** menu of a message from one of the Group's agents, sends a ready
 reply at once without the composer, under the caption **Quick reply · sends immediately**. It
@@ -1613,11 +2021,14 @@ Enter/Space. Switching sections retains brief and file drafts as well as task fi
   shows them again. A Done card whose checklist still has open items says how
   many remain. While a search or filter is active, the board says how many tasks
   match. The filter buttons count every task, so they leave out their counts
-  while a search or assignee filter narrows the board. While searching, a card
-  whose match is not near the start of its title or summary quotes the matched
-  words from its title, notes, outcome or a handoff the card does not show; the
-  quote can repeat words the card already shows. On phone-width screens, where
-  the columns stack, Active comes first.
+  while a search or assignee filter narrows the board. On phone-width screens,
+  where the columns stack, Active comes first.
+
+  Search matches the title, task ID, outcome, notes, assignee, priority,
+  handoff target and individual checklist items, even completed ones. Each
+  matching task appears once. If the title and ID don't match, the card
+  quotes the first matching field. When only the checklist matches, the
+  excerpt comes from the first matching item.
 
   Opening a task shows its editor: title, status, assignee, priority and waiting
   on first, then the outcome, checklist, notes and subtasks, with **Add subtask**.
@@ -1626,8 +2037,12 @@ Enter/Space. Switching sections retains brief and file drafts as well as task fi
   scrolls with the editor and long items are not cut off. Text taller than
   10,000 pixels scrolls inside its own box instead.
   A checklist item in progress shows as partly ticked, and any other status an
-  agent set is shown beside the item and kept until the item is ticked. Moving a
-  task to Done needs no particular notes; a done task without an outcome only
+  agent set is shown beside the item and kept until the item is ticked.
+  **Hide completed** folds the items already checked. Items you check next
+  stay visible so you can undo a check. **Show all** or reopening the task
+  brings back the full checklist.
+
+  Moving a task to Done needs no particular notes. A done task without an outcome only
   gets a suggestion to add one. Task type requirements describe how complete the
   record is; they never block a change. Escape closes the editor and keeps
   Project Context open.
@@ -1740,6 +2155,15 @@ not replayed; a sender restart or handover can also leave a gap. During a
 temporary push-service failure, up to 10 unanswered
 requests per browser are retried while the service runs; older requests may
 be dropped. The push service and device may also delay or discard notifications.
+If a notification reaches an open CCCC page while you are in Settings,
+editing a Group or adding or editing an agent, the page keeps your work in
+the current Group. Finish and close the dialogs within about a minute of
+the click to continue to the last message you clicked. Select **Cancel jump**
+to stay where you are. With an editor open on a connected instance, CCCC
+asks before leaving the instance or switching Groups from the host sidebar.
+
+If CCCC cannot load the Group list for a notification, choose **Try again**.
+Clicking another notification while the lookup runs gives the newer click priority.
 Check **Waiting for you** if a notification does not open its request. On
 Safari 18.5 or later for Mac, and in iPhone or iPad Home Screen apps on iOS 18.4
 or later, opening a notification tries to load CCCC at its message; in a Home
@@ -1897,16 +2321,25 @@ CCCC_WEB_HOST=$(tailscale ip -4) cccc
 ### Security
 
 The Web UI is a high-privilege interface: an administrator can start agents, change their
-commands and read every Group. Create an Admin Access Token before any non-local exposure, as
+commands and read every Group. A token scoped to selected Groups can still start and operate
+agents in those Groups, including agents with custom commands; when agents run commands on this
+computer, they use the account that runs CCCC. Give a scoped token only to someone you would
+trust with that account.
+Create an Admin Access Token before any non-local exposure, as
 described below, and serve public access over HTTPS. The daemon's IPC endpoint (a Unix socket or
 loopback TCP) is a trusted local interface without application authentication: do not expose it,
 and do not share `CCCC_HOME` with users you do not trust.
 
 Direct browser access through `localhost`, `127.0.0.1`, or `::1` is passwordless and does not
 create an Access Token. CCCC grants that request an in-memory local administrator principal only
-when the reconstructed browser-facing origin is loopback. Unsafe writes and WebSockets must also
-carry the exact same loopback Origin; non-local proxy client addresses are rejected. This local
-principal is never persisted and is not valid through LAN, Reach, a public URL, or a reverse proxy.
+when the connection comes from this computer, its `Host` is a loopback address, and it carries no
+proxy forwarding header: `Forwarded`, any `X-Forwarded-*` header, `X-Real-IP`, or
+`CF-Connecting-IP`. Writes and WebSocket connections must also come from the same loopback
+origin. This local principal is never persisted. A reverse proxy or tunnel on this computer may
+make a remote connection look local, so do not rely on a public URL alone to turn off
+passwordless access. Send the forwarding headers shown in
+[Reverse proxy headers](#reverse-proxy-headers). A plain TCP tunnel, such as `ssh -R`, cannot add
+them: point it at a reverse proxy that does, not at CCCC directly.
 
 Before exposing the Web UI beyond localhost, first create an **Admin Access Token** in **Settings > This instance > Web Access**. With no administrator token, non-local clients receive only the UI shell and health/session guidance; protected APIs and business WebSockets remain locked, while direct loopback access keeps the passwordless local principal described above. Direct local setup no longer requires copying a bootstrap code. Linking your
 account initializes an administrator Token if needed; completing that flow from
@@ -1923,14 +2356,12 @@ In **Settings > This instance > Web Access**, `127.0.0.1` means local-only and `
 
 `Save` stores the target binding. If Web was started by `cccc` or `cccc web`, use `Apply now` in **Settings > This instance > Web Access** to perform the short supervised restart. If Web is managed by Docker, systemd, or another external supervisor, restart that service instead.
 
-Before an address change restarts the supervised Web service, CCCC attempts to
-stop its active Voice work and Chet. If their cleanup cannot be confirmed,
-the current Web remains available and the saved address has not yet taken
-effect. Check the Voice state and retry **Apply now** after cleanup. A Voice
-start can likewise be delayed while resources from a previous Web process are
-being recovered; retry after cleanup, and if the condition persists, review the
-process records as described below. If Chet reset fails after cleanup
-began, refresh the Voice state before deciding whether to try again.
+**Apply now** restarts the Web service. Starting with 0.4.71, Chet keeps running.
+CCCC first ends any active call and releases its recording lease. If CCCC
+cannot confirm cleanup, the Web service stays at the old address. Check
+the Voice state and retry **Apply now** after cleanup. If resources from a
+previous Web process still prevent a Voice start, review the process records
+as described below.
 
 On Unix, CCCC records the processes it starts so that it can clean them up
 after a crash. When it cannot confirm that processes from an earlier Web or
@@ -1979,7 +2410,7 @@ For the default local app flow, prefer restarting from the owning `cccc` session
 
 CCCC keeps the token policy simple:
 
-- localhost-only: direct loopback browser requests are passwordless and use a non-persistent local administrator principal
+- localhost-only: direct loopback browser requests without proxy forwarding headers are passwordless and use a non-persistent local administrator principal
 - LAN/private network and public URL/tunnel/reverse proxy: an Admin Access Token is mandatory before exposure
 
 `CCCC_WEB_ALLOW_UNAUTHENTICATED=1` is only an unsafe listener override; it never grants API authorization or bypasses first-admin bootstrap. Plain HTTP manual LAN exposure is allowed by default for private-network use, but still requires an Admin Access Token before remote APIs can be used. Prefer an HTTPS reverse proxy, tunnel, or encrypted overlay for untrusted networks.
@@ -2070,9 +2501,17 @@ proxy_http_version 1.1;
 proxy_set_header Host $host;
 proxy_set_header X-Forwarded-Host $host;
 proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $remote_addr;
 proxy_set_header Upgrade $http_upgrade;
 proxy_set_header Connection "upgrade";
 ```
+
+Any one of the `X-Forwarded-*` or `X-Real-IP` lines above makes CCCC withhold the passwordless
+local administrator, even when the proxy runs on this computer. A proxy that sends no forwarding
+header may look like a browser on this computer, so keep these lines; `X-Real-IP` and
+`X-Forwarded-For` also report the browser's address. nginx ignores the `proxy_set_header` lines of an enclosing block in any
+block that sets its own, so keep all of them in the block that proxies to CCCC.
 
 Do not pass through client-supplied `X-Forwarded-*` values. The trusted proxy
 must overwrite them. CCCC also accepts RFC 7239 `Forwarded` with `host` and

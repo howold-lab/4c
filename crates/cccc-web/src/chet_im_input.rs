@@ -112,6 +112,8 @@ async fn dispatch(
     #[cfg(test)]
     test_hooks::after_claim(id).await;
     // A `/stop` from this chat since the input was taken: never submit it.
+    // Read before waiting: a Stop or Launch meanwhile fences this input out of the new owner.
+    let epoch = state.codex_voice.chet_epoch();
     let Some(gate) = in_hand.submit_gate().await else {
         in_hand.settle_stopped(&state.client, id).await;
         return Ok(Sweep::Done);
@@ -125,7 +127,7 @@ async fn dispatch(
     let _handed_over = stops.hand_over(id, input);
     match state
         .codex_voice
-        .submit_chet_input(&state.home, id, &request)
+        .submit_chet_input(&state.home, id, &request, epoch)
         .await
     {
         Ok(()) => {

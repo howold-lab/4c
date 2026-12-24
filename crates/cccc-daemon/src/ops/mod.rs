@@ -4,7 +4,7 @@ pub(crate) mod actor_delivery;
 pub(crate) mod actor_delivery_preamble;
 mod actor_delivery_render;
 pub(crate) mod actor_delivery_worker;
-mod actor_listing;
+pub(crate) mod actor_listing;
 pub(crate) mod actor_profile_runtime;
 mod actor_retirement;
 pub(crate) mod actor_runtime;
@@ -26,7 +26,7 @@ mod backlog;
 pub(crate) mod capabilities;
 mod chet_group_wait;
 mod chet_history;
-mod codex_mcp;
+pub(crate) mod codex_mcp;
 pub(crate) mod codex_voice_analyst;
 pub(crate) mod codex_voice_controller;
 pub(crate) mod codex_voice_lifecycle;
@@ -36,6 +36,7 @@ pub(crate) mod connect_outbound;
 mod connect_peer;
 mod context;
 mod direct;
+mod shared_group;
 pub(crate) mod trackers;
 pub(crate) use connect::ConnectService;
 mod context_projection;
@@ -51,8 +52,9 @@ mod group_creation;
 mod group_reset;
 mod group_runtime;
 mod group_scopes;
+pub(crate) mod group_terminal;
 mod groups;
-mod hermes_runtime;
+pub(crate) mod hermes_runtime;
 mod im;
 pub(crate) mod instruction_files;
 #[cfg(test)]
@@ -89,6 +91,15 @@ pub(crate) mod runtime_delivery;
 mod runtime_mcp;
 pub(crate) mod runtime_restore;
 mod runtime_session;
+#[cfg(unix)]
+pub(crate) use runtime_session::decision::Conflict as ResumeConflict;
+pub(crate) use runtime_session::decision::refused as resume_refused;
+#[cfg(unix)]
+pub(crate) use runtime_session::resume_failure::ResumeBlocked;
+pub(crate) use runtime_session::{LAUNCH_RESUME, actor_resume_enabled};
+// Only the Unix session owner reads these.
+#[cfg(unix)]
+pub(crate) use runtime_session::{ClaudeResumeBlocked, resume_enabled as runtime_resume_enabled};
 pub use runtime_session::{GrokWorkspaceKey, grok_provider_cwd};
 #[cfg(test)]
 mod context_tests;
@@ -101,6 +112,7 @@ mod terminal_history_source;
 mod terminal_text;
 mod usage_limits;
 mod voice_notifications;
+pub(crate) use voice_notifications::ordinary_viewed_batch;
 pub(crate) mod voice_secretary;
 mod web_model_connectors;
 pub(crate) mod working_state;
@@ -119,6 +131,7 @@ pub(crate) fn resolve_operation(request: &DaemonRequest) -> Option<Operation> {
         hermes_runtime::resolve_operation,
         group_copy::resolve_operation,
         group_scopes::resolve_operation,
+        group_terminal::resolve_operation,
         actors::resolve_operation,
         actor_switch::resolve_operation,
         local_sessions::resolve_operation,
@@ -139,6 +152,7 @@ pub(crate) fn resolve_operation(request: &DaemonRequest) -> Option<Operation> {
         connect::resolve_operation,
         connect_peer::resolve_operation,
         direct::resolve_operation,
+        shared_group::resolve_operation,
         connect_outbound::resolve_operation,
         runtime_state::resolve_operation,
         dots_events::resolve_operation,

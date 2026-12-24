@@ -196,11 +196,56 @@ describe("DocumentAttachment", () => {
     expect(document.body.textContent).toContain("workspaceBinary");
   });
 
-  it("says so when the file cannot be read", async () => {
+  it("reports missing attachments on 404/410 without promising download, while keeping download for preview failures", async () => {
     respondWith("gone", 404);
     await open("text");
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("attachmentNotOnDevice");
 
+    await act(async () => root?.unmount());
+    root = null;
+    document.body.replaceChildren();
+
+    respondWith("gone", 410);
+    await open("pdf");
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("attachmentNotOnDevice");
+
+    await act(async () => root?.unmount());
+    root = null;
+    document.body.replaceChildren();
+
+    // 500 或网络错误：文件可能仍可下载，保留原提示。
+    respondWith("oops", 500);
+    await open("text");
     expect(document.querySelector('[role="alert"]')?.textContent).toBe("documentPreviewFailed");
+
+    await act(async () => root?.unmount());
+    root = null;
+    document.body.replaceChildren();
+
+    // 弹出层 404 缺失时隐藏下载链接，不承诺仍可下载；500 时保留下载链接。
+    respondWith("gone", 404);
+    const host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root!.render(
+        <MessageLinkPreview
+          preview={{
+            kind: "text",
+            href: PREVIEW,
+            label: "notes.txt",
+            downloadHref: "/download/notes.txt",
+          }}
+          isDark={false}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("attachmentNotOnDevice");
+    expect(document.querySelector('a[download="notes.txt"]')).toBeNull();
   });
 
   it("checks a replacement PDF address before placing it in the browser viewer", async () => {

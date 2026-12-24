@@ -27,6 +27,7 @@ export function SelectMenu<Value extends string | number>({
   trigger: triggerContent,
   title,
   note,
+  onOpenChange,
 }: {
   value: Value;
   options: SelectMenuOption<Value>[];
@@ -46,6 +47,8 @@ export function SelectMenu<Value extends string | number>({
   title?: string;
   /** A line above the options, such as why the current choice cannot fully apply. */
   note?: ReactNode;
+  /** Observes the list opening, e.g. to load its options on demand. */
+  onOpenChange?: (open: boolean) => void;
 }) {
   const selected = options.find((option) => option.value === value);
   return (
@@ -54,6 +57,7 @@ export function SelectMenu<Value extends string | number>({
       value={value}
       disabled={disabled}
       modal={false}
+      onOpenChange={onOpenChange ? (open) => onOpenChange(open) : undefined}
       onValueChange={(next) => {
         if (next !== null) onChange(next);
       }}

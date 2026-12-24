@@ -275,6 +275,7 @@ export function AudioAttachments({
                   download={links.downloadName}
                   title={downloadTitle(links.label)}
                   aria-label={downloadTitle(links.label)}
+                  iconOnly
                   className={classNames(
                     "flex min-h-10 min-w-10 flex-shrink-0 items-center justify-center border-l border-[var(--glass-border-subtle)] pr-1 transition-colors hover:bg-[var(--glass-tab-bg)] md:min-h-8 md:min-w-8",
                     showSeekBar ? "rounded-tr-2xl" : "rounded-r-full",

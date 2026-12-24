@@ -98,3 +98,13 @@ it("shows the managed and self-hosted settings as separate routes on the target"
   expect(routes).toContainEqual(expect.stringContaining("公网 URL / 隧道 → 公网 URL"));
   expect(request.mock.calls.map(([path]) => path)).toEqual(["/api/v1/connect"]);
 });
+
+it("links to the account website so an unused instance can be removed", async () => {
+  const panel = await select("Laptop");
+  const link = [...panel.querySelectorAll<HTMLAnchorElement>("a")].find(
+    (item) => item.textContent === "前往账户官网设备列表",
+  );
+  expect(link?.href).toBe("https://account.test/?lang=zh");
+  expect(link?.target).toBe("_blank");
+  expect(link?.rel).toContain("noopener");
+});

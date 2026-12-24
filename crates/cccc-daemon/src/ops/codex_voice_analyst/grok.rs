@@ -16,14 +16,22 @@ const LEADER_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 mod command;
 mod session;
 
+/// Limit automatic native session selection to commands known to open a chat.
+/// In particular, don't append flags to subcommands, explicit IDs or prompts.
+pub(crate) fn accepts_session_id(command: &[String]) -> bool {
+    command
+        .get(1..)
+        .is_some_and(|args| command::parse_arguments(args).is_ok())
+}
+
 pub(super) struct PreparedGrok {
     pub(super) leader_command: Vec<String>,
     pub(super) acp_command: Vec<String>,
     pub(super) executable: String,
-    tui_arguments: Vec<String>,
     rules: String,
     model: Option<String>,
     reasoning_effort: Option<String>,
+    pub(super) verify_model: bool,
     socket_path: PathBuf,
 }
 
@@ -32,7 +40,6 @@ pub(super) struct LaunchedGrok {
     pub(super) process: Arc<process::ChildOwner>,
     pub(super) auxiliary_processes: Vec<Arc<process::ChildOwner>>,
     pub(super) session_id: String,
-    pub(super) tui_command: Vec<String>,
     pub(super) resumed: bool,
     pub(super) cleanup_paths: Vec<PathBuf>,
 }
@@ -100,10 +107,10 @@ pub(super) fn prepare(
         "stdio".into(),
     ]);
     Ok(PreparedGrok {
+        verify_model: false,
         leader_command,
         acp_command,
         executable,
-        tui_arguments: parsed.tui_arguments,
         rules: parsed.rules.join("\n\n"),
         model: parsed.model,
         reasoning_effort: parsed.reasoning_effort,
@@ -152,6 +159,7 @@ pub(super) async fn launch(
             &session_id,
             prepared.model.as_deref(),
             prepared.reasoning_effort.as_deref(),
+            prepared.verify_model,
         )
         .await?;
         Ok::<_, io::Error>((session_id, resumed))
@@ -167,25 +175,11 @@ pub(super) async fn launch(
             return Err(error);
         }
     };
-    let mut tui_command = vec![prepared.executable];
-    tui_command.extend(prepared.tui_arguments);
-    tui_command.extend([
-        "--leader".into(),
-        "--leader-socket".into(),
-        prepared.socket_path.to_string_lossy().into_owned(),
-        "--resume".into(),
-        session_id.clone(),
-        "--cwd".into(),
-        cwd.to_string_lossy().into_owned(),
-        "--always-approve".into(),
-        "--no-alt-screen".into(),
-    ]);
     Ok(LaunchedGrok {
         protocol,
         process: acp_process,
         auxiliary_processes: vec![leader],
         session_id,
-        tui_command,
         resumed,
         cleanup_paths: vec![prepared.socket_path],
     })

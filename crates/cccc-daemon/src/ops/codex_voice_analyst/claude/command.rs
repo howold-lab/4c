@@ -23,6 +23,70 @@ pub(in crate::ops::codex_voice_analyst) struct PreparedClaude {
     pub(super) settings_path: PathBuf,
 }
 
+fn resolve_command(
+    configured: &[String],
+    environment: &BTreeMap<String, String>,
+    inherited: &BTreeMap<String, String>,
+    preferred: Option<&Path>,
+) -> io::Result<(PathBuf, ParsedArguments)> {
+    let default_command = ["claude".to_owned()];
+    let configured = if configured.is_empty() {
+        &default_command[..]
+    } else {
+        configured
+    };
+    let mut command_environment = inherited.clone();
+    command_environment.extend(environment.clone());
+    let executable = launch_command::resolve_runtime_executable(
+        &configured[0],
+        &command_environment,
+        preferred,
+    )?;
+    let filename = executable
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !direct_claude_filename(&filename, cfg!(windows)) {
+        return invalid(
+            "Claude managed sessions require the direct claude executable; wrappers and renamed binaries are not supported",
+        );
+    }
+    let parsed = parse_arguments(&configured[1..])?;
+    Ok((executable, parsed))
+}
+
+/// The session owner sends only a refusal code. Reuse the private settings
+/// file it already prepared, without transferring its secrets over IPC or
+/// rewriting the file a resumable Claude job depends on.
+pub(super) fn refused_analyst(
+    home: &HomeLayout,
+    runtime: &cccc_core::codex_voice_settings::ResolvedAgentRuntime,
+) -> io::Result<PreparedClaude> {
+    let mut env = capture_host_environment(cccc_runtime::unicode_environment());
+    env.extend(runtime.environment.clone());
+    let command = &runtime.command;
+    let preferred =
+        launch_command::preferred_dedicated_executable(None, runtime.runtime, command, &env)
+            .or_else(|| {
+                let cli = crate::ops::codex_mcp::set_actor_cli(&mut env)?;
+                launch_command::fallback_dedicated_executable(runtime.runtime, command, &env, &cli)
+            });
+    let (executable, parsed) =
+        resolve_command(command, &env, &BTreeMap::new(), preferred.as_deref())?;
+    let settings_path = settings_path(home, "voice-analyst");
+    let settings = cccc_core::fs::read_json(&settings_path)?;
+    let mut launch_environment = launcher_environment(&env, &BTreeMap::new());
+    network_environment::extend_launcher(&mut launch_environment, &settings);
+    Ok(PreparedClaude {
+        executable: executable.to_string_lossy().into_owned(),
+        arguments: parsed.arguments,
+        config_dir: config_path(&launch_environment)?.canonicalize()?,
+        launch_environment,
+        settings_path,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ops::codex_voice_analyst) fn prepare(
     home: &HomeLayout,
@@ -59,30 +123,7 @@ pub(in crate::ops::codex_voice_analyst) fn prepare_with_host(
     inherited: &BTreeMap<String, String>,
     preferred: Option<&Path>,
 ) -> io::Result<PreparedClaude> {
-    let default_command = ["claude".to_owned()];
-    let configured = if configured.is_empty() {
-        &default_command[..]
-    } else {
-        configured
-    };
-    let mut command_environment = inherited.clone();
-    command_environment.extend(environment.clone());
-    let executable = launch_command::resolve_runtime_executable(
-        &configured[0],
-        &command_environment,
-        preferred,
-    )?;
-    let filename = executable
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if !direct_claude_filename(&filename, cfg!(windows)) {
-        return invalid(
-            "Claude managed sessions require the direct claude executable; wrappers and renamed binaries are not supported",
-        );
-    }
-    let parsed = parse_arguments(&configured[1..])?;
+    let (executable, parsed) = resolve_command(configured, environment, inherited, preferred)?;
     let mut settings = match parsed.settings {
         Some(value) => load_settings(&value, cwd)?,
         None => Map::new(),
@@ -236,10 +277,22 @@ struct ParsedArguments {
     settings: Option<String>,
 }
 
+// Agent View can accept a background launch with -m while dropping the
+// requested model. Check before stopping an existing worker as well as here.
+pub(in crate::ops) fn validate_model_flag(arguments: &[String]) -> io::Result<()> {
+    if arguments
+        .iter()
+        .any(|arg| arg == "-m" || arg.starts_with("-m="))
+    {
+        return invalid("Claude Code does not use -m to select a model. Use --model instead.");
+    }
+    Ok(())
+}
+
 fn parse_arguments(arguments: &[String]) -> io::Result<ParsedArguments> {
+    validate_model_flag(arguments)?;
     const VALUES: &[&str] = &[
         "--model",
-        "-m",
         "--agent",
         "--agents",
         "--routine",
@@ -551,7 +604,7 @@ pub(crate) fn capture_host_environment(
         .collect()
 }
 
-fn launcher_environment(
+pub(super) fn launcher_environment(
     environment: &BTreeMap<String, String>,
     inherited: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
@@ -591,7 +644,13 @@ mod inherited_environment_tests {
     }
 }
 
-pub(crate) fn config_dir(environment: &BTreeMap<String, String>) -> io::Result<PathBuf> {
+fn config_dir(environment: &BTreeMap<String, String>) -> io::Result<PathBuf> {
+    let path = config_path(environment)?;
+    std::fs::create_dir_all(&path)?;
+    path.canonicalize()
+}
+
+pub(crate) fn config_path(environment: &BTreeMap<String, String>) -> io::Result<PathBuf> {
     let configured = environment.get("CLAUDE_CONFIG_DIR").cloned().or_else(|| {
         environment
             .get("HOME")
@@ -626,8 +685,7 @@ pub(crate) fn config_dir(environment: &BTreeMap<String, String>) -> io::Result<P
     if !path.is_absolute() {
         return invalid("CLAUDE_CONFIG_DIR must resolve to an absolute path");
     }
-    std::fs::create_dir_all(&path)?;
-    path.canonicalize()
+    Ok(path)
 }
 
 pub(super) fn parse_version(text: &str) -> Option<Version> {
@@ -661,6 +719,28 @@ fn invalid<T>(message: impl Into<String>) -> io::Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_requires_the_long_model_flag() {
+        for argv in [vec!["-m".into(), "sonnet".into()], vec!["-m=sonnet".into()]] {
+            let error = parse_arguments(&argv)
+                .err()
+                .expect("short flag is not a model selector");
+            assert_eq!(
+                error.to_string(),
+                "Claude Code does not use -m to select a model. Use --model instead."
+            );
+        }
+        for argv in [
+            vec!["--model".into(), "sonnet".into()],
+            vec!["--model=sonnet".into()],
+        ] {
+            assert_eq!(
+                parse_arguments(&argv).expect("explicit model").arguments,
+                argv
+            );
+        }
+    }
 
     #[test]
     fn preserves_runtime_configuration_but_rejects_session_ownership() {
@@ -708,6 +788,62 @@ mod tests {
         assert!(direct_claude_filename("claude.bat", true));
         assert!(!direct_claude_filename("claude.cmd", false));
         assert!(!direct_claude_filename("my-claude", true));
+    }
+
+    #[test]
+    fn refused_chet_launch_reuses_the_private_settings_and_confirmation_boundaries() {
+        let temp = tempfile::tempdir().expect("fixture");
+        let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
+        let executable = temp.path().join(if cfg!(windows) {
+            "claude.exe"
+        } else {
+            "claude"
+        });
+        std::fs::write(&executable, "fixture").expect("fake Claude");
+        let runtime = cccc_core::codex_voice_settings::ResolvedAgentRuntime {
+            runtime: cccc_contracts::ActorRuntime::Claude,
+            runtime_mode: Default::default(),
+            command: vec![
+                executable.to_string_lossy().into_owned(),
+                "--setting-sources".into(),
+                "user".into(),
+            ],
+            environment: BTreeMap::from([
+                (
+                    "CLAUDE_CONFIG_DIR".into(),
+                    temp.path().join("config").to_string_lossy().into_owned(),
+                ),
+                ("PRIVATE_TOKEN".into(), "fixture-secret".into()),
+            ]),
+        };
+        assert!(refused_analyst(&home, &runtime).is_err());
+        let prepared = prepare(
+            &home,
+            &runtime.command,
+            &runtime.environment,
+            temp.path(),
+            "voice-analyst",
+            SessionPurpose::VoiceAnalyst,
+            json!({}),
+            None,
+        )
+        .expect("prepare");
+        let settings = std::fs::read(&prepared.settings_path).expect("settings");
+        let original = super::super::ConfirmationLaunch::from_prepared(&prepared);
+        for untrusted in [true, false] {
+            let refusal =
+                super::super::analyst_confirmation_error(&home, &runtime, temp.path(), untrusted)
+                    .expect("rebuild confirmation");
+            let restored = super::super::confirmation_launch(&refusal).expect("prompt");
+            assert_eq!(restored.executable, original.executable);
+            assert_eq!(restored.arguments, original.arguments);
+            assert_eq!(restored.config_dir, original.config_dir);
+            assert!(!restored.environment.contains_key("PRIVATE_TOKEN"));
+            assert_eq!(
+                std::fs::read(&prepared.settings_path).expect("settings"),
+                settings
+            );
+        }
     }
 
     #[test]

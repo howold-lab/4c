@@ -58,27 +58,27 @@ export function AppFeedback({
   // above the shell moves all of these down by its height.
   const phoneTop = terminalView
     ? "top-[calc(var(--app-mobile-header-top,0px)+var(--app-mobile-header-height,48px)+85px)]"
-    : "top-[calc(var(--app-mobile-header-top,0px)+var(--app-mobile-header-height,48px)+52px)]";
+    : "top-[calc(var(--app-mobile-header-top,0px)+var(--app-mobile-header-height,48px)+12px)]";
   return (
     <div
-      className={`pointer-events-none fixed inset-x-0 ${phoneTop} z-[1200] flex flex-col items-center gap-3 px-4 md:top-[calc(var(--app-top-notice-height,0px)+5.5rem+0.75rem)] md:items-end`}
+      className={`pointer-events-none fixed inset-x-0 ${phoneTop} z-[1200] flex flex-col items-center gap-2 px-4 md:top-[calc(var(--app-top-notice-height,0px)+3.25rem)] md:items-end`}
       data-app-feedback
     >
       {errorMsg ? (
         <div
-          className={`pointer-events-auto flex w-full max-w-xl gap-3 px-4 py-3 text-sm text-[var(--destructive)] glass-modal ${commandError ? "items-start" : "items-center"}`}
+          className={`pointer-events-auto flex ${commandError ? "w-full max-w-xl items-start" : "w-fit max-w-[min(34rem,calc(100vw-2rem))] items-center"} gap-2.5 rounded-xl px-3.5 py-2.5 text-[13px] text-[var(--destructive)] glass-modal`}
           role="alert"
         >
           {commandError ? (
             <CommandErrorBody key={errorMsg} error={commandError} original={errorMsg} />
           ) : (
-            <span className="min-w-0 flex-1 break-words leading-6">
+            <span className="min-w-0 flex-1 break-words leading-5">
               <FeedbackText text={errorMsg} />
             </span>
           )}
           <button
             type="button"
-            className="glass-btn flex h-10 w-10 shrink-0 items-center justify-center p-2"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-base leading-none text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--glass-tab-bg-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-border-focus)]"
             onClick={dismissError}
             aria-label={t("layout:dismissError")}
           >
@@ -104,14 +104,14 @@ export function AppNoticeFeedback({
   const { t } = useTranslation("common");
   return (
     <div
-      className="pointer-events-auto flex w-full max-w-xl items-center gap-3 px-4 py-3 text-sm text-[var(--color-text-primary)] glass-modal"
+      className="pointer-events-auto flex w-fit max-w-[min(30rem,calc(100vw-2rem))] items-center gap-2 rounded-xl px-3.5 py-2 text-[13px] leading-5 text-[var(--color-text-primary)] glass-modal"
       role="status"
     >
       <span className="min-w-0 flex-1 break-words">{notice.message}</span>
       {notice.onAction && notice.actionLabel ? (
         <button
           type="button"
-          className={`glass-btn px-2 py-1 text-xs${nearComposer ? " min-h-11" : ""}`}
+          className={`inline-flex shrink-0 items-center justify-center rounded-lg border border-[var(--color-border-secondary)] bg-[var(--glass-tab-bg)] px-2.5 py-1 text-xs font-medium text-[var(--color-text-primary)] transition-colors hover:bg-[var(--glass-tab-bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-border-focus)]${nearComposer ? " max-sm:min-h-10" : ""}`}
           onClick={() => {
             notice.onAction?.();
             dismissNotice(notice);
@@ -123,7 +123,7 @@ export function AppNoticeFeedback({
       ) : null}
       <button
         type="button"
-        className="glass-btn flex min-h-[36px] min-w-[36px] items-center justify-center p-2 text-[var(--color-text-secondary)]"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-base leading-none text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--glass-tab-bg-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-border-focus)]"
         onClick={() => dismissNotice(notice)}
         aria-label={t("dismiss")}
       >

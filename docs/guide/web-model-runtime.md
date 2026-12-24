@@ -39,6 +39,12 @@ history. When the page next reads the delivery status, **Check and resume**
 disappears for that batch. The message still shows **Delivery unverified** while
 the batch remains unconfirmed.
 
+When a message went to several ChatGPT agents, a status that applies to only some
+of them names them, for example **Delivered to Web Model: Alice** or **Delivery
+unverified: Alice, Bob**. A private Web administrator can use **Check and resume**
+for each unverified agent whose current browser batch CCCC can match to this
+message.
+
 The Agent bar highlights the agent's tile when its browser delivery needs your
 attention, and the tile's tooltip says why: **Delivery unverified** for such a
 message, **Delivery paused** when an unsent draft holds the queue, or **Delivery
@@ -79,6 +85,16 @@ pending work. After successful replacement, **Enable CCCC access** is available 
 same section; verification does not start it for you. These operations are independent of the
 agent editor's Save button. Disconnecting is a separate maintenance action and is
 not required to replace a conversation.
+
+CCCC doesn't copy the previous ChatGPT conversation into a new one.
+Before switching, ask the agent to save its progress. For example,
+"Record what you finished, where the results are, any constraints and
+your next step in CCCC."
+
+When you keep the same Group and agent, `cccc_bootstrap` can show
+a preview of the agent's saved state and open tasks. The agent can
+call `cccc_task` with a task ID to read the full checklist and notes.
+For a subtask's recorded result, the agent needs to read that subtask by ID.
 
 **Shared login & connector** opens instance settings while retaining the agent's
 unsaved draft. Creating a connector credential only creates its address: it does
@@ -144,6 +160,7 @@ Practical options:
 - **ngrok**: quick temporary public HTTPS URL for testing.
 - **Tailscale Funnel**: public HTTPS exposure from a Tailscale node; ordinary tailnet-only Tailscale URLs are not enough for ChatGPT.
 - **Caddy / Nginx / Traefik reverse proxy**: best when you already own a public host or domain.
+  Configure the forwarding headers shown in [Reverse proxy headers](web-ui.md#reverse-proxy-headers).
 
 Avoid putting an interactive login challenge in front of the MCP endpoint. The copied CCCC MCP URL already carries the instance connector credential; ChatGPT should be able to reach that URL directly over HTTPS.
 

@@ -69,12 +69,30 @@ pub(super) fn launch_prefix(
     ))
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct ParsedArguments {
+    pub(super) auto: bool,
     pub(super) acp_arguments: Vec<String>,
     pub(super) tui_arguments: Vec<String>,
     pub(super) model: Option<String>,
     pub(super) agent: Option<String>,
+}
+
+/// Group input goes through Kilo's attached terminal. The ACP session
+/// accepts these options but the terminal selects its own model and mode.
+pub(in crate::ops) fn validate_kilo_member_command(command: &[String]) -> io::Result<()> {
+    if command.iter().skip(1).any(|arg| {
+        matches!(arg.as_str(), "--model" | "--agent")
+            || arg == "-m"
+            || prefixed(arg, "--model=")
+            || prefixed(arg, "--agent=")
+    }) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Remove --model, -m and --agent from the Kilo member's launch command. In the Kilo terminal, use /models to choose a model and Tab to switch modes.",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn parse_arguments(arguments: &[String]) -> io::Result<ParsedArguments> {
@@ -83,7 +101,10 @@ pub(super) fn parse_arguments(arguments: &[String]) -> io::Result<ParsedArgument
     while index < arguments.len() {
         let argument = arguments[index].as_str();
         match argument {
-            "--auto" => index += 1,
+            "--auto" => {
+                parsed.auto = true;
+                index += 1;
+            }
             "--pure" | "--print-logs" => {
                 parsed.acp_arguments.push(argument.into());
                 parsed.tui_arguments.push(argument.into());
@@ -127,6 +148,40 @@ pub(super) fn parse_arguments(arguments: &[String]) -> io::Result<ParsedArgument
         }
     }
     Ok(parsed)
+}
+
+/// Receipts store a digest of the original argv, including the position of
+/// --auto. Only accept a standalone switch, never a value of another option.
+pub(in crate::ops) fn matches_opencode_auto_switch(
+    command: &[String],
+    matches_saved: impl Fn(&[String]) -> bool,
+) -> bool {
+    let Some((_, args)) = command.split_first() else {
+        return false;
+    };
+    let Ok(mut expected) = parse_arguments(args) else {
+        return false;
+    };
+    expected.auto = !expected.auto;
+    let mut prior = command.to_vec();
+    for pos in 1..=command.len() {
+        if expected.auto {
+            prior.insert(pos, "--auto".into());
+        } else if command.get(pos).is_some_and(|arg| arg == "--auto") {
+            prior.remove(pos);
+        } else {
+            continue;
+        }
+        if matches_saved(&prior) {
+            return parse_arguments(&prior[1..]).is_ok_and(|saved| saved == expected);
+        }
+        if expected.auto {
+            prior.remove(pos);
+        } else {
+            prior.insert(pos, "--auto".into());
+        }
+    }
+    false
 }
 
 pub(super) fn write_voice_agent(
@@ -174,6 +229,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_terminal_members_refuse_acp_model_and_mode_overrides() {
+        for arguments in [
+            vec!["--model", "p/m"],
+            vec!["--model=p/m"],
+            vec!["-m", "p/m"],
+            vec!["--agent", "plan"],
+            vec!["--agent=plan"],
+        ] {
+            let mut command = vec!["kilo".to_owned(), "--pure".to_owned()];
+            command.extend(arguments.into_iter().map(str::to_owned));
+            assert!(parse_arguments(&command[1..]).is_ok());
+            let error = validate_kilo_member_command(&command)
+                .expect_err("Kilo terminal owns this selection");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(
+                error.to_string(),
+                "Remove --model, -m and --agent from the Kilo member's launch command. In the Kilo terminal, use /models to choose a model and Tab to switch modes."
+            );
+        }
+        for args in [
+            vec![],
+            vec!["kilo"],
+            vec!["kilo", "--pure", "--print-logs", "--log-level=INFO"],
+        ] {
+            validate_kilo_member_command(&args.into_iter().map(str::to_owned).collect::<Vec<_>>())
+                .expect("supported terminal command");
+        }
+    }
+
+    #[test]
     fn parser_preserves_configuration_and_removes_host_policy() {
         let parsed = parse_arguments(&[
             "--model".into(),
@@ -185,7 +270,23 @@ mod tests {
         .expect("managed arguments");
         assert_eq!(parsed.model.as_deref(), Some("openai/gpt-5"));
         assert_eq!(parsed.agent.as_deref(), Some("build"));
+        assert!(parsed.auto);
         assert_eq!(parsed.acp_arguments, ["--pure"]);
         assert!(!parsed.tui_arguments.contains(&"--auto".into()));
+    }
+
+    #[test]
+    fn only_a_standalone_auto_switch_controls_approval() {
+        for args in [
+            vec!["--agent", "--auto"],
+            vec!["--agent=--auto"],
+            vec!["--log-level", "--auto"],
+        ] {
+            let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+            assert!(!parse_arguments(&args).expect("option value").auto);
+        }
+        let args = ["opencode", "--agent", "--auto", "--print-logs"].map(str::to_owned);
+        assert!(!matches_opencode_auto_switch(&args, |prior| prior
+            == ["opencode", "--agent", "--print-logs"]));
     }
 }

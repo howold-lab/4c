@@ -7,6 +7,7 @@ import {
   useTaskViewStore,
 } from "../features/taskView/taskViewStore";
 import { chatSetupRequirements, projectScopeRoot } from "./chat/chatSetupRequirements";
+import { useGroupDeliveryTracker } from "../features/sharedGroups/useGroupDelivery";
 import { getSelectedGroupStatus } from "../utils/groupStatus";
 import { clearOpenedMessageFromUrl, shouldShowInConversation } from "./chat/chatTabBasics";
 import { sentMessageShowsInTaskView } from "../features/taskView/taskSendVisibility";
@@ -25,7 +26,6 @@ import {
 import {
   getEffectiveComposerDestGroupId,
   isComposerGroupSettled,
-  normalizeReplyMessageMode,
 } from "../stores/useComposerStore";
 import {
   CHAT_SCROLL_SNAPSHOT_COORDINATE_VERSION,
@@ -37,7 +37,6 @@ import { beginPendingPageWork } from "../stores/usePendingPageWork";
 import type { Actor, GroupRuntimeStatus, LedgerEvent, MessageRef } from "../types";
 import { formatSendMessageError, isFormalChatMessageEvent } from "../utils/chatSend";
 import { CHET_SELECTOR, chetGeneration } from "../utils/chetIdentity";
-import { messageModeForRecipients } from "../stores/composerMessageMode";
 import { parseSlashCommandInput } from "../utils/slashCommands";
 import { useSlashCommands, type SlashDispatchMessageOptions } from "./useSlashCommands";
 import { useSlashSkillDispatch } from "./useSlashSkillDispatch";
@@ -53,6 +52,7 @@ import {
 import { buildComposerSendPlanTargets } from "./composerSendPlan";
 import {
   buildComposerMentionSuggestions,
+  sharedMentionSuggestions,
   type ComposerMentionKind,
 } from "../pages/chat/chatMentionSuggestions";
 import { useRemoteComposerMention } from "./useRemoteComposerMention";
@@ -118,6 +118,37 @@ interface UseChatTabOptions {
   chatAtBottomRef?: React.MutableRefObject<boolean>;
   /** Scroll container ref for programmatic scrolling (e.g. after send) */
   scrollRef?: React.MutableRefObject<HTMLDivElement | null>;
+}
+
+type TaskMembers = { taskId: string; memberIds: ReadonlySet<string> };
+const NO_TASK_MEMBERS: ReadonlySet<string> = new Set();
+
+/** The members of the task view on screen, or none when that view shows another task. */
+function taskMembersFor(current: TaskMembers, taskId: string): ReadonlySet<string> {
+  return current.taskId === taskId ? current.memberIds : NO_TASK_MEMBERS;
+}
+
+// A waking tab can reload as it becomes visible. A row in its background
+// list is not a landing yet. Let the page keep its message link through that
+// transition, without delaying jumps on a page already in the foreground.
+function useMessageLandingReady(active: boolean) {
+  const [waiting, setWaiting] = useState(false);
+  useLayoutEffect(() => {
+    if (!active) return;
+    let frame = 0;
+    const changed = () => {
+      cancelAnimationFrame(frame);
+      if (document.hidden) setWaiting(true);
+      else frame = requestAnimationFrame(() => setWaiting(document.hidden));
+    };
+    setWaiting(document.hidden);
+    document.addEventListener("visibilitychange", changed);
+    return () => {
+      document.removeEventListener("visibilitychange", changed);
+      cancelAnimationFrame(frame);
+    };
+  }, [active]);
+  return !active || (!waiting && !document.hidden);
 }
 
 export function useChatTab({
@@ -373,6 +404,29 @@ export function useChatTab({
     [actors, groupSettings?.default_send_to],
   );
 
+  // Shared people belong to this replica's Group, never a cross-Group route.
+  const sendGroupId = getEffectiveComposerDestGroupId(destGroupId, activeGroupId, selectedGroupId);
+  const shared = groupDoc?.group_id === selectedGroupId ? groupDoc.shared_group : undefined;
+  const sharedChat = !!shared && !shared.read_only && sendGroupId === selectedGroupId;
+  const sharedDefaultRecipient = sharedChat ? shared.local_foreman_id || undefined : undefined;
+  const canReadDelivery = useUIStore((state) => state.isWebAdmin === true && !state.webReadOnly);
+  useGroupDeliveryTracker(
+    selectedGroupId,
+    shared && !shared.read_only && canReadDelivery ? shared.wire_group || selectedGroupId : "",
+    shared?.handle || "",
+  );
+  const sharedPeople = useMemo(() => {
+    if (!shared?.people || shared.read_only || sendGroupId !== selectedGroupId) return [];
+    return shared.people.filter((person) => !person.removed && person.handle !== shared.handle);
+  }, [shared, sendGroupId, selectedGroupId]);
+
+  const sharedAgents = useMemo(() => {
+    const members = new Set(sharedPeople.map((p) => p.handle));
+    return (shared?.agents ?? []).filter(
+      (a) => a.enabled && members.has(a.handle) && !actors.some((local) => local.id === a.id),
+    );
+  }, [shared, sharedPeople, actors]);
+
   // Recipient parsing accepts tokens selected from either the current group or
   // the destination group, because @ suggestions can switch source by cursor
   // position while selected chips still serialize into one toText field.
@@ -386,8 +440,9 @@ export function useChatTab({
       const id = String(a.id || "").trim();
       if (id) out.add(id);
     }
+    for (const agent of sharedAgents) out.add(agent.id);
     return out;
-  }, [actors, recipientActors]);
+  }, [actors, recipientActors, sharedAgents]);
 
   const crossGroupValidRecipientSet = useMemo(() => {
     // Keep an existing service target visible on a changed route so the
@@ -400,20 +455,23 @@ export function useChatTab({
     return out;
   }, [recipientActors]);
 
-  // Send group ID (respects cross-group destination)
-  const sendGroupId = useMemo(() => {
-    return getEffectiveComposerDestGroupId(destGroupId, activeGroupId, selectedGroupId);
-  }, [destGroupId, activeGroupId, selectedGroupId]);
-
   // Parse toText into validated tokens
   const toTokens = useMemo(() => {
+    if (replyTarget?.crossGroup || replyTarget?.connectInstanceId) return [];
     return buildComposerSendRecipientTokens({
       toText,
       isCrossGroup: !!sendGroupId && !!selectedGroupId && sendGroupId !== selectedGroupId,
       validRecipientSet,
       crossGroupValidRecipientSet,
     });
-  }, [crossGroupValidRecipientSet, sendGroupId, selectedGroupId, toText, validRecipientSet]);
+  }, [
+    crossGroupValidRecipientSet,
+    replyTarget,
+    sendGroupId,
+    selectedGroupId,
+    toText,
+    validRecipientSet,
+  ]);
 
   const unavailableRecipients = useMemo(
     () =>
@@ -447,8 +505,24 @@ export function useChatTab({
     mentionTriggerIndex,
   );
 
-  // Message-body mentions are text helpers: @ autocompletes names/references, # adds delegation hints.
+  // People identify the owners of agents, but are not mention targets.
   const mentionSuggestions = useMemo(() => {
+    if (
+      sharedChat &&
+      mentionKind === "agent" &&
+      mentionActorScope === "selected" &&
+      !remoteMention
+    ) {
+      const local = actors.filter((a) => a.enabled !== false && !a.internal_kind);
+      return sharedMentionSuggestions({
+        filter: mentionFilter,
+        local,
+        remote: sharedAgents,
+        allLabel: t("sharedChat.all"),
+        agentCount: t("sharedChat.count", { count: local.length + sharedAgents.length }),
+        chet: canReadDelivery,
+      });
+    }
     const mentionActors = remoteMention
       ? remoteMention.actors
           .filter((actor) => actor.enabled)
@@ -471,6 +545,10 @@ export function useChatTab({
     mentionKind,
     recipientActors,
     remoteMention,
+    sharedChat,
+    sharedAgents,
+    canReadDelivery,
+    t,
     connectMentions.groups,
   ]);
 
@@ -493,7 +571,7 @@ export function useChatTab({
     needsStart,
     needsNativeResume,
     nativeResumeActorId,
-    showSetupCard,
+    showSetupCard: needsSetup,
   } = chatSetupRequirements(
     selectedGroupId,
     projectRoot,
@@ -504,7 +582,6 @@ export function useChatTab({
   const dispatchSlashSkillMessage = useSlashSkillDispatch({
     selectedGroupId,
     toTokens,
-    setChatUnreadCount,
     setChatFilter,
     setChatMobileSurface,
     enqueueOutbox,
@@ -588,6 +665,7 @@ export function useChatTab({
     taskViewError,
     taskViewTruncated,
     taskViewContextIncomplete,
+    taskViewMemberIds,
     retryTaskView,
   } = useChatMessageView({
     selectedGroupId,
@@ -609,9 +687,14 @@ export function useChatTab({
     actors,
     needsActors,
   });
-  // The list on screen, for judging a send against what the view shows when it completes.
-  const displayedMessagesRef = useRef(chatMessages);
-  displayedMessagesRef.current = chatMessages;
+  // The task view's members as of the last render, kept with their task: a send is judged against
+  // the view shown when it completes, so one that completes after the reader moved to another
+  // task is judged against that task, never the old one.
+  const taskMembersRef = useRef<TaskMembers>({ taskId: "", memberIds: taskViewMemberIds });
+  taskMembersRef.current = {
+    taskId: webReadOnly ? "" : (taskView?.taskId ?? ""),
+    memberIds: taskViewMemberIds,
+  };
   useEffect(() => {
     const hidden = hiddenSendNotice.current;
     if (!hidden) return;
@@ -717,13 +800,23 @@ export function useChatTab({
         );
         setToText(next.join(", "));
       } else {
-        // Chet is a separate audience domain and cannot be mixed with Actors.
+        // A legacy person target can be removed from a draft, never added.
+        if (t.startsWith("user:")) return;
         const next =
-          t === CHET_SELECTOR ? [t] : cur.filter((item) => item !== CHET_SELECTOR).concat(t);
+          t === CHET_SELECTOR || (sharedChat && t === "@all")
+            ? [t]
+            : cur
+                .filter(
+                  (item) =>
+                    item !== CHET_SELECTOR &&
+                    !(sharedChat && item === "@all") &&
+                    !item.startsWith("user:"),
+                )
+                .concat(t);
         setToText(next.join(", "));
       }
     },
-    [setToText, setComposerAgentMentionTokens],
+    [setToText, setComposerAgentMentionTokens, sharedChat],
   );
 
   const clearRecipients = useCallback(() => {
@@ -782,6 +875,7 @@ export function useChatTab({
     actors,
     groupSettings,
     groupGeneration: groupDoc?.group_id === selectedGroupId ? chetGeneration(groupDoc) : "",
+    sharedWire: shared && !shared.read_only ? shared.wire_group || selectedGroupId : "",
     composerRef,
     setChatAtBottom,
     hasForeman,
@@ -835,13 +929,16 @@ export function useChatTab({
   const contextCenterInLive =
     !!chatWindow &&
     unfilteredLiveChatMessages.some((event) => event.id === chatWindow.centerEventId);
+  const opening = chatWindowPending ?? chatWindow;
+  const landingReady = useMessageLandingReady(opening?.mode === "go" && !opening.restore);
   // A message asked for from outside the conversation (a notification, link, panel or source
   // key) lands in the live list as soon as it is there, whether it was already loaded or arrives
   // while its context is read: in place when the view shows it, otherwise in All. Pinned,
   // Waiting for you and Attachments are server projections and always give way to All.
   useLayoutEffect(() => {
     const pending = chatWindowPending;
-    if (!selectedGroupId || !pending || pending.mode !== "go" || pending.restore) return;
+    if (!landingReady || !selectedGroupId || !pending || pending.mode !== "go" || pending.restore)
+      return;
     const state = useGroupStore.getState();
     const bucket = selectChatBucketState(state, selectedGroupId);
     if (
@@ -893,7 +990,15 @@ export function useChatTab({
       requestId: ++nextLiveJumpIdRef.current,
       filter: inPlace ? shown : "all",
     });
-  }, [chatWindowPending, closeChatWindow, events, pinnedTabOffered, selectedGroupId, webReadOnly]);
+  }, [
+    chatWindowPending,
+    closeChatWindow,
+    events,
+    landingReady,
+    pinnedTabOffered,
+    selectedGroupId,
+    webReadOnly,
+  ]);
 
   const handleContextReady = useCallback(() => {
     if (!chatWindow || !selectedGroupId || !contextCenterInLive) return;
@@ -959,6 +1064,7 @@ export function useChatTab({
   ]);
   // A message still on its way owns the next landing; the window on screen stays as it is.
   const onContextReady =
+    landingReady &&
     inChatWindow &&
     !chatWindowPending &&
     hasLoadedTail &&
@@ -1048,6 +1154,22 @@ export function useChatTab({
     if (inChatWindow) return void returnToLatest();
     handleScrollButtonClick();
   }, [handleScrollButtonClick, inChatWindow, returnToLatest]);
+  // Pressing Return to latest is the reader's newer choice: a message on its way from outside
+  // stops here, so its late read cannot take the view back. Reaching the bottom by scrolling
+  // does not end it, and a newer request the button never saw stays.
+  const returnToLatestByButton = useCallback(() => {
+    const pending = chatWindowPending;
+    const state = useGroupStore.getState();
+    if (
+      !inChatWindow &&
+      pending?.mode === "go" &&
+      !pending.restore &&
+      state.selectedGroupId === selectedGroupId &&
+      groupMessagesVisible(selectedGroupId, useUIStore.getState())
+    )
+      state.settleChatWindowPending(selectedGroupId, pending.requestId);
+    handleScrollButtonForView();
+  }, [chatWindowPending, handleScrollButtonForView, inChatWindow, selectedGroupId]);
 
   const handleReachedContextEnd = useCallback(
     (initial: boolean, atBottom: boolean) => {
@@ -1132,6 +1254,7 @@ export function useChatTab({
     ],
   );
   const onReachedContextEnd =
+    landingReady &&
     inChatWindow &&
     chatWindow &&
     (chatWindow.hasMoreAfter
@@ -1171,9 +1294,14 @@ export function useChatTab({
       (!draftTextSnapshot || composerStateSnapshot.taskPrefillId)
     )
       return;
-    const dstGroup = routingSnapshot.destGroupId;
-    const isCrossGroup = routingSnapshot.isCrossGroup;
-    const toTextSnapshot = composerStateSnapshot.toText;
+    const replyTargetSnapshot = composerStateSnapshot.replyTarget;
+    const thread = replyTargetSnapshot?.crossGroup;
+    const dstGroup = thread?.groupId ?? routingSnapshot.destGroupId;
+    const isCrossGroup = !!thread || routingSnapshot.isCrossGroup;
+    // A fixed reply has no editable recipients. Live member lists must
+    // not change the retry key or turn it into a local optimistic send.
+    const fixedReply = !!thread || !!replyTargetSnapshot?.connectInstanceId;
+    const toTextSnapshot = fixedReply ? "" : composerStateSnapshot.toText;
     const localToTokensSnapshot = buildComposerSendRecipientTokens({
       toText: toTextSnapshot,
       isCrossGroup: false,
@@ -1237,40 +1365,43 @@ export function useChatTab({
     ) {
       return;
     }
-    const replyTargetSnapshot = composerStateSnapshot.replyTarget;
-    const remoteReplyDstGroupId = String(replyTargetSnapshot?.remoteDstGroupId || "").trim();
-    const remoteReplyDstTo = Array.isArray(replyTargetSnapshot?.remoteDstTo)
-      ? replyTargetSnapshot.remoteDstTo.map((token) => String(token || "").trim()).filter(Boolean)
-      : [];
     const quotedPresentationRefSnapshot = composerStateSnapshot.quotedPresentationRef;
     const quotedVoiceDocumentRefSnapshot = composerStateSnapshot.quotedVoiceDocumentRef;
-    const composedRefs: MessageRef[] = [
-      ...(quotedPresentationRefSnapshot ? [quotedPresentationRefSnapshot] : []),
-      ...(quotedVoiceDocumentRefSnapshot ? [quotedVoiceDocumentRefSnapshot] : []),
-      ...buildComposerConnectGroupRefs(
-        composerStateSnapshot.composerText,
-        composerGroupMentionTokens,
-      ),
-      ...buildComposerLocalGroupRouteRefs({
-        text: composerStateSnapshot.composerText,
-        selectedGroupId,
-        tokens: composerGroupMentionTokens,
-        groups: composerRouteGroups,
-      }),
-    ];
-    const messageModeSnapshot = messageModeForRecipients(
-      replyTargetSnapshot
-        ? normalizeReplyMessageMode(composerStateSnapshot.messageMode)
-        : composerStateSnapshot.messageMode,
-      localToTokensSnapshot,
-      !!replyTargetSnapshot?.toChet,
-    );
-    const assistantTargets =
-      sendsLocal &&
+    // Local delegation hints are not instructions for another Group.
+    const composedRefs: MessageRef[] = fixedReply
+      ? []
+      : [
+          ...(quotedPresentationRefSnapshot ? [quotedPresentationRefSnapshot] : []),
+          ...(quotedVoiceDocumentRefSnapshot ? [quotedVoiceDocumentRefSnapshot] : []),
+          ...buildComposerConnectGroupRefs(
+            composerStateSnapshot.composerText,
+            composerGroupMentionTokens,
+          ),
+          ...buildComposerLocalGroupRouteRefs({
+            text: composerStateSnapshot.composerText,
+            selectedGroupId,
+            tokens: composerGroupMentionTokens,
+            groups: composerRouteGroups,
+          }),
+        ];
+    const ordinaryChat =
+      sharedChat &&
+      !isCrossGroup &&
       !sendsCrossGroup &&
-      !replyTargetSnapshot?.connectInstanceId &&
-      messageModeSnapshot !== "mail"
-        ? resolveAssistantTargets(localToTokensSnapshot)
+      !fixedReply &&
+      !replyTargetSnapshot?.toChet &&
+      !localToTokensSnapshot.length;
+    const messageModeSnapshot = "send" as const;
+    // The daemon resolves the default at send time. Preview its exact local ID
+    // without turning it into a selection or carrying it into a quoted reply.
+    const displayRecipients =
+      ordinaryChat && !replyTargetSnapshot && sharedDefaultRecipient
+        ? [sharedDefaultRecipient]
+        : localToTokensSnapshot;
+    const peopleOnlyChat = ordinaryChat && !displayRecipients.length;
+    const assistantTargets =
+      sendsLocal && !sendsCrossGroup && !peopleOnlyChat && !replyTargetSnapshot?.connectInstanceId
+        ? resolveAssistantTargets(displayRecipients)
         : [];
 
     const retryKey = retrySendKey({
@@ -1281,8 +1412,6 @@ export function useChatTab({
       crossTo: crossToTokensSnapshot,
       messageMode: messageModeSnapshot,
       replyTarget: replyTargetSnapshot,
-      remoteReplyGroupId: remoteReplyDstGroupId,
-      remoteReplyTo: remoteReplyDstTo,
       refs: composedRefs,
       sendPlanTargets,
     });
@@ -1319,7 +1448,7 @@ export function useChatTab({
     const applyImmediateComposerFeedback = (shouldLockBottom: boolean) => {
       // Consume only the draft being sent. Completion may arrive after the
       // user has composed another draft or switched to another Group.
-      const afterClear = clearSendComposerState(originGroupId);
+      const afterClear = clearSendComposerState(originGroupId, sharedChat && !isCrossGroup);
       if (chatAtBottomRef) chatAtBottomRef.current = shouldLockBottom;
       if (selectedGroupId) {
         setShowScrollButton(selectedGroupId, !shouldLockBottom);
@@ -1337,7 +1466,7 @@ export function useChatTab({
       return afterClear;
     };
 
-    if (replyTargetSnapshot && sendsCrossGroup && !remoteReplyDstGroupId) {
+    if (replyTargetSnapshot && sendsCrossGroup && !thread) {
       showError("Cross-group send does not support replies.");
       setDestGroupId(selectedGroupId);
       return;
@@ -1361,7 +1490,8 @@ export function useChatTab({
             localId,
             groupId: selectedGroupId,
             text: txt,
-            to: localToTokensSnapshot,
+            to: displayRecipients,
+            groupChat: peopleOnlyChat,
             messageMode: messageModeSnapshot,
             replyTarget: replyTargetSnapshot,
             refs: composedRefs,
@@ -1375,7 +1505,7 @@ export function useChatTab({
       ? !!optimisticEvent &&
         sentMessageShowsInTaskView(
           optimisticEvent,
-          displayedMessagesRef.current,
+          taskMembersFor(taskMembersRef.current, taskViewAtSend.taskId),
           taskViewAtSend.taskId,
         )
       : matchesChatFilters(
@@ -1412,8 +1542,8 @@ export function useChatTab({
         localId,
         refs: composedRefs,
         replyTarget: replyTargetSnapshot,
-        remoteReplyGroupId: remoteReplyDstGroupId,
-        remoteReplyTo: remoteReplyDstTo,
+        sharedReplyWire:
+          ordinaryChat && replyTargetSnapshot ? shared?.wire_group || selectedGroupId : undefined,
         sendPlanTargets,
         sendsCrossGroup,
         uploadSignal: uploadController?.signal,
@@ -1427,12 +1557,12 @@ export function useChatTab({
         const shouldRestoreComposer = shouldRestoreComposerAfterFailedSend(successfulSendCount);
         if (shouldRestoreComposer) restoreFailedSendComposerState(failedSnapshot, afterClear);
         const sendError = resp.error || { code: "send_failed", message: "send failed" };
-        showError(
-          describeSendFailure(
-            originGroupId,
-            formatSendMessageError({ code: sendError.code, message: sendError.message, t }),
-          ),
-        );
+        const detail =
+          (thread || (ordinaryChat && replyTargetSnapshot)) &&
+          (sendError.code === "invalid_recipient" || sendError.code === "reply_target_unavailable")
+            ? t("crossGroupReplyUnavailable")
+            : formatSendMessageError({ code: sendError.code, message: sendError.message, t });
+        showError(describeSendFailure(originGroupId, detail));
         return;
       }
       const result = resp.result as {
@@ -1473,11 +1603,8 @@ export function useChatTab({
         closeChatWindow(selectedGroupId);
         clearOpenedMessageFromUrl();
       }
-      if (selectedGroupId) {
-        if (groupMessagesVisible(selectedGroupId, useUIStore.getState()))
-          setChatUnreadCount(selectedGroupId, 0);
-        setChatMobileSurface(selectedGroupId, "messages");
-      }
+      // Acceptance is not reading: unread messages clear when the reader reaches the live bottom.
+      if (selectedGroupId) setChatMobileSurface(selectedGroupId, "messages");
       const ui = useUIStore.getState();
       const currentSession = getChatSession(selectedGroupId, ui.chatSessions);
       const currentFilter = shownChatFilter(currentSession.chatFilter, {
@@ -1491,7 +1618,7 @@ export function useChatTab({
         (taskViewNow
           ? !sentMessageShowsInTaskView(
               sourceEvent,
-              displayedMessagesRef.current,
+              taskMembersFor(taskMembersRef.current, taskViewNow.taskId),
               taskViewNow.taskId,
             )
           : !matchesChatFilters(sourceEvent, currentFilter, currentSession.chatSenderFilter))
@@ -1545,12 +1672,14 @@ export function useChatTab({
     openSourceMessage,
     setChatMobileSurface,
     setShowScrollButton,
-    setChatUnreadCount,
     onMessageSent,
     refillAfterSend,
     promoteStreamingEventsByPrefix,
     removeStreamingEventsByPrefix,
     resolveAssistantTargets,
+    sharedChat,
+    sharedDefaultRecipient,
+    shared?.wire_group,
     upsertStreamingEvent,
     t,
     composerGroupMentionTokens,
@@ -1560,6 +1689,17 @@ export function useChatTab({
     pinnedTabOffered,
     webReadOnly,
   ]);
+
+  const displayedReplyTarget = useMemo(
+    () =>
+      sharedChat &&
+      replyTarget?.by === "user" &&
+      !replyTarget.crossGroup &&
+      !replyTarget.connectInstanceId
+        ? { ...replyTarget, by: t("messageAuthorYou") }
+        : replyTarget,
+    [replyTarget, sharedChat, t],
+  );
 
   // ============ Return ============
 
@@ -1624,7 +1764,7 @@ export function useChatTab({
     consumeSendScrollRequest,
 
     // Setup checklist
-    showSetupCard,
+    showSetupCard: needsSetup && (!shared || needsNativeResume),
     needsScope,
     needsActors,
     needsStart,
@@ -1641,13 +1781,17 @@ export function useChatTab({
     composerFiles,
     setComposerFiles,
     removeComposerFile,
-    replyTarget,
+    replyTarget: displayedReplyTarget,
     quotedPresentationRef,
     quotedVoiceDocumentRef,
     cancelReply,
     clearQuotedPresentationRef: () => setQuotedPresentationRef(null),
     setQuotedVoiceDocumentRef,
     clearQuotedVoiceDocumentRef: () => setQuotedVoiceDocumentRef(null),
+    sharedPeople,
+    sharedAgents,
+    sharedChat,
+    sharedDefaultRecipient,
     toTokens,
     unavailableRecipients,
     toggleRecipient,
@@ -1681,6 +1825,7 @@ export function useChatTab({
     returnToLatest,
     restoreChatPlace,
     handleScrollButtonClick: handleScrollButtonForView,
+    returnToLatestByButton,
     handleScrollChange,
     onContextReady,
     onReachedContextEnd,

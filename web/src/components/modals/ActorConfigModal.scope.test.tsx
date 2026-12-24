@@ -531,7 +531,7 @@ async function editActor(
         start: savedActor.external_session_id ? "started" : "native",
       });
     }
-    if (path.endsWith("/env_private?by=user")) return respond({ keys: requests.privateKeys || [] });
+    if (path.includes("/env_private?by=user")) return respond({ keys: requests.privateKeys || [] });
     if (path.endsWith("/prompts/help") && method === "PUT") {
       if (failNotesOnce) {
         failNotesOnce = false;
@@ -907,7 +907,6 @@ it("uses the successful avatar update's version for a subsequent switch", async 
         });
       }
       await act(async () => button("runtimeSwitch.switch")!.click());
-      await act(async () => button("runtimeSwitch.confirm")!.click());
       const call = mutations.find((item) => item.path.endsWith("/runtime_switch"));
       expect(call?.body.expected_actor_generation).toBe("generation-1");
       expect(call?.body.expected_actor_updated_at).toBe("after-avatar");
@@ -1274,10 +1273,10 @@ it("distinguishes Profile secret handling when moves to a Web Model", async () =
       if (saveLabel === "common:save") {
         expect(confirm).toHaveBeenCalledOnce();
         expect(confirm.mock.calls[0][0]).toContain("profileToWebSecretsConfirm");
+        expect(mutations.some((item) => item.path.endsWith("/runtime_switch"))).toBe(false);
       } else {
         expect(confirm).not.toHaveBeenCalled();
-        expect(document.body.textContent).toContain("runtimeSwitch.clearDormantSecrets");
-        expect(document.body.textContent).toContain("runtimeSwitch.confirm");
+        expect(mutations.some((item) => item.path.endsWith("/runtime_switch"))).toBe(true);
       }
       expect(mutations.some((item) => item.path === "/api/v1/groups/g_a/actors/managed")).toBe(
         false,

@@ -16,6 +16,7 @@ use std::time::Duration;
 use tokio::sync::{Mutex, broadcast, watch};
 
 mod events;
+mod permissions;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,7 @@ struct Inner {
     http: reqwest::Client,
     endpoint: String,
     session_id: String,
+    auto_approve: bool,
     generation: String,
     events: broadcast::Sender<AnalystEvent>,
     state: Mutex<events::State>,
@@ -48,8 +50,7 @@ struct PendingAdmission<'a> {
 impl Drop for PendingAdmission<'_> {
     fn drop(&mut self) {
         if !self.confirmed {
-            self.client.inner.running.store(false, Ordering::Release);
-            let _ = self.client.stop.send(true);
+            self.client.stop_observer();
             self.client.inner.publish(
                 json!({"method":"cccc/managedAgent/disconnected","params":{
                     "threadId":self.client.inner.session_id,
@@ -66,6 +67,33 @@ impl Inner {
         self.http
             .request(method, format!("{}{path}", self.endpoint))
             .timeout(REQUEST_TIMEOUT)
+    }
+
+    // Plugins may still be registering providers when the HTTP server
+    // starts. Check before POST, which persists even an unknown model ID.
+    async fn require_model(&self, cwd: &Path, target: &Value) -> io::Result<()> {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("location[directory]", &cwd.to_string_lossy())
+            .finish();
+        let path = format!("/api/model?{query}");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let data = self.json(reqwest::Method::GET, &path, None).await?;
+                let entries = data["data"]
+                    .as_array()
+                    .ok_or_else(|| io::Error::other("Invalid OpenCode model list"))?;
+                if entries.iter().any(|m| {
+                    m["enabled"] == true
+                        && m["providerID"] == target["providerID"]
+                        && m["id"] == target["id"]
+                }) {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        })
+        .await
+        .map_err(|_| io::Error::other("OpenCode did not list the selected model as enabled"))?
     }
 
     async fn json(
@@ -121,9 +149,14 @@ impl OpenCodeClient {
     pub(in crate::ops::codex_voice_analyst) fn running(&self) -> bool {
         self.inner.running.load(Ordering::Acquire)
     }
-    pub(in crate::ops::codex_voice_analyst) async fn close(&self) {
-        let _ = self.stop.send(true);
+    fn stop_observer(&self) {
+        // Revoke permission to answer before waking the stream. A lookup may
+        // complete on another worker before it polls the stop notification.
         self.inner.running.store(false, Ordering::Release);
+        let _ = self.stop.send(true);
+    }
+    pub(in crate::ops::codex_voice_analyst) async fn close(&self) {
+        self.stop_observer();
     }
     pub(in crate::ops::codex_voice_analyst) async fn register_native_input(
         &self,
@@ -267,7 +300,7 @@ impl OpenCodeClient {
 
 impl Drop for OpenCodeClient {
     fn drop(&mut self) {
-        let _ = self.stop.send(true);
+        self.stop_observer();
         self.lease.take();
     }
 }
@@ -365,6 +398,7 @@ pub(super) async fn launch(
             http,
             endpoint,
             session_id: String::new(),
+            auto_approve: permissions::enabled(prepared.auto, purpose),
             generation: generation.into(),
             events,
             state: Mutex::new(events::State::default()),
@@ -390,6 +424,17 @@ pub(super) async fn launch(
                     "OpenCode V2 saved session has a different workspace or identity",
                 ));
             }
+            if prepared.verify_continuation {
+                let target = model.as_ref().ok_or_else(|| {
+                    io::Error::other("OpenCode continuation requires a model")
+                })?;
+                // An earlier command may have used the implicit model. The
+                // provider is then only known once the local session is read.
+                if session["data"]["model"]["providerID"].as_str().is_some_and(|p| target["providerID"] != p) {
+                    return Err(crate::ops::runtime_session::decision::Conflict::Address.into_io());
+                }
+                inner.require_model(cwd, target).await?;
+            }
             if let Some(model) = &model {
                 inner
                     .json(
@@ -408,7 +453,20 @@ pub(super) async fn launch(
                     )
                     .await?;
             }
-            session
+            if prepared.verify_continuation {
+                let confirmed = inner
+                    .json(reqwest::Method::GET, &format!("/api/session/{id}"), None)
+                    .await?;
+                let target = model.as_ref().expect("checked above");
+                if !confirms_model(&confirmed["data"], id, cwd, target) {
+                    return Err(io::Error::other(
+                        "OpenCode did not confirm the requested session and model",
+                    ));
+                }
+                confirmed
+            } else {
+                session
+            }
         } else {
             let mut body = json!({"location":{"directory":cwd},"title":"CCCC managed session"});
             if let Some(model) = model {
@@ -473,7 +531,7 @@ pub(super) async fn launch(
             ));
         }
         let mut buffer = lifecycle::SseLineBuffer::new(16 * 1024 * 1024);
-        tokio::time::timeout(STARTUP_TIMEOUT, async {
+        let initial = tokio::time::timeout(STARTUP_TIMEOUT, async {
             loop {
                 let chunk = response
                     .chunk()
@@ -484,9 +542,8 @@ pub(super) async fn launch(
                     .ok_or_else(|| {
                         io::Error::other("OpenCode V2 event stream ended before readiness")
                     })?;
-                let values = decode_chunk(&mut buffer, &chunk)?;
-                if values.iter().any(|v| v["type"] == "server.connected") {
-                    return Ok::<_, io::Error>(());
+                if let Some(events) = after_connected(decode_chunk(&mut buffer, &chunk)?) {
+                    return Ok::<_, io::Error>(events);
                 }
             }
         })
@@ -516,7 +573,7 @@ pub(super) async fn launch(
         tui.push(cwd.to_string_lossy().into_owned());
         let inner = Arc::new(inner);
         let (stop, stopped) = watch::channel(false);
-        tokio::spawn(observe(Arc::clone(&inner), response, buffer, stopped));
+        tokio::spawn(observe(Arc::clone(&inner), response, buffer, initial, stopped));
         Ok((
             OpenCodeClient {
                 inner,
@@ -537,10 +594,9 @@ pub(super) async fn launch(
             environment,
             resumed: resume.is_some(),
         }),
-        Err(error) => {
-            let _ = owner.stop();
-            Err(error)
-        }
+        Err(error) => Err(super::super::PendingManagedStartup::stop_after_failure(
+            &owner, error,
+        )),
     }
 }
 
@@ -599,6 +655,15 @@ fn configuration(
         content["agents"][name] = json!({"mode":"primary","description":"CCCC managed voice assistant","system":instructions});
     }
     Ok(content)
+}
+
+fn confirms_model(session: &Value, id: &str, cwd: &Path, target: &Value) -> bool {
+    let read = &session["model"];
+    session["id"] == id
+        && session["location"]["directory"] == cwd.to_string_lossy().as_ref()
+        && read["providerID"] == target["providerID"]
+        && read["id"] == target["id"]
+        && (target["variant"].is_null() || target["variant"] == read["variant"])
 }
 
 fn model_ref(value: &str) -> io::Result<Value> {
@@ -686,27 +751,43 @@ fn decode_chunk(buffer: &mut lifecycle::SseLineBuffer, bytes: &[u8]) -> io::Resu
     Ok(values)
 }
 
+// The readiness marker need not be the last event in an HTTP chunk.
+fn after_connected(values: Vec<Value>) -> Option<Vec<Value>> {
+    let mut events = values.into_iter();
+    events.find(|v| v["type"] == "server.connected")?;
+    Some(events.collect())
+}
+
 async fn observe(
     inner: Arc<Inner>,
     mut response: reqwest::Response,
     mut buffer: lifecycle::SseLineBuffer,
+    mut events: Vec<Value>,
     mut stopped: watch::Receiver<bool>,
 ) {
-    let result:io::Result<()>=async {
+    let read = async {
         loop {
-            let chunk=tokio::select! {
-                _=stopped.changed()=>return Ok(()),
-                chunk=response.chunk()=>chunk.map_err(|_|io::Error::other("OpenCode V2 lifecycle stream disconnected"))?.ok_or_else(||io::Error::other("OpenCode V2 lifecycle stream ended"))?,
-            };
-            for event in decode_chunk(&mut buffer,&chunk)? {
-                inner.state.lock().await.observe(&inner,&event)?;
-                if event["type"]=="permission.requested" && event["data"]["sessionID"]==inner.session_id {
-                    let id=event["data"]["id"].as_str().ok_or_else(||io::Error::other("OpenCode permission has no ID"))?;
-                    inner.json(reqwest::Method::POST,&format!("/api/session/{}/permission/{id}/reply",inner.session_id),Some(&json!({"decision":"once"}))).await?;
+            for event in events {
+                inner.state.lock().await.observe(&inner, &event)?;
+                if inner.auto_approve && event["type"] == "permission.asked" {
+                    permissions::reply(&inner, &event["data"]).await;
                 }
             }
+            let chunk = response
+                .chunk()
+                .await
+                .map_err(|_| io::Error::other("OpenCode V2 lifecycle stream disconnected"))?
+                .ok_or_else(|| io::Error::other("OpenCode V2 lifecycle stream ended"))?;
+            events = decode_chunk(&mut buffer, &chunk)?;
         }
-    }.await;
+    };
+    // Stop also cancels an in-flight ownership lookup. No detached approval
+    // task may outlive this stream or its provider generation.
+    let result: io::Result<()> = tokio::select! {
+        biased;
+        _ = stopped.changed() => Ok(()),
+        result = read => result,
+    };
     inner.running.store(false, Ordering::Release);
     if result.is_err() {
         inner.publish(json!({"method":"cccc/managedAgent/disconnected","params":{"threadId":inner.session_id,"reason":"OpenCode V2 lifecycle was lost; pending input will not be replayed"}}),None);
@@ -716,6 +797,28 @@ async fn observe(
 #[cfg(test)]
 mod config_tests {
     use super::*;
+
+    #[test]
+    fn readback_requires_the_original_session_and_exact_provider_and_model() {
+        let row = json!({"id":"ses_a","location":{"directory":"test"},"model":{"id":"m","providerID":"p","variant":"default"}});
+        for (id, model, accepted) in [
+            ("ses_a", "p/m", true),
+            ("ses_b", "p/m", false),
+            ("ses_a", "p2/m", false),
+            ("ses_a", "p/m2", false),
+            ("ses_a", "p/m#high", false),
+        ] {
+            assert_eq!(
+                super::confirms_model(
+                    &row,
+                    id,
+                    std::path::Path::new("test"),
+                    &super::model_ref(model).expect("provider and model")
+                ),
+                accepted
+            );
+        }
+    }
 
     #[test]
     fn opencode_v2_merges_inherited_config_content_when_actor_env_omits_it() {

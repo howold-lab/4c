@@ -421,29 +421,156 @@ fn call_raw(home: &HomeLayout, op: &str, args: Value) -> DaemonResponse {
 }
 
 #[test]
-fn ledger_search_filters_exact_task_membership_before_paging() {
+fn recorded_ledger_recipient_and_time_filters_compose_with_pagination() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = HomeLayout::from_path(temp.path()).expect("home");
-    let created = call(&home, "group_create", json!({"title":"task filters"}));
+    let created = call(&home, "group_create", json!({"title":"ledger filters"}));
     let group_id = created.result["group"]["group_id"].as_str().expect("group");
-    let fixture: Value = serde_json::from_str(include_str!(concat!(
+    let mut events: Vec<Event> =
+        serde_json::from_str(include_str!("../fixtures/ledger-search/events.json"))
+            .expect("recorded events");
+    for event in &mut events {
+        event.group_id = group_id.into();
+        append_event(&home, event);
+    }
+    let selected = events
+        .iter()
+        .filter(|event| {
+            event
+                .data
+                .get("to")
+                .and_then(Value::as_array)
+                .is_some_and(|to| to.contains(&json!("actor-03")))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        selected.len() >= 4,
+        "recording must exercise multiple pages"
+    );
+    let since = &selected[1].ts;
+    let until = &selected[selected.len() - 2].ts;
+    let expected = selected
+        .iter()
+        .filter(|event| event.ts >= *since && event.ts <= *until)
+        .map(|event| event.id.as_str())
+        .collect::<Vec<_>>();
+    let query = json!({"group_id":group_id,"kind":"chat","to":"actor-03","since_ts":since,"until_ts":until,"limit":1});
+    let latest = call(&home, "ledger_search", query.clone());
+    assert_eq!(ids(&latest), [*expected.last().expect("last")]);
+    assert_eq!(latest.result["has_more"], true);
+    let mut older = query.clone();
+    older["before"] = json!(expected.last().expect("cursor"));
+    assert_eq!(
+        ids(&call(&home, "ledger_search", older)),
+        [expected[expected.len() - 2]]
+    );
+    let mut forward = query.clone();
+    forward["after"] = json!(events[0].id);
+    assert_eq!(
+        ids(&call(&home, "ledger_search", forward.clone())),
+        [expected[0]]
+    );
+    forward["limit"] = json!(200);
+    assert_eq!(
+        ids(&call(&home, "ledger_search", forward.clone())),
+        expected
+    );
+    forward["by_any"] = json!([selected[1].by]);
+    let narrowed = selected
+        .iter()
+        .filter(|event| event.ts >= *since && event.ts <= *until && event.by == selected[1].by)
+        .map(|event| event.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids(&call(&home, "ledger_search", forward)), narrowed);
+    let only_since = call(
+        &home,
+        "ledger_search",
+        json!({"group_id":group_id,"to":"actor-03","since_ts":since}),
+    );
+    assert_eq!(
+        ids(&only_since),
+        selected
+            .iter()
+            .skip(1)
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>()
+    );
+    let only_until = call(
+        &home,
+        "ledger_search",
+        json!({"group_id":group_id,"to":"actor-03","until_ts":until}),
+    );
+    assert_eq!(
+        ids(&only_until),
+        selected
+            .iter()
+            .take(selected.len() - 1)
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>()
+    );
+    let wrong_sender = call(
+        &home,
+        "ledger_search",
+        json!({"group_id":group_id,"to":"actor-03","by":"actor-01"}),
+    );
+    assert!(ids(&wrong_sender).is_empty());
+    // RFC3339 offsets compare instants, not their string spelling.
+    let boundary = chrono::DateTime::parse_from_rfc3339(since)
+        .expect("timestamp")
+        .with_timezone(&chrono::FixedOffset::east_opt(3600).expect("offset"))
+        .to_rfc3339();
+    let exact = call(
+        &home,
+        "ledger_search",
+        json!({"group_id":group_id,"to":"actor-03","since_ts":boundary,"until_ts":since}),
+    );
+    assert_eq!(ids(&exact), [selected[1].id.as_str()]);
+    let none = call(
+        &home,
+        "ledger_search",
+        json!({"group_id":group_id,"to":"unknown-recipient"}),
+    );
+    assert!(ids(&none).is_empty());
+}
+
+fn task_membership_fixture() -> Value {
+    serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/task_conversation_membership.json"
     )))
-    .expect("task membership fixture");
-    let task_id = fixture["task_id"].as_str().expect("task ID");
+    .expect("task membership fixture")
+}
+
+fn append_task_cases<'a>(
+    home: &HomeLayout,
+    group_id: &str,
+    cases: &'a Value,
+    flag: &str,
+) -> Vec<&'a str> {
     let mut expected = Vec::new();
-    for case in fixture["cases"].as_array().expect("membership cases") {
+    for case in cases.as_array().expect("membership cases") {
         let id = case["id"].as_str().expect("event id");
         let mut event = Event::new(case["kind"].as_str().unwrap_or("chat.message"), group_id);
         event.id = id.into();
         event.by = case["by"].as_str().unwrap_or("user").into();
         event.data = case["data"].as_object().expect("message data").clone();
-        append_event(&home, &event);
-        if case["matches"].as_bool().expect("whether it matches") {
+        append_event(home, &event);
+        if case[flag].as_bool().expect("whether it matches") {
             expected.push(id);
         }
     }
+    expected
+}
+
+#[test]
+fn ledger_search_filters_exact_task_membership_before_paging() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = HomeLayout::from_path(temp.path()).expect("home");
+    let created = call(&home, "group_create", json!({"title":"task filters"}));
+    let group_id = created.result["group"]["group_id"].as_str().expect("group");
+    let fixture = task_membership_fixture();
+    let task_id = fixture["task_id"].as_str().expect("task ID");
+    let expected = append_task_cases(&home, group_id, &fixture["cases"], "matches");
     let all = call(
         &home,
         "ledger_search",
@@ -471,7 +598,125 @@ fn ledger_search_filters_exact_task_membership_before_paging() {
 }
 
 #[test]
-fn ledger_search_validates_sender_recipient_task_and_time_filters() {
+fn task_replies_follow_the_visible_chains_in_the_shared_web_fixture() {
+    let temp = tempfile::tempdir().expect("fixture");
+    let home = HomeLayout::from_path(temp.path()).expect("home");
+    let created = call(
+        &home,
+        "group_create",
+        json!({"title":"visible task replies"}),
+    );
+    let group_id = created.result["group"]["group_id"].as_str().expect("group");
+    let fixture = task_membership_fixture();
+    let expected = append_task_cases(&home, group_id, &fixture["reply_cases"], "member");
+    let path = GroupStore::new(home.clone())
+        .expect("store")
+        .ledger_path(group_id)
+        .expect("ledger");
+    let before = std::fs::read(&path).expect("ledger");
+    let page = call(
+        &home,
+        "ledger_search",
+        json!({
+            "group_id":group_id,"kind":"chat","task_id":fixture["task_id"],"include_task_replies":true,
+            "with_read_status":true,"with_obligation_status":true
+        }),
+    );
+    assert_eq!(ids(&page), expected);
+    assert_eq!(std::fs::read(&path).expect("after search"), before);
+}
+
+#[test]
+fn task_reply_pages_follow_only_earlier_parents_across_cursors() {
+    let temp = tempfile::tempdir().expect("fixture");
+    let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
+    let created = call(&home, "group_create", json!({"title":"task replies"}));
+    let group_id = created.result["group"]["group_id"].as_str().expect("group");
+    for (id, text, parent) in [
+        ("root", "any news?", ""),
+        ("sibling", "other work", "root"),
+        ("missing", "broken chain", "gone"),
+        ("forward", "out of order", "task"),
+        ("task", "T7", "root"),
+        ("first", "work in progress", "task"),
+        ("unrelated", "unrelated", "sibling"),
+        ("final", "ready", "first"),
+        ("cycle", "loop", "cycle"),
+    ] {
+        let mut event = Event::new("chat.message", group_id);
+        event.id = id.into();
+        event.data.insert("text".into(), json!(text));
+        event.data.insert("reply_to".into(), json!(parent));
+        append_event(&home, &event);
+    }
+    let query = json!({
+        "group_id":group_id, "kind":"chat", "task_id":"T7",
+        "include_task_replies":true, "limit":2
+    });
+    let latest = call(&home, "ledger_search", query.clone());
+    assert_eq!(ids(&latest), ["first", "final"]);
+    assert_eq!(latest.result["has_more"], true);
+    assert_eq!(latest.result["include_task_replies"], true);
+    let mut older = query.clone();
+    older["before"] = json!("first");
+    let earlier = call(&home, "ledger_search", older);
+    assert_eq!(ids(&earlier), ["task"]);
+    assert_eq!(earlier.result["has_more"], false);
+    let mut forward = query.clone();
+    forward["after"] = json!("first");
+    assert_eq!(
+        ids(&call(&home, "ledger_search", forward.clone())),
+        ["final"]
+    );
+    forward["after"] = json!("final");
+    let empty = call(&home, "ledger_search", forward);
+    assert!(ids(&empty).is_empty());
+    assert_eq!(empty.result["include_task_replies"], true);
+    for flag in [Value::Null, json!(false)] {
+        let mut exact = query.clone();
+        exact["include_task_replies"] = flag;
+        let page = call(&home, "ledger_search", exact);
+        assert_eq!(ids(&page), ["task"]);
+        assert!(!page.result.contains_key("include_task_replies"));
+    }
+}
+
+#[test]
+fn task_reply_search_requires_a_task_and_no_other_active_filters() {
+    let temp = tempfile::tempdir().expect("fixture");
+    let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
+    let created = call(&home, "group_create", json!({"title":"task reply options"}));
+    let query = json!({
+        "group_id":created.result["group"]["group_id"],"kind":"chat","task_id":"T7",
+        "include_task_replies":true, "by_any":[], "has_attachments":false, "q":"  ",
+        "by":"", "to":null, "since_ts":null, "until_ts":null
+    });
+    let empty = call(&home, "ledger_search", query.clone());
+    assert_eq!(empty.result["include_task_replies"], true);
+    for (key, value) in [
+        ("include_task_replies", json!("true")),
+        ("kind", json!("messages")),
+        ("kind", Value::Null),
+        ("task_id", Value::Null),
+        ("q", json!("progress")),
+        ("by", json!("user")),
+        ("by_any", json!(["user"])),
+        ("has_attachments", json!(true)),
+        ("to", json!("user")),
+        ("since_ts", json!("2026-01-01T00:00:00Z")),
+        ("until_ts", json!("2026-01-02T00:00:00Z")),
+    ] {
+        let mut args = query.clone();
+        args[key] = value;
+        let error = call_raw(&home, "ledger_search", args)
+            .error
+            .expect("invalid filter");
+        assert_eq!(error.code, "invalid_args", "{key}");
+    }
+}
+
+#[test]
+fn ledger_search_rejects_invalid_recipient_and_time_filters() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = HomeLayout::from_path(temp.path()).expect("home");
     let created = call(&home, "group_create", json!({"title":"filter validation"}));

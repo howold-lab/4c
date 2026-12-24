@@ -82,7 +82,7 @@ describe("push-only service worker", () => {
 
   // The former capability center address now opens the workbench, which can show the message.
 
-  it("does not replace a focused page that cannot acknowledge the click", async () => {
+  it("wakes the page without waiting for a reply or opening a second window", async () => {
     vi.useFakeTimers();
     try {
       const w = worker();
@@ -93,10 +93,11 @@ describe("push-only service worker", () => {
         group_id: "g-1",
         event_id: "event-1",
       });
-      await vi.advanceTimersByTimeAsync(651);
-      await completion;
+      await vi.advanceTimersByTimeAsync(0);
       expect(focus).toHaveBeenCalledOnce();
       expect(postMessage).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(651);
+      await completion;
       expect(w.openWindow).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();

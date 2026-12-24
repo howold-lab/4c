@@ -49,6 +49,37 @@ export function AccountGroupConnectionsPanel({
       />
     </Button>
   );
+  const emptyIcon = failed ? (
+    <LcdIcon icon={TriangleAlert} glyph="warning-diamond" className="h-6 w-6" />
+  ) : (
+    <LcdIcon icon={Link2} glyph="link" className="h-6 w-6" />
+  );
+  const emptyCopy = (
+    <div className="space-y-1.5" role={failed ? "alert" : confirming ? "status" : undefined}>
+      <h3
+        className={
+          fill
+            ? "break-words text-lg font-semibold tracking-[-0.015em] text-[var(--color-text-primary)]"
+            : "break-words text-base font-semibold leading-snug"
+        }
+      >
+        {unlinked ? t("groupConnections.linkTitle") : headline || error}
+      </h3>
+      {(unlinked || empty) && (
+        <p className="text-sm leading-relaxed text-[var(--color-text-secondary)]">
+          {t(unlinked ? "groupConnections.linkHint" : "groupConnections.emptyHint")}
+        </p>
+      )}
+      {failed && value?.error_message && (
+        <p className="break-words text-xs text-[var(--color-text-secondary)]">
+          {value.error_message}
+        </p>
+      )}
+      {error && headline && (
+        <p className="break-words text-xs text-[var(--color-accent-danger)]">{error}</p>
+      )}
+    </div>
+  );
   return (
     <div className={fill ? "flex min-h-full min-w-0 flex-col gap-4" : "min-w-0 space-y-4"}>
       {invitation && (
@@ -58,45 +89,43 @@ export function AccountGroupConnectionsPanel({
       )}
       <section
         aria-label={t("groupConnections.title")}
-        className={fill ? "flex min-w-0 flex-1 flex-col justify-center" : "min-w-0"}
+        className={
+          fill
+            ? links.length === 0
+              ? "flex min-w-0 flex-1 flex-col pb-6"
+              : "flex min-w-0 flex-1 flex-col"
+            : "min-w-0"
+        }
       >
         {links.length === 0 ? (
-          <div className="flex flex-col items-start gap-4 rounded-xl border border-[var(--glass-border-subtle)] p-5 sm:flex-row sm:items-center">
-            <div
-              aria-hidden="true"
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--glass-tab-bg)] text-[var(--color-text-secondary)]"
-            >
-              {failed ? (
-                <LcdIcon icon={TriangleAlert} glyph="warning-diamond" className="h-6 w-6" />
-              ) : (
-                <LcdIcon icon={Link2} glyph="link" className="h-6 w-6" />
-              )}
-            </div>
-            <div className="min-w-0 w-full flex-1">
+          fill ? (
+            // 弹窗全画布空态：与「直接连接」空态保持一致的无框居中焦点引导；my-auto 避免窄屏溢出时顶部裁切。
+            <div className="mx-auto my-auto flex w-full max-w-md flex-col items-center gap-4 py-6 text-center">
               <div
-                className="space-y-1.5"
-                role={failed ? "alert" : confirming ? "status" : undefined}
+                aria-hidden="true"
+                className={
+                  failed
+                    ? "flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--color-accent-danger)]/10 text-[var(--color-accent-danger)]"
+                    : "flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--glass-tab-bg)] text-[var(--color-text-secondary)]"
+                }
               >
-                <h3 className="break-words text-base font-semibold leading-snug">
-                  {unlinked ? t("groupConnections.linkTitle") : headline || error}
-                </h3>
-                {(unlinked || empty) && (
-                  <p className="text-sm leading-relaxed text-[var(--color-text-secondary)]">
-                    {t(unlinked ? "groupConnections.linkHint" : "groupConnections.emptyHint")}
-                  </p>
-                )}
-                {failed && value?.error_message && (
-                  <p className="break-words text-xs text-[var(--color-text-secondary)]">
-                    {value.error_message}
-                  </p>
-                )}
-                {error && headline && (
-                  <p className="break-words text-xs text-[var(--color-accent-danger)]">{error}</p>
-                )}
+                {emptyIcon}
               </div>
+              {emptyCopy}
+              <div className="pt-1">{primary}</div>
             </div>
-            <div className="w-full shrink-0 sm:w-auto">{primary}</div>
-          </div>
+          ) : (
+            <div className="flex flex-col items-start gap-4 rounded-xl border border-[var(--glass-border-subtle)] p-5 sm:flex-row sm:items-center">
+              <div
+                aria-hidden="true"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--glass-tab-bg)] text-[var(--color-text-secondary)]"
+              >
+                {emptyIcon}
+              </div>
+              <div className="min-w-0 w-full flex-1">{emptyCopy}</div>
+              <div className="w-full shrink-0 sm:w-auto">{primary}</div>
+            </div>
+          )
         ) : (
           <div className="space-y-3 py-2">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -172,7 +201,7 @@ export function AccountGroupConnectionsPanel({
           {t("groupConnections.continue")}
         </a>
       )}
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-[var(--glass-border-subtle)] pt-2">
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-[var(--glass-border-subtle)] pt-3">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <Button
             variant="ghost"

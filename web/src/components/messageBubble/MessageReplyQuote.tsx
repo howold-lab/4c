@@ -17,12 +17,12 @@ export function MessageReplyQuote({
 }) {
   const { t } = useTranslation("chat");
   const quoteClass =
-    "mb-3 block w-full min-w-0 border-l-2 border-[var(--color-border-primary)] py-1 pl-3 text-left text-xs text-[var(--color-text-secondary)]";
+    "mb-2 flex w-fit max-w-full min-w-0 items-start rounded-r-md border-l-2 border-[var(--glass-border)] bg-[var(--glass-tab-bg)]/55 py-1 pl-2.5 pr-2.5 text-left text-xs text-[var(--color-text-tertiary)]";
   const content = (clamped: boolean) => (
     <span
       data-message-quote-text
       className={classNames(
-        "min-w-0 whitespace-pre-wrap break-words leading-5 [overflow-wrap:anywhere]",
+        "min-w-0 whitespace-pre-wrap break-words leading-4 [overflow-wrap:anywhere]",
         clamped && "line-clamp-2",
       )}
     >
@@ -41,7 +41,7 @@ export function MessageReplyQuote({
       type="button"
       className={classNames(
         quoteClass,
-        "rounded-r-sm transition-colors hover:border-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2",
+        "transition-colors hover:border-[var(--color-text-tertiary)] hover:bg-[var(--glass-tab-bg)] hover:text-[var(--color-text-secondary)] focus-visible:outline-2 focus-visible:outline-offset-2",
       )}
       title={t("jumpToRepliedMessage")}
       data-message-quote

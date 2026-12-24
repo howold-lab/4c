@@ -781,6 +781,27 @@ fn prompt_im_space_and_voice_operations_share_rust_state() {
         json!({"group_id":group_id,"actor_id":"custom-private"}),
     );
     assert_eq!(custom_keys.result["keys"], json!(["TOKEN"]));
+    // Linking keeps the member's own variables; only a caller that asks for them sees the names.
+    call(
+        &home,
+        "actor_update",
+        json!({"group_id":group_id,"actor_id":"custom-private","profile_id":"legacy","patch":{},"by":"user"}),
+    );
+    let refused = raw_call(
+        &home,
+        "actor_env_private_keys",
+        json!({"group_id":group_id,"actor_id":"custom-private"}),
+    );
+    assert_eq!(
+        refused.error.expect("linked member").code,
+        "actor_profile_linked_readonly"
+    );
+    let dormant = call(
+        &home,
+        "actor_env_private_keys",
+        json!({"group_id":group_id,"actor_id":"custom-private","dormant":true}),
+    );
+    assert_eq!(dormant.result["keys"], json!(["TOKEN"]));
     let conflict = raw_call(
         &home,
         "actor_profile_upsert",

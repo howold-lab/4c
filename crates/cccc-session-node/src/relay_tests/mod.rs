@@ -7,5 +7,6 @@ mod proxy_contract;
 mod proxy_fixture;
 mod proxy_process;
 mod proxy_system;
+mod shared_group;
 mod switch;
 mod transport;

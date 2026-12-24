@@ -72,7 +72,7 @@ async fn fixture_with_source(
     (temp, home, sessions, settings, env)
 }
 
-fn cold_fixture_with_source(
+pub(super) fn cold_fixture_with_source(
     source: &str,
 ) -> (
     tempfile::TempDir,
@@ -181,6 +181,38 @@ impl ChetHttpFixture {
             client,
             daemon,
         }
+    }
+
+    fn link_runtime_profile(
+        &self,
+    ) -> (cccc_core::profiles::ProfileStore, BTreeMap<String, String>) {
+        let profiles =
+            cccc_core::profiles::ProfileStore::new(self.home.clone()).expect("profile store");
+        let settings = cccc_core::codex_voice_settings::load(&self.home).expect("fixture settings");
+        let env = cccc_core::codex_voice_settings::private_environment(&self.home)
+            .expect("fixture environment");
+        profiles
+            .upsert(
+                json!({
+                    "id": "ap_chet", "name": "Chet fixture", "runtime": settings.runtime,
+                    "runtime_mode": settings.runtime_mode, "command": settings.command
+                })
+                .as_object()
+                .expect("profile object")
+                .clone(),
+                None,
+            )
+            .expect("create shared profile");
+        profiles
+            .replace_secrets("ap_chet", env.clone())
+            .expect("initial profile environment");
+        let linked = AgentRuntimeSettings {
+            profile_id: "ap_chet".into(),
+            ..Default::default()
+        };
+        cccc_core::codex_voice_settings::save(&self.home, &linked)
+            .expect("bind Chet to the profile");
+        (profiles, env)
     }
 
     fn configure_opencode(&self) -> PathBuf {
@@ -328,6 +360,58 @@ fn opencode_fixture_requests(root: &Path) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chet_checks_a_linked_profile_while_opencode_admission_is_pending() {
+    if isolated_child(
+        "codex_voice::acp_regression_tests::chet_checks_a_linked_profile_while_opencode_admission_is_pending",
+    ) {
+        return;
+    }
+    let f = ChetHttpFixture::new().await;
+    let root = f.configure_opencode();
+    let (profiles, env) = f.link_runtime_profile();
+    let first = uuid::Uuid::new_v4();
+    let second = uuid::Uuid::new_v4();
+    let submit = |id: uuid::Uuid, text: &'static str| {
+        f.request(
+            "POST",
+            "/api/v1/chet/inputs",
+            json!({"id":id,"request":{"text":text,"context":null}}),
+        )
+    };
+    assert!(submit(first, "DELAY_ADMISSION").await.0.is_success());
+    wait_opencode_fixture(|| root.join("admission-started").exists()).await;
+    // The first registration is durable, but its admission still holds the
+    // manager lock. Neither a second registration nor a retry can wait on it.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        assert!(submit(second, "SECOND").await.0.is_success());
+        let mut changed = env.clone();
+        changed.insert("CHET_FIXTURE_SETTING".into(), "changed".into());
+        profiles
+            .replace_secrets("ap_chet", changed)
+            .expect("change linked profile");
+        let (_, retry) = submit(second, "SECOND").await;
+        assert_eq!(retry["result"]["registration"], "existing");
+        let third = uuid::Uuid::new_v4();
+        let (_, refused) = submit(third, "THIRD").await;
+        assert_eq!(refused["error"]["code"], "chet_restart_required");
+        let (_, lookup) = f
+            .request("GET", &format!("/api/v1/chet/inputs/{third}"), json!(null))
+            .await;
+        assert!(lookup["result"]["records"].is_null());
+    })
+    .await
+    .expect("registration must not wait for the OpenCode receipt");
+    profiles
+        .replace_secrets("ap_chet", env)
+        .expect("restore linked profile");
+    std::fs::write(root.join("release-admission"), "go").expect("release receipt");
+    f.wait_for(first, "result").await;
+    f.wait_for(second, "result").await;
+    assert_eq!(opencode_fixture_requests(&root).len(), 2);
+    f.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn opencode_chet_inputs_keep_the_bound_session_and_separate_results_while_busy() {
     if isolated_child(
         "codex_voice::acp_regression_tests::opencode_chet_inputs_keep_the_bound_session_and_separate_results_while_busy",
@@ -343,7 +427,7 @@ async fn opencode_chet_inputs_keep_the_bound_session_and_separate_results_while_
     fixture
         .state
         .codex_voice
-        .observe_chet_group_wait(&group_wait)
+        .observe_chet_group_wait(uuid::Uuid::new_v4(), "group-fixture", &group_wait)
         .await;
     let ids = [
         uuid::Uuid::new_v4(),
@@ -594,6 +678,489 @@ async fn opencode_chet_unconfirmed_admission_does_not_replay_or_start_later_inpu
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chet_manual_stop_keeps_history_and_resume_fenced_to_the_owner() {
+    if isolated_child(
+        "codex_voice::acp_regression_tests::chet_manual_stop_keeps_history_and_resume_fenced_to_the_owner",
+    ) {
+        return;
+    }
+    let fixture = ChetHttpFixture::new().await;
+    let sessions = &fixture.state.codex_voice;
+    let (code, cold) = fixture
+        .request("GET", "/api/v1/chet/status", json!(null))
+        .await;
+    assert!(code.is_success());
+    assert_eq!(cold["result"]["manually_stopped"], false);
+    assert!(cold["result"]["generation"].is_null());
+
+    let (code, started) = fixture
+        .request("POST", "/api/v1/chet/start", json!(null))
+        .await;
+    assert!(code.is_success(), "{started}");
+    let original = started["result"]["generation"]
+        .as_str()
+        .expect("owner generation");
+    let epoch = sessions.chet_epoch();
+    let original_thread = sessions
+        .state
+        .lock()
+        .await
+        .analyst
+        .as_ref()
+        .expect("started owner")
+        .analyst
+        .thread_id()
+        .to_owned();
+    let (_, repeated) = fixture
+        .request("POST", "/api/v1/chet/start", json!(null))
+        .await;
+    assert_eq!(repeated["result"]["generation"], original);
+    assert!(sessions.current().await.call.is_none());
+    let workdir = cccc_core::codex_voice_settings::workdir(&fixture.home).expect("workspace");
+    let request_log = workdir.join("fixture_requests.jsonl");
+    assert!(
+        !std::fs::read_to_string(&request_log)
+            .expect("protocol log")
+            .contains("session/prompt")
+    );
+
+    let running_id = uuid::Uuid::new_v4();
+    let running =
+        json!({"id":running_id,"request":{"text":"HOLD a received input","context":null}});
+    let (_, first) = fixture
+        .request("POST", "/api/v1/chet/inputs", running.clone())
+        .await;
+    assert_eq!(first["result"]["registration"], "inserted");
+    fixture.wait_for(running_id, "receipt").await;
+    let queued = uuid::Uuid::new_v4();
+    let (_, second) = fixture
+        .request(
+            "POST",
+            "/api/v1/chet/inputs",
+            json!({
+                "id":queued,"request":{"text":"This input stays in the host queue","context":null},
+            }),
+        )
+        .await;
+    assert_eq!(second["result"]["registration"], "inserted");
+    fixture.wait_queued(queued).await;
+
+    let (code, stopped) = fixture
+        .request("POST", "/api/v1/chet/stop", json!(null))
+        .await;
+    assert!(code.is_success(), "{stopped}");
+    assert_eq!(stopped["result"]["manually_stopped"], true);
+    assert!(stopped["result"]["generation"].is_null());
+    assert_eq!(
+        CodexVoiceSessions::default()
+            .chet_user_status(&fixture.home)
+            .expect("reopen status")["manually_stopped"],
+        true
+    );
+    let (_, repeated_stop) = fixture
+        .request("POST", "/api/v1/chet/stop", json!(null))
+        .await;
+    assert_eq!(repeated_stop["result"], stopped["result"]);
+    let (_, queued_history) = fixture
+        .request("GET", &format!("/api/v1/chet/inputs/{queued}"), json!(null))
+        .await;
+    let queued_facts = queued_history["result"]["records"]
+        .as_array()
+        .expect("history after Stop");
+    assert!(queued_facts.iter().any(|r| r["kind"] == "not_started"));
+    assert!(!queued_facts.iter().any(|r| r["kind"] == "receipt"));
+    let running_facts = fixture.wait_for(running_id, "receipt").await;
+    assert!(
+        !running_facts
+            .iter()
+            .any(|r| matches!(r["kind"].as_str(), Some("result" | "not_started")))
+    );
+
+    let (_, existing) = fixture
+        .request("POST", "/api/v1/chet/inputs", running.clone())
+        .await;
+    assert_eq!(existing["result"]["registration"], "existing");
+    let mut conflict = running;
+    conflict["request"]["text"] = json!("different request with the same UUID");
+    let (_, conflict) = fixture
+        .request("POST", "/api/v1/chet/inputs", conflict)
+        .await;
+    assert_eq!(conflict["error"]["code"], "chet_history_id_conflict");
+    let unsent = uuid::Uuid::new_v4();
+    let newer = json!({"id":unsent,"request":{"text":"while stopped","context":null}});
+    let (_, rejected) = fixture
+        .request("POST", "/api/v1/chet/inputs", newer.clone())
+        .await;
+    assert_eq!(rejected["error"]["code"], "chet_stopped");
+    let (_, absent) = fixture
+        .request("GET", &format!("/api/v1/chet/inputs/{unsent}"), json!(null))
+        .await;
+    assert!(absent["result"]["records"].is_null());
+
+    let (_, embedded) = fixture.request("POST", "/api/v1/codex_voice/calls", json!({
+        "offer_sdp":"Fixture offer should never reach the provider",
+        "client_session_id":"embedded-assistant-fixture",
+        "application_context":{"id":"fixture","mode":"assistant","instructions":"This is a fixture"},
+    })).await;
+    assert_eq!(embedded["error"]["code"], "chet_stopped");
+    assert_eq!(
+        cccc_core::voice_recording_lease::current(&fixture.home).expect("mic lease"),
+        json!({})
+    );
+
+    let refuse_resume = workdir.join("fixture_reject_load");
+    std::fs::write(&refuse_resume, "refuse session/load").expect("fixture marker");
+    let (_, failed_start) = fixture
+        .request("POST", "/api/v1/chet/start", json!(null))
+        .await;
+    assert_eq!(failed_start["error"]["code"], "chet_start_failed");
+    let (_, after_failure) = fixture
+        .request("GET", "/api/v1/chet/status", json!(null))
+        .await;
+    assert_eq!(after_failure["result"]["manually_stopped"], true);
+    assert!(after_failure["result"]["generation"].is_null());
+    assert_eq!(
+        failed_start["error"]["details"]["start_problem"],
+        after_failure["result"]["start_problem"]
+    );
+    assert_eq!(
+        after_failure["result"]["start_problem"]["code"],
+        "start_failed"
+    );
+    assert!(after_failure["result"]["fresh_start_token"].is_string());
+    std::fs::remove_file(refuse_resume).expect("allow fixture resume");
+
+    let (code, restarted) = fixture
+        .request("POST", "/api/v1/chet/start", json!(null))
+        .await;
+    assert!(code.is_success(), "{restarted}");
+    assert!(restarted["result"].get("fresh_start_token").is_none());
+    assert_eq!(restarted["result"]["manually_stopped"], false);
+    assert_ne!(restarted["result"]["generation"], original);
+    let current = sessions
+        .state
+        .lock()
+        .await
+        .analyst
+        .clone()
+        .expect("resumed owner");
+    assert_eq!(current.analyst.thread_id(), original_thread);
+    assert!(matches!(
+        sessions
+            .submit_chet_input(
+                &fixture.home,
+                unsent,
+                &cccc_core::chet_history::TextRequest {
+                    text: "a request waiting on the old epoch".into(),
+                    context: None,
+                },
+                epoch
+            )
+            .await,
+        Err(ChetSubmitError::NotStarted)
+    ));
+    let log = std::fs::read_to_string(&request_log).expect("protocol log after resume");
+    assert_eq!(log.matches("session/prompt").count(), 1);
+    assert!(log.contains("session/load"));
+    let (_, after_restart) = fixture.request("POST", "/api/v1/chet/inputs", newer).await;
+    assert_eq!(after_restart["result"]["registration"], "inserted");
+    fixture.wait_for(unsent, "result").await;
+    let settings_path = fixture.home.root().join("settings.yaml");
+    let settings = std::fs::read(&settings_path).expect("fixture settings");
+    std::fs::write(&settings_path, "codex_voice: [").expect("corrupt fixture settings");
+    for (method, path) in [
+        ("GET", "/api/v1/chet/status"),
+        ("POST", "/api/v1/chet/start"),
+        ("POST", "/api/v1/chet/stop"),
+    ] {
+        let (_, unavailable) = fixture.request(method, path, json!(null)).await;
+        assert_eq!(unavailable["error"]["code"], "chet_settings_unavailable");
+    }
+    assert_eq!(
+        sessions
+            .current()
+            .await
+            .analyst
+            .expect("owner retained")
+            .generation,
+        restarted["result"]["generation"]
+            .as_str()
+            .expect("restarted generation")
+    );
+    std::fs::write(&settings_path, settings).expect("restore fixture settings");
+    fixture.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chet_fresh_start_requires_the_failed_resume_and_explicit_confirmation() {
+    if isolated_child(
+        "codex_voice::acp_regression_tests::chet_fresh_start_requires_the_failed_resume_and_explicit_confirmation",
+    ) {
+        return;
+    }
+    let fixture = ChetHttpFixture::new().await;
+    let (profiles, env) = fixture.link_runtime_profile();
+    let id = uuid::Uuid::new_v4();
+    let (_, submitted) = fixture
+        .request(
+            "POST",
+            "/api/v1/chet/inputs",
+            json!({"id":id, "request":{"text":"materialize this session","context":null}}),
+        )
+        .await;
+    assert_eq!(submitted["result"]["registration"], "inserted");
+    let history = fixture.wait_for(id, "result").await;
+    let (_, stopped) = fixture
+        .request("POST", "/api/v1/chet/stop", json!(null))
+        .await;
+    assert_eq!(stopped["result"]["manually_stopped"], true);
+    assert!(stopped["result"].get("fresh_start_token").is_none());
+    let receipt = fixture
+        .home
+        .daemon_dir()
+        .join(persistence::TEST_ANALYST_STATE_FILE);
+    let original = std::fs::read(&receipt).expect("receipt");
+    let mut changed: Value = serde_json::from_slice(&original).expect("receipt JSON");
+    let old_id = changed["thread_id"]
+        .as_str()
+        .expect("saved thread")
+        .to_owned();
+    let workdir = cccc_core::codex_voice_settings::workdir(&fixture.home).expect("workspace");
+    std::fs::write(workdir.join("fixture_reject_load"), "").expect("reject every load");
+    let frames =
+        || std::fs::read_to_string(workdir.join("fixture_requests.jsonl")).expect("frames");
+    let status = || async {
+        fixture
+            .request("GET", "/api/v1/chet/status", json!(null))
+            .await
+            .1["result"]
+            .clone()
+    };
+    let start = |body| fixture.request("POST", "/api/v1/chet/start", body);
+    let retry = || async {
+        let (_, failed) = start(json!({})).await;
+        assert_eq!(failed["error"]["code"], "chet_start_failed");
+        let current = status().await;
+        assert_eq!(current["manually_stopped"], true);
+        assert!(current["generation"].is_null());
+        assert!(!current.to_string().contains(&old_id));
+        let token = current["fresh_start_token"].as_str().expect("confirmation");
+        assert!(uuid::Uuid::parse_str(token).is_ok());
+        json!({"new_session_for":token})
+    };
+    let first = retry().await;
+    let confirmation = retry().await;
+    assert_eq!(first, confirmation);
+    assert_eq!(frames().matches("session/load").count(), 2);
+    assert_eq!(frames().matches("session/new").count(), 1);
+    assert_eq!(std::fs::read(&receipt).expect("old receipt"), original);
+
+    let stale = || async {
+        let (code, response) = start(confirmation.clone()).await;
+        assert_eq!(code, axum::http::StatusCode::CONFLICT);
+        assert_eq!(response["error"]["code"], "chet_generation_changed");
+    };
+    let mut other_env = env.clone();
+    other_env.insert("FIXTURE_SETTING".into(), "changed".into());
+    profiles
+        .replace_secrets("ap_chet", other_env)
+        .expect("edit profile");
+    assert!(status().await.get("fresh_start_token").is_none());
+    stale().await;
+    profiles
+        .replace_secrets("ap_chet", env)
+        .expect("restore profile");
+    changed["thread_id"] = json!("a-different-thread");
+    cccc_core::fs::write_json(&receipt, &changed).expect("other receipt");
+    assert!(status().await.get("fresh_start_token").is_none());
+    stale().await;
+    std::fs::write(&receipt, &original).expect("restore receipt");
+    assert_eq!(frames().matches("session/new").count(), 1);
+    assert_eq!(frames().matches("session/load").count(), 2);
+
+    // A failed fresh launch consumes the approval but retains both the
+    // paused state and the old receipt for another ordinary retry.
+    let program = fixture._temp.path().join("devin");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o600))
+        .expect("disable fixture");
+    let (_, failed) = start(confirmation.clone()).await;
+    assert_eq!(failed["error"]["code"], "chet_start_failed");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))
+        .expect("enable fixture");
+    assert_eq!(status().await["manually_stopped"], true);
+    assert_eq!(std::fs::read(&receipt).expect("old receipt"), original);
+    stale().await;
+    let confirmed = retry().await;
+    assert_ne!(confirmed, confirmation);
+    stale().await;
+    let (code, fresh) = start(confirmed.clone()).await;
+    assert!(code.is_success());
+    assert!(fresh["result"]["generation"].is_string());
+    assert_eq!(fresh["result"]["manually_stopped"], false);
+    assert!(fresh["result"].get("fresh_start_token").is_none());
+    let (_, replay) = start(confirmed).await;
+    assert_eq!(replay["error"]["code"], "chet_generation_changed");
+    assert_eq!(status().await["generation"], fresh["result"]["generation"]);
+    assert_eq!(frames().matches("session/new").count(), 2);
+    assert_eq!(frames().matches("session/load").count(), 3);
+    assert_eq!(frames().matches("session/prompt").count(), 1);
+    let current: Value = cccc_core::fs::read_json(&receipt).expect("new receipt");
+    assert_ne!(current["thread_id"], old_id);
+    assert_eq!(fixture.wait_for(id, "result").await, history);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn chet_manual_stop_records_a_group_expiry_before_it_can_be_lost() {
+    if isolated_child(
+        "codex_voice::acp_regression_tests::chet_manual_stop_records_a_group_expiry_before_it_can_be_lost",
+    ) {
+        return;
+    }
+    let fixture = ChetHttpFixture::new().await;
+    let root = fixture.configure_opencode();
+    let sessions = &fixture.state.codex_voice;
+    let first = uuid::Uuid::new_v4();
+    let second = uuid::Uuid::new_v4();
+    let (status, _) = fixture
+        .request(
+            "POST",
+            "/api/v1/chet/inputs",
+            json!({
+                "id":first,"request":{"text":"FIRST_DELAY_ADMISSION_HOLD_FIRST","context":null},
+            }),
+        )
+        .await;
+    assert!(status.is_success());
+    wait_opencode_fixture(|| root.join("admission-started").exists()).await;
+    let (status, _) = fixture
+        .request(
+            "POST",
+            "/api/v1/chet/inputs",
+            json!({
+                "id":second,"request":{"text":"SECOND","context":null},
+            }),
+        )
+        .await;
+    assert!(status.is_success());
+    std::fs::write(root.join("release-admission"), "go").expect("confirm first admission");
+    fixture.wait_for(first, "receipt").await;
+    fixture.wait_queued(second).await;
+    wait_opencode_fixture(|| opencode_fixture_requests(&root).len() == 2).await;
+
+    let group = cccc_core::GroupStore::new(fixture.home.clone())
+        .expect("Groups")
+        .create("Expiry fixture", "")
+        .expect("Group");
+    let mut observed_waits = Vec::new();
+    for text in ["unclaimed source", "claimed source"] {
+        let sent = fixture.client.call(&chet_daemon_request("send", json!({
+            "by":"user","group_id":group.group_id,"to":["@chet"],"message_mode":"send","text":text,
+        }))).await.expect("seed Group source");
+        let input = cccc_contracts::chet::GroupInput {
+            group_id: group.group_id.clone(),
+            group_generation: cccc_core::connect_groups::generation(&group),
+            event_id: sent.result["event"]["id"]
+                .as_str()
+                .expect("source event")
+                .to_owned(),
+            sender: cccc_contracts::chet::GroupInputSender::User,
+            reply_to: None,
+        };
+        let registered = fixture
+            .client
+            .call(&chet_daemon_request(
+                "chet_history_group_input",
+                json!({
+                    "by":"user","input":input,
+                }),
+            ))
+            .await
+            .expect("register Group source");
+        let id = uuid::Uuid::parse_str(registered.result["id"].as_str().expect("input UUID"))
+            .expect("UUID");
+        let wait = Arc::new(GroupWaitDeadline::new(tokio::time::Instant::now()));
+        sessions
+            .observe_chet_group_wait(id, &group.group_id, &wait)
+            .await;
+        assert!(
+            wait.expired(),
+            "the live private inbox held back the Group source"
+        );
+        if text == "claimed source" {
+            let claim = fixture
+                .client
+                .call(&chet_daemon_request(
+                    "chet_history_claim_group_input",
+                    json!({
+                        "by":"user","input_id":id,
+                    }),
+                ))
+                .await
+                .expect("claim before Stop");
+            assert_eq!(claim.result["registration"], "inserted");
+            let prepared = sessions
+                .prepare_chet_for_group_input(&fixture.home)
+                .await
+                .expect("prepare owner")
+                .expect("owner available");
+            sessions
+                .submit_chet_group_input(
+                    prepared,
+                    &fixture.home,
+                    id,
+                    &cccc_core::chet_history::TextRequest {
+                        text: text.into(),
+                        context: None,
+                    },
+                    (&input, &wait),
+                )
+                .await
+                .expect("retain expired input in old inbox");
+        }
+        observed_waits.push((id, wait));
+    }
+    let (status, stopped) = fixture
+        .request("POST", "/api/v1/chet/stop", json!(null))
+        .await;
+    assert!(status.is_success(), "{stopped}");
+    assert_eq!(stopped["result"]["manually_stopped"], true);
+    assert!(stopped["result"]["generation"].is_null());
+    for (id, wait) in observed_waits {
+        assert!(wait.expired());
+        let (_, history) = fixture
+            .request("GET", &format!("/api/v1/chet/inputs/{id}"), json!(null))
+            .await;
+        let records = history["result"]["records"]
+            .as_array()
+            .expect("history after Stop");
+        assert!(
+            records
+                .iter()
+                .any(|r| r["kind"] == "not_started" && r["wait_expired"] == true)
+        );
+        assert!(!records.iter().any(|r| r["kind"] == "receipt"));
+        let claim_after_stop = fixture
+            .client
+            .call(&chet_daemon_request(
+                "chet_history_claim_group_input",
+                json!({
+                    "by":"user","input_id":id,
+                }),
+            ))
+            .await
+            .expect("new owner attempts claim with only durable facts");
+        assert_eq!(claim_after_stop.result["registration"], "existing");
+    }
+    assert_eq!(
+        opencode_fixture_requests(&root).len(),
+        2,
+        "no Group source reached OpenCode"
+    );
+    fixture.stop().await;
+}
+
+#[tokio::test]
 async fn chet_http_reports_a_known_pre_admission_failure() {
     if isolated_child(
         "codex_voice::acp_regression_tests::chet_http_reports_a_known_pre_admission_failure",
@@ -811,10 +1378,13 @@ async fn chet_group_owner_recovers_unclaimed_inputs_without_replaying_claims() {
         history["result"]["sources"][&first_id]
     );
 
-    // The first input was durably registered but not attempted; the second
-    // could already have reached the model; the third is only in the ledger.
-    crate::chet_group_input::spawn(fixture.state.clone());
-    fixture.wait_for(registered[0], "result").await;
+    // While paused, an already registered input and a source only in the
+    // Group ledger both wait without a claim. The second was already claimed.
+    let (status, _) = fixture
+        .request("POST", "/api/v1/chet/stop", json!(null))
+        .await;
+    assert!(status.is_success());
+    crate::chet_group_input::spawn_with_interval(fixture.state.clone(), Duration::from_millis(100));
     let third = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let history = fixture
@@ -839,6 +1409,29 @@ async fn chet_group_owner_recovers_unclaimed_inputs_without_replaying_claims() {
     })
     .await
     .expect("third input registered");
+    for pending in [registered[0], third] {
+        let (_, detail) = fixture
+            .request(
+                "GET",
+                &format!("/api/v1/chet/inputs/{pending}"),
+                json!(null),
+            )
+            .await;
+        assert_eq!(
+            detail["result"]["records"]
+                .as_array()
+                .expect("pending request")
+                .len(),
+            1
+        );
+        assert_eq!(detail["result"]["records"][0]["kind"], "group_input");
+    }
+    assert!(fixture.state.codex_voice.current().await.analyst.is_none());
+    let (status, start) = fixture
+        .request("POST", "/api/v1/chet/start", json!(null))
+        .await;
+    assert!(status.is_success(), "{start}");
+    fixture.wait_for(registered[0], "result").await;
     fixture.wait_for(third, "result").await;
     let claimed = fixture
         .client
@@ -1163,9 +1756,9 @@ async fn chet_pending_group_sources_reconcile_after_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn chet_group_prompt_resolves_only_a_visible_reply_source() {
+async fn chet_group_prompt_resolves_a_reply_source_from_the_groups_history() {
     if isolated_child(
-        "codex_voice::acp_regression_tests::chet_group_prompt_resolves_only_a_visible_reply_source",
+        "codex_voice::acp_regression_tests::chet_group_prompt_resolves_a_reply_source_from_the_groups_history",
     ) {
         return;
     }
@@ -1299,11 +1892,12 @@ async fn chet_group_prompt_resolves_only_a_visible_reply_source() {
         .iter()
         .find(|body| body["event_id"] == hidden_reply.result["event"]["id"])
         .expect("hidden reply prompt");
-    assert_eq!(hidden["replied_message"]["status"], "unavailable");
-    assert!(
-        !hidden
-            .to_string()
-            .contains("A private message to someone else")
+    // Every member reads the Group's whole history, so a message the user sent
+    // only to another member is still the reply's source.
+    assert_eq!(hidden["replied_message"]["status"], "available");
+    assert_eq!(
+        hidden["replied_message"]["event"]["data"]["text"],
+        "A private message to someone else"
     );
     let _ = fixture.state.shutdown.send(());
     fixture.stop().await;
@@ -1783,15 +2377,17 @@ async fn chet_voice_socket_records_observed_transcript_with_acknowledgement() {
     let persona_generation = call.generation().to_owned();
     fixture.state.codex_voice.state.lock().await.active = Some(Arc::new(ActiveSession {
         provider_connection: None,
+        bridge: None,
         verbosity: Default::default(),
         notification_paused: tokio::sync::watch::channel(false).0,
         call,
-        analyst: None,
+        analyst: Default::default(),
         client_session_id: "persona".into(),
         offer_digest: [0; 32],
         answer_sdp: String::new(),
         voice: "cove".into(),
         connection_state: AtomicU8::new(CONNECTION_UNATTACHED),
+        realtime: None,
     }));
     let mut request =
         format!("ws://{address}/api/v1/codex_voice/calls/{persona_generation}/events")
@@ -1965,6 +2561,21 @@ async fn droid_authentication_refusal_during_reset_keeps_the_receipt_and_reopens
     }
     check_authentication_refusal_during_reset(ActorRuntime::Droid, "droid", "droid_login_required")
         .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn auggie_authentication_refusal_during_reset_keeps_the_receipt_and_reopens_admission() {
+    if isolated_child(
+        "codex_voice::acp_regression_tests::auggie_authentication_refusal_during_reset_keeps_the_receipt_and_reopens_admission",
+    ) {
+        return;
+    }
+    check_authentication_refusal_during_reset(
+        ActorRuntime::Auggie,
+        "auggie",
+        "auggie_login_required",
+    )
+    .await;
 }
 
 /// Makes the ACP fixture refuse session setup as its signed-out CLI does.
@@ -2188,13 +2799,15 @@ signal.signal(signal.SIGTERM, signal.SIG_IGN)
         verbosity: Default::default(),
         notification_paused: tokio::sync::watch::channel(false).0,
         call,
-        analyst: None,
+        analyst: Default::default(),
         client_session_id: "fixture".into(),
         offer_digest: [0; 32],
         answer_sdp: String::new(),
         provider_connection: None,
+        bridge: None,
         voice: "cove".into(),
         connection_state: AtomicU8::new(CONNECTION_UNATTACHED),
+        realtime: None,
     });
     sessions.state.lock().await.active = Some(session);
     let lock_path = home
@@ -2215,7 +2828,11 @@ signal.signal(signal.SIGTERM, signal.SIG_IGN)
     sessions.reserve_cleanup(false).expect("reserve cleanup");
     assert_eq!(
         sessions
-            .cleanup_reserved_with_timeout(super::restart::PREPARED, Duration::from_millis(300))
+            .cleanup_reserved_with_timeout(
+                super::restart::PREPARED,
+                Duration::from_millis(300),
+                false,
+            )
             .await,
         Err(super::restart::VoiceGateError::RecoveryPending)
     );
@@ -2404,10 +3021,11 @@ async fn local_assistant_call(
     );
     let session = Arc::new(ActiveSession {
         provider_connection: None,
+        bridge: None,
         verbosity: Default::default(),
         notification_paused: tokio::sync::watch::channel(false).0,
         call,
-        analyst: Some(Arc::clone(runtime)),
+        analyst: StdMutex::new(Some(Arc::clone(runtime))),
         client_session_id: "manual-fixture".into(),
         offer_digest: [0; 32],
         answer_sdp: String::new(),
@@ -2417,6 +3035,7 @@ async fn local_assistant_call(
         } else {
             CONNECTION_UNATTACHED
         }),
+        realtime: None,
     });
     sessions.state.lock().await.active = Some(Arc::clone(&session));
     session
@@ -4265,4 +4884,170 @@ async fn wait_until(condition: impl Fn() -> bool) {
     })
     .await
     .expect("condition before timeout");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chet_restarts_only_the_selected_generation_after_a_profile_change() {
+    if isolated_child(
+        "codex_voice::acp_regression_tests::chet_restarts_only_the_selected_generation_after_a_profile_change",
+    ) {
+        return;
+    }
+    let f = ChetHttpFixture::new().await;
+    let (profiles, mut env) = f.link_runtime_profile();
+    let (_, start) = f.request("POST", "/api/v1/chet/start", json!({})).await;
+    let generation = start["result"]["generation"].as_str().expect("started");
+    assert_eq!(start["result"]["runtime"], "devin");
+    assert!(start["result"].get("restart_required").is_none());
+    let epoch = f.state.codex_voice.chet_epoch();
+    assert_eq!(
+        profiles.usage("ap_chet").expect("profile usage")[0]["consumer"],
+        "chet"
+    );
+    for force in [false, true] {
+        let (_, response) = f
+            .request(
+                "DELETE",
+                &format!("/api/v1/profiles/ap_chet?scope=global&force_detach={force}"),
+                json!(null),
+            )
+            .await;
+        assert_eq!(
+            response["error"]["code"], "profile_in_use_by_chet",
+            "{response}"
+        );
+    }
+    env.insert("CHET_FIXTURE_SETTING".into(), "changed".into());
+    profiles
+        .replace_secrets("ap_chet", env)
+        .expect("update profile environment");
+    let (_, status) = f.request("GET", "/api/v1/chet/status", json!(null)).await;
+    assert_eq!(status["result"]["runtime"], "devin");
+    assert_eq!(status["result"]["restart_required"], true);
+    let id = uuid::Uuid::new_v4();
+    let (_, refused) = f
+        .request(
+            "POST",
+            "/api/v1/chet/inputs",
+            json!({"id":id,"request":{"text":"hold","context":null}}),
+        )
+        .await;
+    assert_eq!(refused["error"]["code"], "chet_restart_required");
+    let (_, lookup) = f
+        .request("GET", &format!("/api/v1/chet/inputs/{id}"), json!(null))
+        .await;
+    assert!(lookup["result"]["records"].is_null());
+    assert!(matches!(
+        f.state
+            .codex_voice
+            .prepare_chet_for_group_input(&f.home)
+            .await,
+        Ok(None)
+    ));
+    let (_, stale) = f
+        .request(
+            "POST",
+            "/api/v1/chet/restart",
+            json!({"generation":"stale"}),
+        )
+        .await;
+    assert_eq!(stale["error"]["code"], "chet_generation_changed");
+    assert_eq!(f.state.codex_voice.chet_epoch(), epoch);
+    let (_, restart) = f
+        .request(
+            "POST",
+            "/api/v1/chet/restart",
+            json!({"generation":generation}),
+        )
+        .await;
+    assert_eq!(restart["result"]["restarted"], true, "{restart}");
+    assert_eq!(restart["result"]["analyst"]["runtime"], "devin");
+    let next = restart["result"]["analyst"]["generation"]
+        .as_str()
+        .expect("new generation");
+    assert_ne!(generation, next);
+    assert_ne!(epoch, f.state.codex_voice.chet_epoch());
+    let (_, status) = f.request("GET", "/api/v1/chet/status", json!(null)).await;
+    assert!(status["result"].get("restart_required").is_none());
+    let (_, same) = f
+        .request("POST", "/api/v1/chet/restart", json!({"generation":next}))
+        .await;
+    assert_eq!(same["result"]["restarted"], true);
+    assert_ne!(same["result"]["analyst"]["generation"], next);
+    f.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hermes_preflight_refuses_conflicts_before_replacing_or_saving() {
+    if isolated_child(
+        "codex_voice::acp_regression_tests::hermes_preflight_refuses_conflicts_before_replacing_or_saving",
+    ) {
+        return;
+    }
+    let f = ChetHttpFixture::new().await;
+    let root = f._temp.path();
+    let hermes = root.join("hermes");
+    let path = root.join("config.yaml");
+    let content = r#"{"mcp_servers":{"cccc":{"command":"private-fixture-command"}}}"#;
+    std::fs::write(&path, content).expect("write conflicting profile");
+    let script = format!(
+        r#"#!/bin/sh
+case " $* " in
+  *' config path '*) echo '{}' ;;
+  *' config get '*) echo private-fixture-content ;;
+  *) exit 1 ;;
+esac
+"#,
+        path.display()
+    );
+    std::fs::write(&hermes, script).expect("write Hermes fixture");
+    std::fs::set_permissions(&hermes, std::fs::Permissions::from_mode(0o700))
+        .expect("make Hermes fixture executable");
+    let update = json!({
+        "settings": {"runtime": "hermes", "runtime_mode": "acp", "command": [hermes, "--tui"]},
+        "environment_set": {"HERMES_HOME": root}
+    });
+    let (_, start) = f.request("POST", "/api/v1/chet/start", json!({})).await;
+    let generation = start["result"]["generation"]
+        .as_str()
+        .expect("current generation");
+    let epoch = f.state.codex_voice.chet_epoch();
+    for previous in ["unchanged", "none"] {
+        let (_, result) = f
+            .request(
+                "PUT",
+                "/api/v1/codex_voice/analyst-settings",
+                update.clone(),
+            )
+            .await;
+        assert_eq!(
+            result["error"]["code"], "hermes_mcp_entry_conflict",
+            "{result}"
+        );
+        assert_eq!(
+            result["error"]["details"]["previous_runtime_status"],
+            previous
+        );
+        assert!(!result.to_string().contains("private-fixture"));
+        assert!(!result.to_string().contains(&root.display().to_string()));
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read profile after rejection"),
+            content
+        );
+        assert_eq!(
+            cccc_core::codex_voice_settings::load(&f.home)
+                .expect("read unchanged Chet settings")
+                .runtime,
+            ActorRuntime::Devin
+        );
+        let (_, status) = f.request("GET", "/api/v1/chet/status", json!(null)).await;
+        if previous == "unchanged" {
+            assert_eq!(status["result"]["generation"], generation);
+            assert_eq!(epoch, f.state.codex_voice.chet_epoch());
+            f.request("POST", "/api/v1/chet/stop", json!({})).await;
+        } else {
+            assert_eq!(status["result"]["manually_stopped"], true);
+        }
+    }
+    f.stop().await;
 }

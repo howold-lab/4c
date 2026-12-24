@@ -1,5 +1,8 @@
-use cccc_contracts::Event;
-use cccc_core::{GroupDoc, HomeLayout};
+use cccc_contracts::{
+    Event,
+    codex_voice::relay::{ORIGIN_FIELD, VOICE_RELAY_ORIGIN, with_source_note},
+};
+use cccc_core::{GroupDoc, HomeLayout, inbox};
 use serde_json::Value;
 
 mod native_notice;
@@ -20,7 +23,7 @@ pub(crate) fn test_group() -> GroupDoc {
 }
 mod system_notify;
 
-fn render_message(group: &GroupDoc, event: &Event) -> Option<String> {
+fn render_message(group: &GroupDoc, event: &Event, reply_closed: bool) -> Option<String> {
     if event.kind == "system.notify" {
         return render_system(group, event);
     }
@@ -46,13 +49,55 @@ fn render_message(group: &GroupDoc, event: &Event) -> Option<String> {
     if body.is_empty() {
         return None;
     }
-    Some(format_envelope(group, event, &body))
+    // Source-side audit copies name recipients in another Group. Their IDs
+    // need not represent the same actors locally.
+    let reply_closed = reply_closed && text(event, "dst_group_id").trim().is_empty();
+    Some(format_envelope(group, event, &body, reply_closed))
 }
 
+#[cfg(test)]
 pub fn render_batch(group: &GroupDoc, events: &[Event]) -> Option<String> {
+    render_with_context(group, events, &inbox::DeliveryContext::default())
+}
+
+pub fn render_batch_with_mail_context(
+    home: &HomeLayout,
+    group: &GroupDoc,
+    actor_id: &str,
+    events: &[Event],
+) -> Option<String> {
+    let context = inbox::delivery_context(home, group, actor_id, events).unwrap_or_default();
+    let mut text = render_with_context(group, events, &context)?;
+    if events.iter().any(|event| {
+        event.data.get("group_chat") != Some(&Value::Bool(true))
+            && event
+                .data
+                .get("to")
+                .and_then(Value::as_array)
+                .is_some_and(|to| !to.is_empty())
+            && super::messaging_inbox::current_shared_chat(group, event)
+            && !cccc_core::shared_group::store::revoked_in(group, event)
+            && inbox::is_for_actor(group, event, actor_id)
+    }) {
+        text.push_str("\n\n[cccc] For context, use cccc_message_history. For teammates' files, check cccc_bootstrap().workspace_updates for a read-only preview_path if available.");
+    }
+    Some(text)
+}
+
+pub(super) fn render_with_context(
+    group: &GroupDoc,
+    events: &[Event],
+    context: &inbox::DeliveryContext<'_>,
+) -> Option<String> {
     let messages = events
         .iter()
-        .map(|event| render_message(group, event))
+        .map(|event| {
+            render_message(
+                group,
+                event,
+                context.closed_replies.contains(event.id.as_str()),
+            )
+        })
         .collect::<Option<Vec<_>>>()?;
     let rendered = match messages.as_slice() {
         [] => None,
@@ -63,34 +108,8 @@ pub fn render_batch(group: &GroupDoc, events: &[Event]) -> Option<String> {
             messages.join("\n\n")
         )),
     }?;
-    Some(reply_guidance::append(events, rendered))
-}
-
-pub fn render_batch_with_mail_context(
-    home: &HomeLayout,
-    group: &GroupDoc,
-    actor_id: &str,
-    events: &[Event],
-) -> Option<String> {
-    let mut output = render_batch(group, events)?;
-    let has_direct_message = events.iter().any(|event| {
-        event.kind == "chat.message"
-            && matches!(
-                event.data.get("message_mode").and_then(Value::as_str),
-                Some("send" | "request_reply")
-            )
-    });
-    if !has_direct_message {
-        return Some(output);
-    }
-    let pending = cccc_core::inbox::mail_pending_summary(home, group, actor_id)
-        .ok()
-        .flatten();
-    let count = pending
-        .as_ref()
-        .and_then(|value| value.get("count"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let mut output = reply_guidance::append(events, rendered);
+    let count = context.pending_mail;
     if count > 0 {
         let noun = if count == 1 { "item" } else { "items" };
         output.push_str(&format!(
@@ -181,7 +200,10 @@ fn is_connect_message(event: &Event) -> bool {
     !instance.is_empty() && event.by == format!("connect:{instance}")
 }
 
-fn format_envelope(group: &GroupDoc, event: &Event, body: &str) -> String {
+fn format_envelope(group: &GroupDoc, event: &Event, body: &str, reply_closed: bool) -> String {
+    let voice_relay = event.kind == "chat.message"
+        && event.by == "user"
+        && event.data.get(ORIGIN_FIELD).and_then(Value::as_str) == Some(VOICE_RELAY_ORIGIN);
     let source = ["source_platform", "source_user_name", "source_user_id"]
         .into_iter()
         .map(|key| text(event, key))
@@ -200,6 +222,8 @@ fn format_envelope(group: &GroupDoc, event: &Event, body: &str) -> String {
         )
     } else if cccc_core::actors::has_current_chet_provenance(group, event) {
         "Chet".to_owned()
+    } else if voice_relay {
+        "user [delivered by voice relay]".to_owned()
     } else if source.is_empty() {
         event.by.clone()
     } else {
@@ -226,7 +250,7 @@ fn format_envelope(group: &GroupDoc, event: &Event, body: &str) -> String {
     let metadata = if event.id.trim().is_empty() {
         String::new()
     } else {
-        let reply_required = if text(event, "message_mode") == "request_reply" {
+        let reply_required = if !reply_closed && text(event, "message_mode") == "request_reply" {
             " reply_required"
         } else {
             ""
@@ -236,6 +260,12 @@ fn format_envelope(group: &GroupDoc, event: &Event, body: &str) -> String {
             .unwrap_or_default();
         format!(" [event_id={}{sent}{reply_required}]", event.id)
     };
+    if voice_relay {
+        return format!(
+            "[cccc] {sender} → {targets}{reply}{metadata}{quote}:\n{}",
+            with_source_note(body)
+        );
+    }
     if body.contains(['\r', '\n']) {
         format!("[cccc] {sender} → {targets}{reply}{metadata}{quote}:\n{body}")
     } else {
@@ -322,6 +352,38 @@ fn compact(value: &str, limit: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shared_context_hint_is_once_per_delivered_batch_and_optional() {
+        use cccc_core::{GroupStore, shared_group::SharedGroupStore};
+        let tmp = tempfile::tempdir().unwrap();
+        let home = cccc_core::HomeLayout::from_path(tmp.path().join("home")).unwrap();
+        let store = GroupStore::new(home.clone()).unwrap();
+        let id = store.create("team", "").unwrap().group_id;
+        SharedGroupStore::share(&home, &id, "Alice").unwrap();
+        let group = store.load(&id).unwrap();
+        let path = store.ledger_path(&id).unwrap();
+        let mut event = cccc_contracts::Event::new("chat.message", &id);
+        event.by = "user".into();
+        event.data = serde_json::json!({"to":["peer"],"text":"check files","message_mode":"send"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let render = |actor, batch: &[cccc_contracts::Event]| {
+            super::render_batch_with_mail_context(&home, &group, actor, batch).unwrap()
+        };
+        assert!(!render("peer", std::slice::from_ref(&event)).contains("workspace_updates"));
+        let signed = cccc_core::ledger::append_with_seal(&path, &event)
+            .unwrap()
+            .unwrap();
+        let batch = [signed.clone(), signed];
+        assert!(!render("other", &batch).contains("workspace_updates"));
+        let payload = render("peer", &batch);
+        assert_eq!(payload.matches("workspace_updates").count(), 1);
+        for name in ["cccc_message_history", "cccc_bootstrap", "preview_path"] {
+            assert!(payload.contains(name));
+        }
+    }
 
     #[test]
     fn connect_delivery_names_the_source_and_replies_with_the_local_event_id() {

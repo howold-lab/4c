@@ -68,6 +68,7 @@ export function MessageBubbleBody({
   onOpenReplyTarget?: (replyToEventId: string) => void;
 }) {
   const { t } = useTranslation("chat");
+  const refSectionClass = "mb-2";
   const supportingSectionClass = classNames(
     // A section that opens the body sits right under the message head: a rule there
     // would read as the divider between messages, so only later sections draw it.
@@ -92,7 +93,7 @@ export function MessageBubbleBody({
         taskRefs={taskRefs}
         taskById={taskById}
         foreignCopy={foreignCopy}
-        sectionClassName={supportingSectionClass}
+        sectionClassName={refSectionClass}
         onOpenPresentationRef={onOpenPresentationRef}
         onOpenTaskRef={onOpenTaskRef}
       />

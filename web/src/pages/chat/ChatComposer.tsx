@@ -5,18 +5,19 @@ import { ComposerSendControl } from "./ComposerSendControl";
 import { ComposerTypingPlaceholder } from "./ComposerTypingPlaceholder";
 import { ComposerResizeHandle } from "./ComposerResizeHandle";
 import { ComposerFailedSends } from "./ComposerFailedSends";
-import { ComposerTemplatePicker } from "./ComposerTemplatePicker";
 import { useComposerHeightResize } from "./useComposerHeightResize";
 
 // ChatComposer renders the chat message composer.
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { useCallback, useEffect, useMemo, useRef, useState, useId } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useId } from "react";
 import {
   Actor,
   GroupMeta,
   LedgerEvent,
   PresentationMessageRef,
   ReplyTarget,
+  SharedGroupPerson,
+  SharedGroupAgent,
   Task,
   VoiceDocumentMessageRef,
 } from "../../types";
@@ -39,16 +40,14 @@ import {
   getVisibleSlashCommandPage,
   type SlashCommandItem,
 } from "../../utils/slashCommands";
-import { getComposerCanSend, hasConcreteReplyRecipients } from "./chatComposerActions";
+import { getComposerCanSend } from "./chatComposerActions";
 import { ComposerFileTray } from "./ComposerFileTray";
 import { ComposerMentionOverlay } from "./ComposerMentionOverlay";
-import {
-  getComposerMenuAnchorRect,
-  getMentionMenuLeft,
-  getMentionTriggerX,
-} from "./mentionMenuPosition";
+import { getMentionMenuLeft, getMentionTriggerX } from "./mentionMenuPosition";
 import { ChatMentionMenu } from "./ChatMentionMenu";
 import { useComposerMentionInput } from "./useComposerMentionInput";
+import { useActorDisplayNameMap } from "../../hooks/useActorDisplayName";
+import { memberLabel } from "../../utils/memberDisplayNames";
 import { useGroupTaskIndex } from "../../hooks/chat/useGroupTaskIndex";
 import {
   extractMessageTaskCandidateIds,
@@ -79,14 +78,8 @@ import { ComposerRecipientsRow } from "./ComposerRecipientsRow";
 import { useComposerTextareaAutoResize } from "./useComposerTextareaAutoResize";
 import { mergeVoiceComposerDraftText } from "./voice-secretary/voiceComposerDraftRouting";
 import { useShortTouchViewport } from "../../hooks/useShortTouchViewport";
-import { CHET_SELECTOR } from "../../utils/chetIdentity";
 import { clipboardFiles } from "../../utils/clipboardFiles";
-import { messageModeForRecipients } from "../../stores/composerMessageMode";
-import {
-  isComposerSendKeystroke,
-  setComposerSendKey,
-  useComposerSendKey,
-} from "../../stores/composerSendKey";
+import { isComposerSendKeystroke } from "../../stores/composerSendKey";
 import {
   buildComposerHistoryEntries,
   canStartComposerHistory,
@@ -95,11 +88,7 @@ import {
   startComposerHistory,
   type ComposerHistorySession,
 } from "./chatComposerHistory";
-import {
-  normalizeReplyMessageMode,
-  useComposerStore,
-  type ComposerMessageMode,
-} from "../../stores/useComposerStore";
+import { useComposerStore } from "../../stores/useComposerStore";
 
 const SLASH_COMMAND_PAGE_SIZE = 8;
 const MENTION_MENU_DESKTOP_WIDTH = 320;
@@ -150,6 +139,10 @@ export interface ChatComposerProps {
   isDark: boolean;
   isSmallScreen: boolean;
   keepExpanded?: boolean;
+  /** Reports activity the composer must stay in view for: recording or an open menu. */
+  onHoldChange?: (state: { groupId: string; held: boolean }) => void;
+  /** Reports each change between the collapsed row and the full composer. */
+  onCompactChange?: (state: { groupId: string; compact: boolean }) => void;
   selectedGroupId: string;
   actors: Actor[];
   recipientActorsBusy?: boolean;
@@ -176,6 +169,10 @@ export interface ChatComposerProps {
   onClearQuotedVoiceDocumentRef: () => void;
 
   // Recipients
+  sharedPeople?: SharedGroupPerson[];
+  sharedChat?: boolean;
+  sharedAgents?: SharedGroupAgent[];
+  sharedDefaultRecipient?: string;
   toTokens: string[];
   unavailableRecipients?: string[];
   onToggleRecipient: (token: string) => void;
@@ -191,8 +188,6 @@ export interface ChatComposerProps {
   composerRef: RefObject<HTMLTextAreaElement | null>;
   setComposerText: Dispatch<SetStateAction<string>>;
   prefixOnlyDraft: boolean;
-  messageMode: ComposerMessageMode;
-  setMessageMode: (mode: ComposerMessageMode) => void;
   onSendMessage: () => void;
 
   // Mention menu
@@ -219,6 +214,8 @@ export function ChatComposer({
   isDark,
   isSmallScreen,
   keepExpanded = false,
+  onHoldChange,
+  onCompactChange,
   selectedGroupId,
   actors,
   recipientActorsBusy,
@@ -241,6 +238,10 @@ export function ChatComposer({
   quotedVoiceDocumentRef,
   onQuoteVoiceDocumentRef,
   onClearQuotedVoiceDocumentRef,
+  sharedPeople,
+  sharedChat = false,
+  sharedAgents,
+  sharedDefaultRecipient,
   toTokens,
   unavailableRecipients = [],
   onToggleRecipient,
@@ -252,8 +253,6 @@ export function ChatComposer({
   composerRef,
   setComposerText,
   prefixOnlyDraft,
-  messageMode,
-  setMessageMode,
   onSendMessage,
   showMentionMenu,
   setShowMentionMenu,
@@ -278,14 +277,22 @@ export function ChatComposer({
   const composerText = useComposerStore((s) => s.composerText);
   const isWebAdmin = useUIStore((s) => s.isWebAdmin);
   const composerHistoryRef = useRef<ComposerHistorySession | null>(null);
-  const [showModeMenu, setShowModeMenu] = useState(false);
   const [mentionComposing, setMentionComposing] = useState(false);
-  const sendKey = useComposerSendKey();
   const [composerFocused, setComposerFocused] = useState(false);
+  // A member key shows its terminal once its click has landed: the composer it took focus
+  // from collapses at once instead of after the tap delay, so the terminal view measures
+  // its final space before placing the member's pane.
+  const terminalRevealNonce = useUIStore((s) => s.terminalRevealNonce);
+  useLayoutEffect(() => {
+    if (!terminalRevealNonce) return;
+    setComposerFocused(document.activeElement === composerRef.current);
+  }, [terminalRevealNonce, composerRef]);
   const [expandedGroup, setExpandedGroup] = useState("");
   const [voiceBlocksCompact, setVoiceBlocksCompact] = useState(false);
   const shortTouchViewport = useShortTouchViewport();
   const compactViewport = isSmallScreen || shortTouchViewport;
+  // Phones collapse an idle composer to one row.
+  const compactMode = compactViewport;
   const composerHelpId = useId();
   const [hintMinHeight, setHintMinHeight] = useState(0);
   const [showSlashMenu, setShowSlashMenu] = useState(false);
@@ -325,23 +332,24 @@ export function ChatComposer({
   const composerResize = useComposerHeightResize({
     footerRef,
     composerRef,
-    enabled: !compactViewport,
+    // A dragged height would fight the terminal layout, which keeps its panes while typing.
+    enabled: !compactMode,
     scale: rootFontScale,
   });
   const composerFontSize = (isSmallScreen ? 15 : 13) * rootFontScale;
   const composerLineHeight = (isSmallScreen ? 24 : 20) * rootFontScale;
-  const minComposerHeight = compactViewport
+  const minComposerHeight = compactMode
     ? Math.max(44, composerLineHeight + 16 * rootFontScale)
     : composerResize.minHeight;
-  const maxComposerHeight = compactViewport ? 128 * rootFontScale : composerResize.maxHeight;
-  const expandedMinHeight = compactViewport
+  const maxComposerHeight = compactMode ? 128 * rootFontScale : composerResize.maxHeight;
+  const expandedMinHeight = compactMode
     ? `${minComposerHeight}px`
     : `var(--composer-min-height, ${minComposerHeight}px)`;
-  const expandedMaxHeight = compactViewport
+  const expandedMaxHeight = compactMode
     ? `${maxComposerHeight}px`
     : `var(--composer-max-height, ${maxComposerHeight}px)`;
   useEffect(() => {
-    if (!compactViewport) return;
+    if (!compactMode) return;
     const closeWhenOutside = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element) || footerRef.current?.contains(target)) return;
@@ -350,7 +358,7 @@ export function ChatComposer({
     };
     document.addEventListener("pointerdown", closeWhenOutside, true);
     return () => document.removeEventListener("pointerdown", closeWhenOutside, true);
-  }, [compactViewport]);
+  }, [compactMode]);
 
   const exitComposerHistory = useCallback(() => {
     composerHistoryRef.current = null;
@@ -421,37 +429,27 @@ export function ChatComposer({
     }),
     [composerRef, isSmallScreen, mentionMenuLeft, showSlashMenu],
   );
-  const getTemplateAnchorRect = useCallback(() => {
-    const el = composerRef.current;
-    return el
-      ? getComposerMenuAnchorRect({
-          textarea: el,
-          wide: isSmallScreen,
-          menuWidth: MENTION_MENU_DESKTOP_WIDTH,
-        })
-      : null;
-  }, [composerRef, isSmallScreen]);
-  const {
-    clearActiveMention,
-    rememberSelection,
-    selectMention,
-    updateMenu,
-    updateText,
-    insertTextAtSelection,
-  } = useComposerMentionInput({
-    text: composerText,
-    composerRef,
-    setText: setComposerText,
-    setGroupTokens: setComposerGroupMentionTokens,
-    setAgentTokens: setComposerAgentMentionTokens,
-    setShowMenu: setShowMentionMenu,
-    setFilter: setMentionFilter,
-    setKind: setMentionKind,
-    setActorScope: setMentionActorScope,
-    setTargetGroupId: setMentionTargetGroupId,
-    setTriggerIndex: setMentionTriggerIndex,
-    updateMenuPosition: updateMentionMenuPosition,
-  });
+  const { clearActiveMention, rememberSelection, selectMention, updateMenu, updateText } =
+    useComposerMentionInput({
+      text: composerText,
+      composerRef,
+      setText: setComposerText,
+      setGroupTokens: setComposerGroupMentionTokens,
+      setAgentTokens: setComposerAgentMentionTokens,
+      setShowMenu: setShowMentionMenu,
+      setFilter: setMentionFilter,
+      setKind: setMentionKind,
+      setActorScope: setMentionActorScope,
+      setTargetGroupId: setMentionTargetGroupId,
+      setTriggerIndex: setMentionTriggerIndex,
+      updateMenuPosition: updateMentionMenuPosition,
+      pickSharedRecipient:
+        sharedChat && !replyTarget?.crossGroup && !replyTarget?.connectInstanceId
+          ? (id) => {
+              if (!toTokens.includes(id)) onToggleRecipient(id);
+            }
+          : undefined,
+    });
   const taskFilter =
     showMentionMenu &&
     composerGroupSettled &&
@@ -498,13 +496,32 @@ export function ChatComposer({
     void refreshSettings(selectedGroupId);
   }, [groupSettings, refreshSettings, selectedGroupId]);
 
-  // Get display name for reply target
+  const storeSharedGroup = useGroupStore((s) =>
+    s.groupDoc?.group_id === selectedGroupId ? s.groupDoc.shared_group : undefined,
+  );
+  // 优先复用当前组完整的 shared_group（含已移出成员与全部 Agent），与消息列表 100% 同源并严格跨组隔离；
+  // 独立渲染未挂载 store 时回退到 props。
+  const sharedDisplayGroup = useMemo(() => {
+    if (storeSharedGroup) return storeSharedGroup;
+    if (!sharedChat && !sharedPeople?.length && !sharedAgents?.length) return undefined;
+    return { people: sharedPeople, agents: sharedAgents };
+  }, [sharedAgents, sharedChat, sharedPeople, storeSharedGroup]);
+  const memberNames = useActorDisplayNameMap(actors, sharedDisplayGroup);
+  const thread = replyTarget?.crossGroup;
+  const fixedReply = !!thread || !!replyTarget?.connectInstanceId;
+  // A remote reply can carry a display name rather than a local member ID.
   const replyByDisplayName = useMemo(() => {
+    if (thread) {
+      // A genuine incoming message can be answered without listing its Group.
+      const name = groups.find((g) => g.group_id === thread.groupId)?.title?.trim();
+      const unique =
+        name && !groups.some((g) => g.group_id !== thread.groupId && g.title?.trim() === name);
+      return `${unique ? name : thread.groupId}::${thread.to.join(", ")}`;
+    }
     if (!replyTarget?.by) return "";
-    if (replyTarget.by === "user") return "user";
-    const actor = actors.find((a) => a.id === replyTarget.by);
-    return actor?.title || replyTarget.by;
-  }, [replyTarget, actors]);
+    if (replyTarget.connectInstanceId || replyTarget.toChet) return replyTarget.by;
+    return memberNames.get(replyTarget.by) || replyTarget.by;
+  }, [groups, thread, replyTarget, memberNames]);
   const quotedPresentationRefLabel = useMemo(
     () => (quotedPresentationRef ? getPresentationRefChipLabel(quotedPresentationRef) : ""),
     [quotedPresentationRef],
@@ -747,7 +764,7 @@ export function ChatComposer({
 
     if (e.key === "Enter" && (!showMentionMenu || visibleMentions.length === 0)) {
       if (showSlashMenu) return;
-      if (isComposerSendKeystroke(sendKey, e)) {
+      if (isComposerSendKeystroke(e)) {
         e.preventDefault();
         if (canSend) onSendMessage();
       }
@@ -755,7 +772,6 @@ export function ChatComposer({
       setShowMentionMenu(false);
       clearActiveMention();
       setShowSlashMenu(false);
-      setShowModeMenu(false);
       onCancelReply();
     }
   };
@@ -767,23 +783,7 @@ export function ChatComposer({
     requestAnimationFrame(() => composerRef.current?.focus());
   };
 
-  const allModeOptions: Array<{ key: ComposerMessageMode; label: string; description: string }> = [
-    { key: "send", label: t("modeSend"), description: t("modeSendDesc") },
-    { key: "request_reply", label: t("modeSendReply"), description: t("modeSendReplyDesc") },
-    { key: "mail", label: t("modeMail"), description: t("modeMailDesc") },
-  ];
-  const toChet = toTokens.includes(CHET_SELECTOR) || !!replyTarget?.toChet;
-  const modeOptions = allModeOptions.filter(
-    (option) =>
-      !(replyTarget && option.key === "request_reply") && !(toChet && option.key === "mail"),
-  );
-
-  const effectiveMessageMode: ComposerMessageMode = messageModeForRecipients(
-    replyTarget ? normalizeReplyMessageMode(messageMode) : messageMode,
-    toTokens,
-    !!replyTarget?.toChet,
-  );
-  const requestReplyRecipientsReady = hasConcreteReplyRecipients(toTokens);
+  const plainChat = sharedChat && !fixedReply && !replyTarget?.toChet && !toTokens.length;
   const canSend =
     !sendInFlight &&
     (!prefixOnlyDraft || composerFiles.length > 0) &&
@@ -791,7 +791,7 @@ export function ChatComposer({
       composerText,
       composerFilesCount: composerFiles.length,
       recipientResolutionBusy: selectedGroupActorsHydrating || recipientActorsBusy,
-      messageMode: effectiveMessageMode,
+      messageMode: "send",
       toTokens,
     });
 
@@ -802,10 +802,10 @@ export function ChatComposer({
 
   const composerAssistantContext = useMemo<Record<string, unknown>>(
     () => ({
-      recipients: toTokens,
-      message_mode: effectiveMessageMode,
+      recipients: thread ? thread.to.map((id) => `${thread.groupId}::${id}`) : toTokens,
+      message_mode: "send",
       reply_target: replyTarget
-        ? `${replyTarget.by || "unknown"}: ${String(replyTarget.text || "").slice(0, 240)}`
+        ? `${thread ? replyByDisplayName : replyTarget.by || "unknown"}: ${String(replyTarget.text || "").slice(0, 240)}`
         : "",
       quoted_reference: quotedPresentationRef
         ? getPresentationRefChipLabel(quotedPresentationRef)
@@ -815,11 +815,12 @@ export function ChatComposer({
       recent_chat_excerpt: recentChatExcerpt,
     }),
     [
-      effectiveMessageMode,
       quotedPresentationRef,
       quotedVoiceDocumentRef,
       recentChatExcerpt,
       replyTarget,
+      replyByDisplayName,
+      thread,
       toTokens,
     ],
   );
@@ -851,46 +852,18 @@ export function ChatComposer({
     if (busy === "send") return t("busy");
     return t("attachFile");
   })();
-  const modEnterShortcutLabel = useMemo(() => {
-    if (
-      typeof navigator !== "undefined" &&
-      /Mac|iPhone|iPad|iPod/i.test(navigator.platform || "")
-    ) {
-      return "⌘+Enter";
-    }
-    return "Ctrl+Enter";
-  }, []);
-  const sendShortcutLabel = sendKey === "enter" ? "Enter" : modEnterShortcutLabel;
-  // Send + Reply needs concrete recipients; say why Send is off where the recipients are chosen.
-  const replyRecipientsBlocked =
-    effectiveMessageMode === "request_reply" && !requestReplyRecipientsReady;
-  const sendButtonTitle = replyRecipientsBlocked
-    ? t("modeSendReplyRequiresConcrete")
-    : t("sendMessageWithShortcut", {
-        shortcut: sendShortcutLabel,
-        defaultValue: "Send message ({{shortcut}})",
-      });
-  const showTypingPlaceholder = Boolean(
-    !compactViewport &&
-    selectedGroupId &&
-    composerGroupSettled &&
-    busy !== "send" &&
-    composerText.length === 0 &&
-    !showSuggestedUserMessage,
-  );
-  const composerPlaceholder =
-    showSuggestedUserMessage || showTypingPlaceholder
-      ? ""
-      : compactViewport
-        ? t("messagePlaceholder")
-        : t("messagePlaceholderDesktop");
+  const sendShortcutLabel = "Enter";
+  const sendButtonTitle = t("sendMessageWithShortcut", {
+    shortcut: sendShortcutLabel,
+    defaultValue: "Send message ({{shortcut}})",
+  });
   const composerTextLayout = classNames(
     "whitespace-pre-wrap break-words",
     compactViewport ? "py-2" : "py-3",
     showSuggestedUserMessage ? "pl-11 pr-4" : "px-4",
   );
   const compact = Boolean(
-    compactViewport &&
+    compactMode &&
     selectedGroupId &&
     composerGroupSettled &&
     !keepExpanded &&
@@ -902,7 +875,6 @@ export function ChatComposer({
     !quotedPresentationRef &&
     !quotedVoiceDocumentRef &&
     !showSuggestedUserMessage &&
-    !showModeMenu &&
     !showMentionMenu &&
     !showSlashMenu &&
     !voiceBlocksCompact &&
@@ -910,16 +882,54 @@ export function ChatComposer({
     // The compact row has no Send key, so a send in flight keeps its spinner and
     // the stop-upload key in view.
     !sendInFlight &&
-    effectiveMessageMode === "send" &&
     (!destGroupId || destGroupId === selectedGroupId),
   );
+  const showTypingPlaceholder = Boolean(
+    !sharedChat &&
+    !compactViewport &&
+    selectedGroupId &&
+    composerGroupSettled &&
+    busy !== "send" &&
+    composerText.length === 0 &&
+    !showSuggestedUserMessage,
+  );
+  const sharedPlainTarget =
+    plainChat &&
+    !replyTarget &&
+    unavailableRecipients.length === 0 &&
+    (!destGroupId || destGroupId === selectedGroupId) &&
+    liveGroupMentionTokens.length === 0 &&
+    liveAgentMentionTokens.length === 0;
+  const sharedDefaultRecipientId = String(sharedDefaultRecipient || "").trim();
+  const sharedDefaultRecipientName =
+    sharedPlainTarget && sharedDefaultRecipientId
+      ? memberNames.get(sharedDefaultRecipientId) || sharedDefaultRecipientId
+      : "";
+  const composerPlaceholder =
+    showSuggestedUserMessage || showTypingPlaceholder
+      ? ""
+      : sharedChat
+        ? sharedDefaultRecipientName
+          ? t("sharedChat.placeholderDefault", { name: sharedDefaultRecipientName })
+          : t(sharedPlainTarget ? "sharedChat.placeholder" : "messagePlaceholder")
+        : compactViewport
+          ? t("messagePlaceholder")
+          : t("messagePlaceholderDesktop");
+  useLayoutEffect(() => {
+    onCompactChange?.({ groupId: selectedGroupId, compact });
+  }, [compact, onCompactChange, selectedGroupId]);
+  // Recording keeps its stop key in view, and an open menu stays where it is being used.
+  const held = voiceBlocksCompact || showSlashMenu || showMentionMenu;
+  useLayoutEffect(() => {
+    onHoldChange?.({ groupId: selectedGroupId, held });
+  }, [held, onHoldChange, selectedGroupId]);
   const visibleUnavailableRecipients =
     selectedGroupActorsHydrating || recipientActorsBusy ? [] : unavailableRecipients;
   // Delivery to a member on a retired runtime is on hold; say so where the recipients are
   // chosen, with the way to switch. With no recipient chosen, the message goes to the Foreman.
   const retiredRecipients = useMemo(() => {
-    if (destGroupId && destGroupId !== selectedGroupId) return [];
-    const toForeman = toTokens.length === 0 || toTokens.includes("@foreman");
+    if (fixedReply || (destGroupId && destGroupId !== selectedGroupId)) return [];
+    const toForeman = (!sharedChat && toTokens.length === 0) || toTokens.includes("@foreman");
     return actors.filter(
       (actor) =>
         actor.runtime_retired === true &&
@@ -927,13 +937,21 @@ export function ChatComposer({
           toTokens.includes("@all") ||
           (actor.role === "foreman" ? toForeman : toTokens.includes("@peers"))),
     );
-  }, [actors, destGroupId, selectedGroupId, toTokens]);
-  const recipientTitles = [
-    ...visibleUnavailableRecipients.map((name) => t("unavailableRecipient", { name })),
-    ...toTokens.map((token) => actors.find((actor) => actor.id === token)?.title || token),
-  ];
+  }, [actors, destGroupId, selectedGroupId, fixedReply, toTokens, sharedChat]);
+  const recipientTitles = fixedReply
+    ? []
+    : [
+        ...visibleUnavailableRecipients.map((name) => t("unavailableRecipient", { name })),
+        ...toTokens.map((token) => memberNames.get(token) || token),
+      ];
+  // The narrow summary can ellipsize the distinguishing suffix. Lead with the ID there.
+  const first = visibleUnavailableRecipients.length
+    ? undefined
+    : actors.find((actor) => actor.id === toTokens[0]);
+  const firstLabel =
+    first && memberLabel(first) !== recipientTitles[0] ? first.id : recipientTitles[0];
   const compactRecipients = recipientTitles.length
-    ? `${recipientTitles[0]}${recipientTitles.length > 1 ? ` +${recipientTitles.length - 1}` : ""}`
+    ? `${firstLabel}${recipientTitles.length > 1 ? ` +${recipientTitles.length - 1}` : ""}`
     : "";
   useComposerTextareaAutoResize({
     composerRef,
@@ -968,7 +986,7 @@ export function ChatComposer({
       data-composer-compact={compact ? "true" : undefined}
       onPointerDownCapture={(event) => {
         if (
-          compactViewport &&
+          compactMode &&
           event.target instanceof Element &&
           event.currentTarget.contains(event.target) &&
           event.target.closest("button")
@@ -1002,8 +1020,8 @@ export function ChatComposer({
         }
       }}
       className={classNames(
-        "relative z-40 flex-shrink-0 px-2 pb-[max(0.375rem,env(safe-area-inset-bottom,0px))] sm:px-4 sm:pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]",
-        compactViewport ? "pt-1" : "pt-2",
+        "relative z-40 flex-shrink-0 px-2 pb-[max(0.375rem,env(safe-area-inset-bottom,0px))] sm:px-4 sm:pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]",
+        compactMode ? "pt-1" : "pt-1.5",
         "bg-[var(--color-chat-bg)]",
       )}
     >
@@ -1012,12 +1030,12 @@ export function ChatComposer({
           <AppNoticeFeedback notice={composerNotice} dismissNotice={dismissNotice} nearComposer />
         </div>
       ) : null}
-      {!compactViewport ? (
+      {!compactMode ? (
         <ComposerResizeHandle {...composerResize} label={t("layout:resizeComposer")} />
       ) : null}
       <div
         data-composer-surface
-        className="@container/composer chat-reading-width rounded-2xl border border-[var(--glass-border-subtle)] bg-[var(--glass-panel-bg)] px-1 pt-1 shadow-sm transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--color-border-secondary)] motion-reduce:transition-none"
+        className="@container/composer chat-reading-width rounded-2xl border border-[var(--glass-border)] bg-[var(--glass-panel-bg)] px-1.5 pt-1 shadow-sm transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--color-border-secondary)] motion-reduce:transition-none"
       >
         <ComposerFailedSends groupId={selectedGroupId} isDark={isDark} />
 
@@ -1032,7 +1050,12 @@ export function ChatComposer({
             )}
           >
             <ReplyIcon size={12} className="flex-shrink-0 opacity-45" />
-            <span className="min-w-0 flex-1 truncate">
+            <span
+              className={classNames(
+                "min-w-0 flex-1",
+                fixedReply ? "[overflow-wrap:anywhere]" : "truncate",
+              )}
+            >
               <span className="mr-1 opacity-55">{t("replyingTo")}</span>
               <span
                 className={classNames(
@@ -1042,9 +1065,11 @@ export function ChatComposer({
               >
                 {replyByDisplayName}
               </span>
-              <span className="mx-1 opacity-40">"</span>
-              <span className="opacity-75">{replyTarget.text}</span>
-              <span className="opacity-40">"</span>
+              <span className={fixedReply ? "block truncate" : undefined}>
+                <span className="mx-1 opacity-40">"</span>
+                <span className="opacity-75">{replyTarget.text}</span>
+                <span className="opacity-40">"</span>
+              </span>
             </span>
             <button
               className={classNames(
@@ -1131,20 +1156,31 @@ export function ChatComposer({
 
         {/* Integrated composer */}
         <div className="flex flex-col">
-          <div className="relative flex min-w-0 flex-1 flex-col" data-composer-inner>
+          {!fixedReply && (
             <ComposerRecipientsRow
               isDark={isDark}
               isSmallScreen={isSmallScreen}
               selectedGroupId={selectedGroupId}
               busy={busy}
               actors={actors}
+              sharedPeople={sharedPeople}
+              sharedAgents={sharedAgents}
+              sharedNames={sharedChat ? memberNames : undefined}
               allowChet={isWebAdmin === true && (!destGroupId || destGroupId === selectedGroupId)}
               selectedGroupActorsHydrating={selectedGroupActorsHydrating}
               toTokens={toTokens}
               unavailableRecipients={visibleUnavailableRecipients}
-              onToggleRecipient={onToggleRecipient}
-              onClearRecipients={onClearRecipients}
+              onToggleRecipient={(id) => {
+                onToggleRecipient(id);
+                if (sharedChat) composerRef.current?.focus();
+              }}
+              onClearRecipients={() => {
+                onClearRecipients();
+                if (sharedChat) composerRef.current?.focus();
+              }}
             />
+          )}
+          <div className="relative flex min-w-0 flex-1 flex-col" data-composer-inner>
             {retiredRecipients.length > 0 ? (
               <p
                 data-composer-retired-recipients
@@ -1152,7 +1188,9 @@ export function ChatComposer({
               >
                 <span>
                   {t("retiredRecipients", {
-                    names: retiredRecipients.map((actor) => actor.title || actor.id).join(", "),
+                    names: retiredRecipients
+                      .map((actor) => memberNames.get(actor.id) || actor.id)
+                      .join(", "),
                   })}
                 </span>
                 <button
@@ -1164,20 +1202,12 @@ export function ChatComposer({
                 </button>
               </p>
             ) : null}
-            {replyRecipientsBlocked ? (
-              <p
-                data-composer-send-blocked
-                className="px-3 pb-1 text-xs text-[var(--color-text-secondary)]"
-              >
-                {t("modeSendReplyRequiresConcrete")}
-              </p>
-            ) : null}
 
             <div ref={setVoiceStatusTarget} data-voice-mobile-status-slot />
 
             {/* Row 2 — Textarea */}
             <div className="relative min-w-0 flex-1" data-composer-input>
-              {compact && compactRecipients ? (
+              {compact && !sharedChat && compactRecipients ? (
                 <button
                   type="button"
                   className="compact-composer-recipients"
@@ -1241,7 +1271,11 @@ export function ChatComposer({
                     border: "none",
                     outline: "none",
                     boxShadow: "none",
-                    ...(compact ? { padding: "6px" } : {}),
+                    // A textarea draws its text from the top: the compact row centres its one
+                    // line in the 44px beside the keys, whatever the text size.
+                    ...(compact
+                      ? { padding: `${Math.max(0, (44 - composerLineHeight) / 2)}px 6px` }
+                      : {}),
                   }}
                   placeholder={composerPlaceholder}
                   rows={1}
@@ -1254,8 +1288,27 @@ export function ChatComposer({
                   onKeyDown={handleKeyDown}
                   onKeyDownCapture={(event) => {
                     // Safari can report an IME confirmation as Enter with keyCode 229.
-                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
                       event.stopPropagation();
+                      return;
+                    }
+                    // A fast filter can leave the popup with a single result
+                    // before its keyboard highlight catches up.
+                    if (
+                      sharedChat &&
+                      showMentionMenu &&
+                      visibleMentions.length === 1 &&
+                      visibleMentions[0].kind === "agent" &&
+                      (event.key === "Enter" || event.key === "Tab") &&
+                      !event.shiftKey &&
+                      !event.ctrlKey &&
+                      !event.metaKey &&
+                      !event.altKey
+                    ) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      selectMention(visibleMentions[0]);
+                    }
                   }}
                   onPointerDown={exitComposerHistory}
                   onSelect={(event) => {
@@ -1344,7 +1397,11 @@ export function ChatComposer({
                       loadMoreLabel={t("slashCommandLoadMore", { defaultValue: "Scroll for more" })}
                     />
                   ) : (
-                    <ChatMentionMenu items={visibleMentions} status={connectMentionStatus} />
+                    <ChatMentionMenu
+                      items={visibleMentions}
+                      status={connectMentionStatus}
+                      onPickRecipient={sharedChat ? selectMention : undefined}
+                    />
                   )}
                 </ComposerSuggestionPopup>
                 {showMentionMenu && !visibleMentions.length && connectMentionStatus && (
@@ -1370,7 +1427,7 @@ export function ChatComposer({
             <div
               data-composer-action-bar
               className={classNames(
-                "flex flex-wrap items-center gap-2 px-2 @min-[600px]/composer:flex-nowrap @min-[600px]/composer:justify-between",
+                "flex flex-wrap items-center gap-2 px-2 @max-[320px]/composer:gap-x-1 @max-[320px]/composer:px-1 @min-[600px]/composer:flex-nowrap @min-[600px]/composer:justify-between",
                 compactViewport ? "pb-1 pt-0" : "pb-2 pt-1",
               )}
             >
@@ -1388,19 +1445,6 @@ export function ChatComposer({
                 >
                   <AttachmentIcon size={18} />
                 </button>
-
-                <ComposerTemplatePicker
-                  className={composerToolButtonClassName}
-                  disabled={!selectedGroupId || busy === "send" || sendInFlight}
-                  getAnchorRect={getTemplateAnchorRect}
-                  wide={isSmallScreen}
-                  onRememberSelection={() => {
-                    if (composerRef.current) rememberSelection(composerRef.current);
-                  }}
-                  onInsert={(text) => {
-                    insertTextAtSelection(text, (value, caret) => applyInput(value, caret, caret));
-                  }}
-                />
 
                 <div data-composer-voice className="min-w-0 shrink-0 @min-[600px]/composer:shrink">
                   <LazyVoiceSecretaryComposerControl
@@ -1423,20 +1467,10 @@ export function ChatComposer({
               </div>
 
               <ComposerSendControl
-                mode={effectiveMessageMode}
-                options={modeOptions}
-                open={showModeMenu}
-                onOpenChange={setShowModeMenu}
-                onModeChange={setMessageMode}
-                sendKey={sendKey}
-                onSendKeyChange={setComposerSendKey}
-                modEnterShortcutLabel={modEnterShortcutLabel}
                 onSend={onSendMessage}
                 busy={busy === "send" || sendInFlight}
                 onStopUploadWaiting={uploadInFlight ? onStopUploadWaiting : undefined}
                 canSend={canSend}
-                modeDisabled={busy === "send" || !selectedGroupId}
-                requestReplyReady={requestReplyRecipientsReady}
                 title={sendButtonTitle}
               />
             </div>

@@ -2,8 +2,8 @@ use cccc_contracts::Event;
 use cccc_contracts::reply_question::{self, Stored};
 use serde_json::Value;
 
-/// A reply in an IM chat reaches CCCC as an ordinary message, never as the
-/// answer to a question, so a question tells the reader where to answer it.
+/// Only an option's letter, sent right after its question, is recorded as the
+/// answer from an IM chat. A question tells the reader where any other goes.
 const ANSWER_IN_WEB: &str = "Answer in CCCC Web under Waiting for you.";
 
 pub(super) fn outbound_text(event: &Event, markdown_bold: bool) -> Option<String> {
@@ -22,8 +22,21 @@ fn event_text(event: &Event) -> Option<String> {
         if cccc_core::user_requests::is_request(event)
             && let Stored::Valid(question) = reply_question::stored(&event.data)
         {
+            let ids = question
+                .options
+                .iter()
+                .map(|option| option.id.as_str())
+                .collect::<Vec<_>>();
+            let how = if ids.is_empty() {
+                ANSWER_IN_WEB.to_owned()
+            } else {
+                format!(
+                    "Reply with just {}, or answer in CCCC Web under Waiting for you.",
+                    ids.join(" / ")
+                )
+            };
             return Some(format!(
-                "{}\n\n{ANSWER_IN_WEB}",
+                "{}\n\n{how}",
                 question.text_without_reply_instruction()
             ));
         }
@@ -105,5 +118,27 @@ mod tests {
             outbound_text(&event, true).as_deref(),
             Some("**system**\n\nScheduled reminder")
         );
+    }
+
+    #[test]
+    fn a_question_says_which_replies_answer_it_from_the_chat() {
+        let ask = |options: Value| {
+            let input = json!({"v": 1, "prompt": "Ship it?", "options": options});
+            let question = reply_question::Question::from_request(&input, "").expect("question");
+            let mut event = message(None);
+            event.data.extend([
+                ("to".into(), json!(["user"])),
+                ("message_mode".into(), json!("request_reply")),
+                ("text".into(), json!(question.text())),
+                ("question".into(), json!(question)),
+            ]);
+            outbound_text(&event, false).expect("text")
+        };
+        assert!(
+            ask(json!([{"label": "Now"}, {"label": "Later"}])).ends_with(
+                "B. Later\n\nReply with just A / B, or answer in CCCC Web under Waiting for you."
+            )
+        );
+        assert!(ask(json!([])).ends_with("Ship it?\n\nAnswer in CCCC Web under Waiting for you."));
     }
 }

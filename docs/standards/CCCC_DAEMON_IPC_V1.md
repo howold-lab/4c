@@ -336,6 +336,9 @@ Result:
     group_id: string; actor_id: string; actor_created_at: string;
     generation: string | null; owner_id?: string;
   }>;
+  retained_group_terminals?: Array<{
+    group_id: string; generation: string; owner_id: string;
+  }>;
 }
 ```
 
@@ -389,6 +392,9 @@ Notes:
   startup result does not check current liveness.
   A missing field means that this startup result is unavailable, not that zero
   members were retained. Reads MUST NOT construct a session owner.
+- `retained_group_terminals`, when present, lists the same-generation shells
+  found in their owners at startup. The field records holder observations.
+  Attachment and current liveness are checked by the Group terminal operations.
 - Independent owners may supply `CCCC_MCP_BINDING_FILE` only in a managed
   member's controlled main MCP entry. Its stable absolute locator names a
   private, atomically replaced file containing canonical UUIDs `owner_id`,
@@ -601,7 +607,14 @@ Successful selection closes that same start permit before releasing it.
 A definitive refusal before selection returns `keep_preflight_refused` with
 error details `{ request_id, shutdown_requested: false, decision: { allowed:
 false, refusals: [...] } }`. Refusals contain a stable code, optional Group,
-Actor, owner and display-name fields, and a readable message. Other errors,
+Actor, owner and display-name fields, and a readable message. For an attended
+update, `chet_unconfirmed` in this array means that a holder reports a Chet
+start in progress or more than one holder reports a Chet session.
+`member_manual_start_required` means that the gate described by
+`runtime_manual_start_required` holds back a stopped DeepSeek member whose
+saved Actor matches by ID and creation time, every holder was read, and no
+more than one holder reports that member; other unconfirmed members keep
+`member_state_unconfirmed`. Other errors,
 including `shutdown_in_progress`, are not proof that shutdown was never
 selected. Clients MUST retain the intent on an uncertain exchange and match
 the final receipt before deciding how to recover. Without `update`, this
@@ -628,14 +641,23 @@ Adding an ignorable preservation flag to `shutdown` is not equivalent.
 
 On implementations with independent session owners, the final exit report is
 written atomically to `${CCCC_HOME}/daemon/shutdown-result.json` before the
-daemon releases its home lock. The report has `v: 1`, `daemon_pid`, `request_id`,
-`mode` and three disjoint arrays: `confirmed_stopped`, `retained`, `unconfirmed`.
+daemon releases its home lock. The report has a version `v`, `daemon_pid`,
+`request_id`, `mode` and three disjoint member arrays (`confirmed_stopped`,
+`retained`, `unconfirmed`).
 Each item has the same identity fields as a `retained_agents` item. The
 session-owner UUID `owner_id`, when known, is taken from the actual holder for
 all three arrays and for startup observations; older records may omit it.
-Absence means the holder reference is unknown. This reference does not prove
-the member stopped. Readers
-MUST match the expected daemon PID and, when known, request UUID. A new daemon
+Absence means the holder reference is unknown. Version 2 also requires
+`stopped_group_terminals`, `retained_group_terminals` and
+`unconfirmed_group_terminals`. Each Group terminal entry has `group_id`,
+`generation` and `owner_id`. A receipt with no Group terminal entries uses
+version 1, which carries only the member results. Any Group terminal arrays
+it includes are empty. Chet is not a member and has no entry in either set
+of arrays. A plain stop can confirm completion only when no members or Group
+terminals remain retained or unconfirmed and Chet's stop is confirmed.
+A retained terminal is the same running shell with its holder. Browser
+attachment is separately observed. Readers MUST match the expected daemon PID
+and, when known, request UUID. A new daemon
 MUST clear the old report under its home lock before publishing its PID. An
 offline ordinary stop MUST clear it under the home lock before it contacts any
 holder, so that a stop that fails leaves no earlier `preserve_agents` report.
@@ -644,7 +666,7 @@ With the home lock held, the report on disk therefore belongs to the last
 exit. The installer check of a staged program (`cccc update --installer-check`)
 relies on this instead of a PID: with no daemon running, it allows the program
 to be replaced only when no session owner holds its instance lock, or when that
-report has `v: 1` and `mode: preserve_agents` and every holding owner answers
+report has a supported version and `mode: preserve_agents` and every holding owner answers
 Hello within one deadline. It creates or changes no file under `CCCC_HOME`,
 registers and reconciles nothing, and its locks end with it.
 Counts MUST come only from verified sets. Independent ownership and its private
@@ -794,12 +816,130 @@ transport is protected by its operating-system access boundary, not by this
 operation policy. Web restricts the corresponding endpoints to administrators
 and rejects exhibit access.
 
+The daemon manages Chet as an instance-wide private assistant. On platforms
+with an independent session owner the owner holds the running generation.
+Elsewhere the daemon holds it in process. The private local `chet_runtime`
+operation is restricted to an unbound user. The daemon resolves the saved
+launch configuration itself. No caller supplies executable arguments or
+private settings. A Web restart closes the call and detaches the UI. It MUST
+NOT retire Chet or resubmit work. A maintenance restart can preserve a live
+generation, including its admitted queue and unanswered questions. A new
+generation never inherits pending inputs or answers from another generation.
+
+The storage identity used to match a saved session MUST come from the
+daemon's launch environment. It is checked again on resume. A stale
+configuration, unconfirmed holder or lost reply MUST NOT cause an automatic
+second launch. Manual investigations and outstanding questions stay with
+their generation. Restoring their display MUST NOT replay an investigation,
+approve a request or announce an earlier result to a new call. New Group
+references awaiting discovery remain in the ledger while Web is down.
+
+The administrative Web endpoints
+`POST /api/v1/chet/start` and `POST /api/v1/chet/stop` normally take no input and return
+the same shape as `GET /api/v1/chet/status`. Start starts only the managed
+session, applying the existing resume rules. It creates neither a prompt nor
+a recording lease. Stop preserves the existing history and resume receipt.
+An explicit Stop persists `codex_voice.chet_manually_stopped` in the global
+settings before retiring the owner. Only a successful explicit Start clears
+that intent. Normal CCCC shutdown and restart preserve it. Settings that
+cannot be read or confirmed reject startup with `chet_settings_unavailable`.
+
+Status includes the required boolean `manually_stopped`, the actual nullable
+owner `generation`, and `owner_busy`. A missing generation while the owner
+is busy does not confirm that the process has stopped. `chet_start_failed`
+can supply the same classified `details.start_problem` as status. If Stop
+cannot confirm retirement, `chet_stop_failed` preserves the pause and the
+same owner for retry. An interrupted HTTP caller does not cancel an admitted
+start or stop. Read-only Web and exhibit cannot perform these actions.
+
+After a failed launch while resuming a materialized ACP or Pi session,
+status MAY offer an opaque `fresh_start_token` when there is no owner or
+active call. The offer MUST NOT disclose a provider session ID, authorize
+any other operation or cause a launch. Ordinary Start still retries the
+saved session. Only after explicit confirmation may the interactive client
+send `{new_session_for: string}` to Start with this token. Under the same
+lifecycle lock, the host MUST check the offer, the saved resume target,
+workspace, resolved launch settings and pause state before consuming it.
+A stale or spent offer returns `chet_generation_changed` without replacing
+anything. A confirmed new session keeps CCCC history and MUST NOT replay
+earlier requests. A failed start MUST NOT clear a manual pause.
+
+An Analyst snapshot includes the `runtime` of its actual owner. Chet status
+reports that same `runtime` with the owner's `generation`. If a linked Runtime
+Profile no longer resolves to that owner's launch configuration (including
+private environment values), status adds `restart_required: true`. Reading
+status MUST NOT start a process. Saved settings and readiness describe a
+potential launch and MUST NOT supply the label of a running session.
+
+Until the user restarts Chet, new inputs MUST NOT switch that owner or use
+its stale Profile. New private requests return `chet_restart_required`
+before registration, subject to the same UUID reconciliation as a pause.
+Group sources wait without a dispatch claim. Voice handoffs, structured
+input and terminal input are also gated. Cancellation and Stop remain
+available. A change in Profile name alone does not require a restart.
+
+Interactive administrators can `POST /api/v1/chet/restart` with
+`{generation: string, discard_current_work?: boolean}`. A stale generation
+returns `chet_generation_changed`. This operation uses the saved settings
+inside the same serialized replacement as `PUT /api/v1/codex_voice/analyst-settings`.
+Both reject an active call (`codex_voice_call_active`) and require explicit
+consent to discard active or queued work (`codex_voice_settings_busy`).
+A running turn observed on Chet's Hermes Gateway session counts as active
+for replacement and reset, including a turn entered at the native terminal.
+This observation MUST NOT attribute the turn or its result to a Chet request.
+An explicit restart replaces even an unchanged launch. Success reports
+`analyst`, `restarted`, `started_new_session` and `discarded_work`. A changed
+provider identity cannot reuse the previous provider session. Retiring a
+generation fences its pending admissions as for Stop, without setting the
+manual pause. A failed replacement MUST NOT relaunch a superseded Profile
+using private values retained by the old session.
+
+Before applying a change to Hermes or restarting it, Chet checks the selected
+Hermes profile for conflicts without removing any entry. Failure leaves a
+running owner in place. Launch still checks the profile it actually uses.
+The Web API distinguishes `hermes_mcp_entry_conflict`, `hermes_cli_missing`,
+`hermes_profile_unavailable`, `hermes_setup_required`,
+`hermes_gateway_unavailable` and `hermes_start_failed`. Save and Restart
+errors in these categories include `details.previous_runtime_status`
+(`unchanged`, `restored`, `stopped` or `none`). Start uses `start_problem.code`.
+These errors MUST NOT include raw provider output or private configuration.
+
+While explicitly paused, Chet does not start for private text, a voice handoff,
+a Group `@chet` or its thread continuation, or an Unattended copy. Valid Group
+sources can still register and wait without a dispatch claim. Revalidation,
+claim, and the dispatch attempt belong to the same prepared owner. An expiry
+observed by that owner is recorded before confirming Stop, including for an
+input that has not been claimed. Time elapsed with Chet paused is not
+evidence of an OpenCode inbox blocker at a source deadline.
+An unavailable owner does not cause automatic replay of an uncertain dispatch.
+
+Stop fences new admissions and waits for the old owner's history writer to
+finish. Status exposes unconfirmed history writes through `history_write_failed`.
+Input known to remain unsent may be recorded as not started. An attempt whose
+outcome cannot be confirmed retains only the evidence it has.
+Waiting private or realtime inputs may not cross a stop and start into another
+owner. This includes a realtime proposal waiting for its final transcript.
+A paused private submission returns `chet_stopped` when the current attempt
+is refused and its UUID lookup finds no original registration. An identical
+retry of an already registered UUID returns its original registration and
+does not dispatch. A different request with the same UUID conflicts as usual.
+A failed lookup or a previous unconfirmed attempt remains unknown to the
+client and can be reconciled by UUID.
+
+A formal realtime call remains active when Chet stops. Its existing
+`call_updated` confirms that the retired Analyst is no longer attached. The
+recording lease and selected target remain valid. Selecting Chet does not
+start it. A rejected formal handoff reports `chet_stopped` as the reason in
+the existing `relay_outcome` and the Chet recipient entry. An embedded
+Assistant starts only while Chet is enabled and ends if its attached owner
+is explicitly stopped. Persona is independent of this lifecycle.
+
 - `chet_history_register`: `{ by, id, request: { text, context } }`. `id` is a
   non-nil UUID; `context` is null or `{ group_id, group_title, scope_key }`.
   A context is a label fixed with the input, not a permission or workspace
   path. The same ID and complete request return `{ registration: "existing" }`;
   a different request using that ID returns `chet_history_id_conflict`. Only a
-  confirmed `"inserted"` result can authorize the Web owner to submit input.
+  confirmed `"inserted"` result can authorize Web to submit input to Chet.
 - `chet_history_group_input`: `{ by, input: GroupInput }`. The daemon verifies
   the Group generation, source ledger event, recipient, sender and current
   Actor generation before appending a reference. The Group ledger owns the
@@ -818,7 +958,7 @@ and rejects exhibit access.
   unreadable unattended settings are `invalid_chet_source`. An inconsistent
   Group document without a committed membership event is not proof of member
   retirement and remains `invalid_chet_source`. For a previously recorded,
-  unclaimed Group input, the Web owner records `not_started` with
+  unclaimed Group input, the Web source worker records `not_started` with
   `source_unavailable` when validation confirms the source is no longer usable.
   Read failures and other uncertain errors remain pending for retry. A retry
   of that fact uses the same ID. The history write MUST reject this reason if
@@ -909,9 +1049,10 @@ and rejects exhibit access.
   A missing, unreadable, or changed Group or source is unavailable. These are
   current read-only projections of the Group ledger, not additional durable
   message copies or evidence of Runtime admission.
-- `chet_history_voice_delegation` records the request produced by a Realtime
-  Voice provider. This is neither the user's verbatim transcript nor proof
-  that an Analyst received it.
+- `chet_history_voice_delegation` records the request submitted to Chet by a
+  Realtime Voice call. Formal calls use the matching completed user turn's
+  transcript as the request. Legacy calls use the provider's delegation text.
+  This record describes input and does not prove that an Analyst received it.
 - `chet_history_receipt`, `chet_history_result`, and
   `chet_history_not_started` append, respectively, a Runtime admission receipt,
   an observed Runtime terminal result, or a host-confirmed failure before the
@@ -2594,6 +2735,12 @@ and actual runtime observations, and include
 members remain independently observable. `actor.activity` uses the same signal;
 consumers MUST discard old runtime observations for that member. This reason
 is distinct from ordinary headless working-state uncertainty.
+A shared Group's entry in `groups` carries `shared: {owner: bool, read_only:
+bool, owner_name?: string}` (CCCC_SHARED_GROUP_V1); an ordinary Group has no
+`shared` field. `group_show` returns the full `shared_group` record instead.
+`group_show` also returns `agent_states`, a map from the ID of every agent of the Group,
+including those of other members, to `free`, `working`, `blocked` (waits for a person),
+`stopped` or `unknown`.
 `groups` and `group_show` include `runtime_status.available: false` when Group
 liveness cannot be fully observed, omitting unverified runtime counts/flags.
 Configuration-write responses use the same unknown projection. Missing
@@ -2706,6 +2853,11 @@ MCP addenda are outside this operation and MAY be appended by the MCP adapter.
 only its own actor view and MUST NOT use this operation to read another actor's
 scoped note.
 
+Effective help and single-actor note reads, writes and clears use the exact,
+case-sensitive Actor ID. For example, `Writer` and `writer` can have separate
+instructions. A lookup MUST NOT substitute another member's block when the
+requested ID has no note.
+
 Args:
 ```ts
 { group_id: string; actor_id?: string; by?: string }
@@ -2761,6 +2913,10 @@ Create or replace one existing actor's scoped note in the canonical group help
 document. Only `user` or the foreman may mutate actor notes. The daemon MUST
 preserve common, role, other-actor, Voice Secretary, and unknown tagged blocks,
 write atomically, and MUST NOT create a Context or actor-record copy.
+If a line of `content` starts a new section (`##` at the start of a line
+followed by whitespace), the daemon MUST return `invalid_args` and leave the
+document unchanged. This rule also applies to lines inside code fences.
+Indented examples and level-three headings stay within the note.
 
 Args:
 ```ts
@@ -3200,10 +3356,11 @@ Raw parser values and credentials are never exposed.
 The Profile list contains compatible global/user Profiles with their scope and owner.
 It also includes the currently linked Profile when it uses a retired Runtime,
 so the user can see the saved selection and choose a replacement.
-The Secretary supports Codex, Claude Code, Grok Build, OpenCode, Kilo, Pi RPC,
-and Antigravity, Auggie, Copilot, Devin, Kimi, Kiro, Hermes, Droid and
-Qoder CLI in ACP mode. Chet also supports Mistral Vibe in ACP mode. Native TUI
-Profiles are excluded. There is no implicit Analyst/foreman settings or credential copy.
+The Secretary supports Codex, Claude Code, Grok Build, Hermes, OpenCode, Kilo,
+Pi RPC, and Antigravity, Auggie, Copilot, Devin, Kimi, Kiro, Droid and Qoder CLI
+in ACP mode. Chet also supports Mistral Vibe in ACP mode. Grok Build and Hermes
+Profiles saved in either mode are accepted, and the Secretary runs both through
+ACP; other native TUI Profiles are excluded. There is no implicit Analyst/foreman settings or credential copy.
 Native tools retain the Runtime permission model; task tools are not a filesystem sandbox.
 
 #### `voice_secretary_settings_update`
@@ -3293,6 +3450,8 @@ readiness_code: SecretaryReadinessCode | null, readiness_error: string | null, t
 deferred_sources: number, held_sources: number, invalid_sources: number,
 unprocessed_document_sources: number }`.
 Unresolved tasks first, followed by up to 12 recent terminal records for the requested Group; no other Group data or task grant.
+An executing task may include an `execution` observation once its session is known.
+The Group assistant index uses the same task projection.
 A latest task whose result has not been projected is unresolved even after its
 execution and cleanup finish. It remains visible until projection succeeds or an
 explicit continuation supersedes it; read requests never perform that projection.
@@ -3356,6 +3515,9 @@ readiness as defined above. A configured healthy owner may report `ready=true` w
 configuration prevents new admission. Closing owners report `phase="stopping"`. This global observation can include another Group,
 so the Web endpoint `/api/v1/voice-secretary/runtime` is administrator-only.
 Reads never start a provider, open its terminal, or replay work.
+With Grok Build, Voice Secretary submits its tasks through the resident ACP
+connection. An attached Runtime reports `native_terminal=false`. Its terminal
+attach refuses with `voice_secretary_terminal_unavailable`.
 `process_recovery_pending` reports only the daemon's owned-process guard; it
 does not summarize independent Voice, lease, task or reset cleanup gates.
 When a Claude launch is refused for workspace trust or its bypass-permissions
@@ -3424,6 +3586,14 @@ Ordinary task completion keeps the viewer and provider alive. Closing the panel
 only detaches its browser. Cancellation, unresolved turn termination, configuration
 replacement, explicit reset or daemon shutdown owns viewer/provider cleanup.
 Cleanup failure retains ownership and blocks further admission.
+
+#### `voice_secretary_terminal_attachment_status`
+
+Args: `{ generation: string, attachment_id: number, by?: "user" }`.
+Returns `{ terminal_writable: boolean }` for this attachment to the current live
+native Secretary terminal. The owner checks the caller and the exact generation.
+The administrator WebSocket bridge treats the attachment as read-only while its
+writer status cannot be verified.
 
 #### `voice_secretary_terminal_resize`
 
@@ -3587,7 +3757,12 @@ Claude Secretary sessions use strict MCP configuration. Copilot Secretary sessio
 inspect the CLI's configuration catalog, disable other named servers and built-in
 MCPs for that process, and inject the task server. Catalog failure stops startup
 before a prompt. These controls MUST NOT edit user MCP configuration or change
-Actor/Analyst launch behavior. Other native providers may inherit user MCP services;
+Actor/Analyst launch behavior.
+Before creating its session grant, a new Hermes Secretary session MUST select
+the same profile for cleanup and ACP as described under `runtime_hermes_prepare`.
+A conflict or cancellation observed during preparation MUST prevent issuing
+the grant and launching ACP. Reusing a resident does not repeat the cleanup.
+Hermes and other native providers may still inherit user MCP services;
 task instructions prohibit using them, without claiming a vendor sandbox.
 
 Global acceptance intent and its target/guidance are persisted with the canonical
@@ -4817,7 +4992,7 @@ receive `permission_denied`.
 
 Args:
 ```ts
-{ group_id: string; include_unread?: boolean }
+{ group_id: string; include_unread?: boolean; include_manual_start?: boolean }
 ```
 
 Result:
@@ -4825,17 +5000,40 @@ Result:
 { actors: Array<Record<string, unknown>> } // includes id/title/runtime/enabled + role/effective_scope; running is omitted when unobservable
 ```
 
+When runtime state is observable, `runtime_session_refused_reason` is the
+reason for the last known settings refusal on this member's saved launch,
+or `null` when no such refusal is known. Its values are the five
+`details.reason` codes under “Automatic resume of managed conversations”.
+This field describes a launch decision, not a provider failure. An existing
+owner may still be running with earlier settings. Listing members MUST NOT
+start a runtime or perform a new launch precheck.
+
+With `include_manual_start: true`, a row may include
+`runtime_manual_start_required: true` for an enabled, stopped, observable
+managed DeepSeek member. Its saved runtime, and its profile when it
+has one, must select DeepSeek. A pending runtime switch or a retired runtime
+suppresses the hint. It describes the gate on message-triggered starts,
+daemon restore, Group start and scheduled member starts or restarts; only
+starting or restarting the member itself can clear it. The field carries no failure reason. An unreadable file leaves the disk
+state unknown, whereas an invalid record blocks automatic starts. The
+field is omitted unless the gate is observed to block. Observing it
+MUST NOT create directories, take the restart lock or change the gate.
+Only the normal Web member list requests this observation. The exhibit
+and MCP ports omit the request, and `actor.activity` does not carry it.
+
 When a running headless Actor has no authoritative local turn state,
 `effective_working_state` is `unknown` with
 `effective_working_reason=headless_running_state_unknown`.
 `effective_working_updated_at` and `effective_active_task_id` remain null.
 Process liveness or a last message timestamp MUST NOT establish idle state or
-its duration. Managed-session, DeepSeek and Web Model turn observations keep
-precedence over this fallback.
+its duration. Managed-session (including DeepSeek) and Web Model turn
+observations keep precedence over this fallback.
 
-For a running member served by a DeepSeek session, the process that owns the
-turn reports its in-memory observation for the current session generation.
-A recorded start reports `working` with `headless_turn_active` and the turn
+A DeepSeek member started by this version reports managed-session
+observations like other managed members. A DeepSeek member kept running
+through an update by an older session owner reports that owner's in-memory
+observation for its session generation until the member restarts.
+For that older owner, a recorded start reports `working` with `headless_turn_active` and the turn
 ID in `effective_active_task_id`. A recorded completion or cancellation
 reports `idle` with `headless_turn_idle`. A recorded failure reports `error`
 with bounded, private-value-redacted diagnostic text or `headless_turn_failed`.
@@ -4879,26 +5077,30 @@ The working-state fields are an observation at read time. They do not reserve
 the Actor for the caller: a later send or task assignment is not conditioned
 on the state that was read.
 
-A primary PTY for a runtime with a startup input gate may publish
+A primary PTY for a runtime with a startup input gate, or a managed Codex
+Actor's gated terminal, may publish
 `runtime_startup_input: { generation: string; manual_release?: true }` while its first automatic input
-is waiting for the native chat input region. The generation identifies the
+is waiting for that terminal to be ready (for a primary PTY, its native chat
+input region). The generation identifies the
 actual PTY instance. `manual_release`, when present, means that instance
 requires explicit release, regardless of the Actor's next-start configuration.
 It is a read-only observation; it contains no terminal text
-and grants no consent. For Antigravity primary PTYs, the gate decision is locked
-before spawning the child process: it activates only when the Actor's effective
-`HOME` has not completed first-run onboarding
-(`~/.gemini/antigravity-cli/cache/onboarding.json` missing, not a regular file,
-or `onboardingComplete != true`), holding automatic input until onboarding
-completes and Antigravity's bordered chat input region is visible without wizard
-or trust prompts (or an explicit user release), while already-onboarded `HOME`s
-deliver without terminal-label gating. Qoder CLI and Mistral Vibe in default
+and grants no consent. Every new Antigravity primary PTY MUST start with
+the gate active. A previously onboarded Actor can still encounter a folder
+trust prompt. Automatic release requires both a regular
+`~/.gemini/antigravity-cli/cache/onboarding.json` file in the Actor's effective
+`HOME` with `onboardingComplete` set to `true` and a visible, empty, bordered
+chat input with no onboarding wizard or trust prompt detected. The input
+line must contain only `>` or `>` followed by the complete Antigravity CLI
+1.6.1 Auto mode placeholder. The lower border may include a context usage
+indicator. An explicit user release
+applies only to the current PTY generation. Qoder CLI and Mistral Vibe in default
 mode always use the input gate. Qoder waits for explicit user release. Vibe
-can also release when its initialized terminal input region is visible. ACP, external native sessions and generic
-viewer or confirmation terminals do not use this gate. Automatic preambles,
-business text
-and submission keys MUST remain unwritten until a verified input region or an
-explicit user release. A timeout MUST NOT release the gate. Pending work resumes
+can also release when its initialized terminal input region is visible. ACP, external native sessions and other
+viewer or confirmation terminals do not use this gate. While gated, automatic
+preambles, business text
+and submission keys MUST remain unwritten until a verified readiness signal for
+that terminal or an explicit user release. A timeout MUST NOT release the gate. Pending work resumes
 without being duplicated when the same terminal becomes ready. Once passed,
 this gate belongs to the Session and MUST survive maintenance preservation;
 launching a new Session requires a new gate.
@@ -4908,13 +5110,14 @@ launching a new Session requires a new gate.
 returns `{ released: true }`. It is explicitly user-only, checks the current
 live PTY generation, and is idempotent for that generation. The operation fails
 with `runtime_session_changed` if the supplied generation does not identify the
-member's current live primary PTY. This allows queued CCCC input into the
+member's current live primary PTY or gated Codex terminal. This allows queued CCCC input into the
 selected Session; it MUST NOT press a native key, answer a trust/privacy prompt,
 change provider permissions or start a terminal. Callers should first let the
 user inspect and handle the native startup UI. Retired members return
-`runtime_retired` before releasing queued startup input. If the terminal exits before
+`runtime_retired` before releasing queued startup input. If a primary PTY exits before
 the gate passes, automatic delivery remains paused until an explicit user
-lifecycle retry. Ready detection is limited to startup; it is not provider
+lifecycle retry. A detached Codex viewer loses only its own gate. Opening
+another viewer requires a fresh check. Ready detection is limited to startup; it is not provider
 admission evidence or a general native permission-dialog protocol.
 
 Each observable Actor row includes the Boolean `runtime_confirmation_required`.
@@ -4928,7 +5131,7 @@ Runtime.
 Actor rows may also include `runtime_confirmation_paused: boolean`. When true,
 automatic retries are paused after a managed Claude confirmation or Hermes first
 setup ended before connection, a managed member requires credentials (Antigravity, Copilot,
-Kimi Code, Kiro, Droid, Qoder or Vibe in ACP mode, or Grok Build), or an ordinary primary
+Auggie, Grok Build, Kimi Code, Kiro, Droid, Qoder or Vibe in ACP mode), or an ordinary primary
 terminal exited before passing its startup input gate.
 Each credential pause follows one recognized refusal with code -32000 and has its own code.
 The message `Authentication required` to `session/new` or `session/load` comes from
@@ -4937,7 +5140,9 @@ The message `Authentication required` to `session/new` or `session/load` comes f
 (`kiro_login_required`) and Droid's `Authentication required:` (`droid_login_required`),
 for either request. Grok Build's `Authentication required` counts only for `session/new`
 (`grok_login_required`); a refused `session/load` of a matching saved member session
-follows Grok's resume-failure rule below.
+follows Grok's resume-failure rule below. Auggie's exact message
+``Authentication required: Run `auggie auth login` in your terminal, then retry.``
+counts only for `session/new` (`auggie_login_required`).
 The Qoder and Vibe refusals are described with those Runtimes below. Other session
 failures, such as a saved session that no longer exists, keep their own error.
 As with Qoder, Group start continues with the other members, a delivery that triggered the
@@ -4958,7 +5163,7 @@ restart and drops it when the member's session there is retired, for example by
 session was established. The daemon may publish `headless.session.exited`
 with the reason set to one of these codes (`antigravity_login_required`,
 `copilot_login_required`, `kimi_login_required`, `kiro_login_required`,
-`droid_login_required`, `grok_login_required`, `qoder_login_required` or
+`droid_login_required`, `grok_login_required`, `auggie_login_required`, `qoder_login_required` or
 `vibe_credentials_required`) so clients can refresh Actor status.
 `runtime_confirmation_pause_reason` is read-only. It contains
 the applicable credential error code, or `null` when there is no specific
@@ -5101,7 +5306,7 @@ Args:
   title?: string
   model_label?: string // optional operator-maintained declaration; at most 128 characters, no control characters
   runtime?: string
-  runtime_mode?: "default" | "acp" // optional headless ACP for Antigravity, Auggie, Copilot, Devin, Kimi Code, Kiro, Hermes, Droid, Qoder CLI and Mistral Vibe
+  runtime_mode?: "default" | "acp" // optional headless ACP for Antigravity, Auggie, Copilot, Devin, Grok Build, Kimi Code, Kiro, Hermes, Droid, Qoder CLI and Mistral Vibe
   command?: string[]
   env?: Record<string, string>
   capability_autoload?: string[] // actor startup autoload capability ids
@@ -5316,6 +5521,21 @@ home/config roots. Starting or resuming an empty session MUST NOT submit a promp
 Only matching Kilo managed receipts may resume; legacy terminal receipts are not
 adopted.
 
+A managed Kilo Actor chooses its model and mode in Kilo's terminal. Its launch
+command MUST NOT contain `--model <value>`, `--model=<value>`, `-m <value>`,
+`--agent <value>` or `--agent=<value>`: `actor_start`, `actor_restart` and an
+`actor_runtime_switch` that starts the Actor at once fail with
+`kilo_terminal_options` before anything is stopped. `group_start` checks the
+commands of the Actors it would start before it starts or retries any of them;
+on a refusal it fails with the Actor's ID in the message and `details.actor_id`
+and starts none. An automatic wake refused for these options leaves deliveries
+pending with `retryable=true` and `reason_code="kilo_terminal_options"`.
+While that command would still be refused and no owner is running or
+recovering, daemon restore and background catch-up MUST NOT repeatedly
+claim the same work. Starting the member with a corrected command picks up
+the pending messages. External Kilo sessions, Chet and the Voice Secretary
+are not affected.
+
 On Windows, Kilo's official npm `kilo.cmd` entrypoint MUST be supported for both
 global and project-local installations. Actor and Analyst MUST use the same
 resolved launch prefix for the ACP backend and native TUI. The installed npm
@@ -5336,9 +5556,17 @@ Result:
 
 Notes:
 - `runtime_session_replaced` is present only on a successful `actor_start` or `actor_restart` during which CCCC recorded that the started session replaced a saved conversation (see `runtime_session_replaced_at` below). `at` and `reasons` match the Actor listing; `message` is the English text of that replacement's `system.notify`. A replacement recorded by an earlier start does not produce it, so a client can tell the user when it happens.
-- Antigravity, Auggie, Copilot, Devin, Kimi Code, Kiro, Hermes, Droid, Qoder CLI and Mistral Vibe `runtime_mode` defaults to `default` (native TUI; for Hermes, a native TUI viewing the member's CCCC-owned ACP session, with `runner=pty` and `runtime_state_source=managed_session`, described below); `acp` selects official pure headless ACP with derived `runner=headless` and `runtime_state_source=managed_session`. Other Runtime/mode combinations MUST be rejected. An update repeating the same Runtime with no runtime_mode MUST preserve the existing mode; changing Runtime without an explicit mode resets it to default. Mode is Profile-controlled and settings changes apply on explicit restart or next start; listing MUST report the actual running surface as `runner_effective` / `effective_runtime_mode` and project `runtime_state_source` from that registered authority rather than saved next-launch configuration. Without a registered managed surface or retained running PTY, listing MUST derive `runner_effective` from the configured Runtime and mode, including headless Pi and ACP Actors. Antigravity ACP MUST run the Profile's `agy` as `agy acp --process-per-session`, adding `--dangerously-skip-permissions` when the configured command has it. It MUST use agy's default sign-in and conversation store for the effective user home, preserve the launch environment's `HOME`, `USERPROFILE`, `XDG_*` and `GEMINI_HOME`, and supply the appropriate CCCC tool scope in the MCP descriptor of each new or loaded session. For CCCC's tools, the ACP session MUST use the `cccc` entry supplied by CCCC. In the verified agy 1.5.25, `--process-per-session` gives that entry precedence over a `cccc` entry from the user's or workspace's agy configuration. After both new and resumed sessions CCCC sets the ACP session mode to `default`, so unrestricted operation comes only from that flag. Auggie, Copilot, Devin, Kimi Code, Kiro, Hermes and Droid ACP use native CLI login/configuration; CCCC MUST NOT rewrite their global MCP configuration, except that it removes the `cccc` entry earlier CCCC versions saved in a Hermes profile (see `runtime_hermes_prepare`). Kiro V3 ACP MUST explicitly select `--auth-method cli` so its native CLI owns authentication; CCCC does not provide Kiro access tokens through client callbacks. Every ACP process/session MUST receive its own explicit CCCC Group/Actor (or global Analyst) identity and keep its resume receipt separate from the native TUI receipt. Copilot injects local MCP through process-scoped `--additional-mcp-config`; Auggie, Devin, Kimi Code, Kiro, Hermes and Droid use session MCP injection. New and resumed sessions MUST reapply explicitly configured model and permission policy. Failed load MUST NOT silently start a fresh session. Native ACP session IDs do not establish durable empty storage: CCCC MUST distinguish never-attempted empty sessions from attempted prompts. The attempt state MUST be durable before sending the first prompt, including an unconfirmed delivery. Never-attempted empty sessions MAY start fresh on restart; attempted sessions MUST load the same identity or expose an error requiring explicit New session/reset. A resume receipt applies only to a launch with the same workspace, command and launch environment; a launch whose environment differs only in `PATH`, as shown by complete launch-fingerprint splits of a format CCCC recognizes on both the receipt and the current launch, still applies, and the provider then starts as a new process with the new `PATH`. Global Voice persistence uses `materialized` for the same boundary; status polling cannot materialize a session.
+- Antigravity, Auggie, Copilot, Devin, Grok Build, Kimi Code, Kiro, Hermes, Droid, Qoder CLI and Mistral Vibe `runtime_mode` defaults to `default` (native TUI; for Hermes, a native TUI viewing the member's managed Gateway session, with `runner=pty` and `runtime_state_source=managed_session`, described below); `acp` selects official pure headless ACP with derived `runner=headless` and `runtime_state_source=managed_session`. Other Runtime/mode combinations MUST be rejected. An update repeating the same Runtime with no runtime_mode MUST preserve the existing mode; changing Runtime without an explicit mode resets it to default. Mode is Profile-controlled and settings changes apply on explicit restart or next start; listing MUST report the actual running surface as `runner_effective` / `effective_runtime_mode` and project `runtime_state_source` from that registered authority rather than saved next-launch configuration. Without a registered managed surface or retained running PTY, listing MUST derive `runner_effective` from the configured Runtime and mode, including headless Pi and ACP Actors. Antigravity ACP MUST run the Profile's `agy` as `agy acp --process-per-session`, adding `--dangerously-skip-permissions` when the configured command has it. It MUST use agy's default sign-in and conversation store for the effective user home, preserve the launch environment's `HOME`, `USERPROFILE`, `XDG_*` and `GEMINI_HOME`, and supply the appropriate CCCC tool scope in the MCP descriptor of each new or loaded session. For CCCC's tools, the ACP session MUST use the `cccc` entry supplied by CCCC. In the verified agy 1.5.25, `--process-per-session` gives that entry precedence over a `cccc` entry from the user's or workspace's agy configuration. After both new and resumed sessions CCCC sets the ACP session mode to `default`, so unrestricted operation comes only from that flag. Auggie, Copilot, Devin, Kimi Code, Kiro, Hermes and Droid ACP use native CLI login/configuration; CCCC MUST NOT rewrite their global MCP configuration, except that it removes the `cccc` entry earlier CCCC versions saved in a Hermes profile (see `runtime_hermes_prepare`). Kiro V3 ACP MUST explicitly select `--auth-method cli` so its native CLI owns authentication; CCCC does not provide Kiro access tokens through client callbacks. Every ACP process/session MUST receive its own explicit CCCC Group/Actor (or global Analyst) identity. Each provider keeps its ACP receipt separate from any native TUI receipt, subject to the documented Grok receipt reuse. Copilot injects local MCP through process-scoped `--additional-mcp-config`; Auggie, Devin, Kimi Code, Kiro, Hermes and Droid use session MCP injection. New and resumed sessions MUST reapply explicitly configured model and permission policy. Failed load MUST NOT silently start a fresh session. Native ACP session IDs do not establish durable empty storage: CCCC MUST distinguish never-attempted empty sessions from attempted prompts. The attempt state MUST be durable before sending the first prompt, including an unconfirmed delivery. Never-attempted empty sessions MAY start fresh on restart; attempted sessions MUST load the same identity or expose an error requiring explicit New session/reset. The automatic resume rules below govern changes to a managed Actor's settings. A fresh process receives the effective launch `PATH`. Global Voice persistence uses `materialized` for the same boundary; status polling cannot materialize a session.
 - Optional official ACP Actors have no native TUI. The daemon retains ordinary ledger delivery in FIFO order while a prompt is active, admits it on live same-session provider activity or the prompt response, and projects normalized progress/completion through the existing headless journal. Replay or foreign-session events MUST NOT admit work. Permission requests are interactive unless the effective command selects unrestricted policy; user controls MUST bind the exact session generation and pending request, and grant at most one operation. Cancel/stop MUST retire pending permissions. Provider end_turn means a completed protocol turn, not proof that the task succeeded. An ACP prompt whose admission cannot be confirmed MUST settle its existing runtime.delivery claim as ambiguous and leave the automatic retry lane, including after session or daemon replacement. This MUST NOT be reported as accepted or downgraded to a retryable failure during worker shutdown. A failed prompt submission before confirmed admission MUST also expose a bounded, private-value-redacted diagnostic in the existing Actor control execution record, including numeric JSON-RPC code when available. It MUST NOT fabricate provider admission or a completed turn, expose arbitrary provider error data, or report user cancellation as provider rejection. An admitted failed turn MUST project headless.turn.failed with its normalized provider error, so existing journal/SSE consumers can distinguish incomplete work.
-- With session resume enabled, an Antigravity ACP Actor MUST attempt to load the original provider session ID from a receipt written by `agy acp` (`agy-acp`) when the receipt format, workspace, command fingerprint and effective Gemini data directory still match. Switching from an earlier CCCC-specific data directory to agy's default store selects a new session. A successful load records `agy-acp` against that ID. A failed load, or a failure to reapply session options after it, preserves the receipt and reports the provider's failure.
+- A live ACP `tool_call` or `tool_call_update` with status `completed` or
+  `failed` retires a pending interactive permission only if its nonblank
+  `toolCallId` exactly and uniquely identifies that permission in the current
+  session and turn. Replays and conflicting prompt identities do not qualify.
+  The host MUST invalidate that request token and answer its original RPC
+  with `cancelled`. This closes the request without making a decision for the
+  user, cancelling the turn or clearing other approvals. The tool's own result
+  is independent of how an approval was closed.
+- With session resume enabled, an Antigravity ACP Actor MUST attempt to load the original provider session ID from a receipt written by `agy acp` (`agy-acp`) when the receipt format, workspace, effective Gemini data directory and launch settings are compatible. A different data directory requires restoring the original store or choosing New session. A successful load records `agy-acp` against that ID. A failed load, or a failure to reapply session options after it, preserves the receipt and reports the provider's failure.
 - For linked actors (`profile_id` set), `actor_start` and `actor_restart` first resolve profile runtime config and profile secrets.
 - For a directly launched terminal, a member in optional native ACP mode, or a
   Hermes member with a terminal viewer, CCCC looks for a bare program on the
@@ -5353,8 +5581,8 @@ Notes:
   directory first. When that search misses, CCCC looks beside the selected
   `cccc`. Each adapter applies its usual explicit-path and executable checks.
   The launch uses its selected executable for provider setup and any attached
-  terminal. A managed Codex receipt matches the actual app-server command, so
-  changing the selected executable's path is a command change for resume.
+  terminal. For new Codex receipts the settings comparison uses the member's
+  effective arguments, excluding the program path and options CCCC adds.
 - On Linux, the child's `PATH` starts with
   `<CCCC_HOME>/daemon/path-entry/<key>/`, where `<key>` is the first 16
   hexadecimal digits of the SHA-256 of the selected public `cccc` launcher's
@@ -5384,12 +5612,80 @@ Notes:
 - Saving Runtime configuration does not itself replace a running session. `actor_start` remains idempotent while a registered session is running. An unrelated failed native resume receipt MUST NOT turn Start into Restart or alter a healthy managed or native surface. Resume retry MUST match the resolved Runtime and receipt transport, and apply only when stopped or explicitly restarting; a registered Claude workspace-trust recovery is the explicit pending-start exception. A surviving attached terminal MUST NOT make a disconnected managed registration count as running; Start MUST retry its cleanup and report any failure before launching a replacement. Stop/restart MUST retire registered ownership by Group/Actor identity independently of the saved Runtime; restart MUST NOT start a second backend after a reported cleanup failure. Lifecycle status MUST follow registered sessions until explicit restart applies the saved configuration.
 - Message delivery and its transport record MUST also follow the registered running surface. Saving ACP mode on a live native PTY MUST preserve native delivery until explicit restart or the next start; a live managed session continues managed delivery after saving native mode. A registered Claude workspace-trust prompt MUST remain pending recovery rather than becoming a native task-input surface, including after a saved Runtime edit.
 - A running surface keeps the Runtime and submit settings it launched with until a launch replaces it; saved values apply from that launch. A delivery records its outcome on the transport that claimed it, even if the owner changes first. When the claiming PTY is gone and the saved configuration pulls, work it never wrote returns as `unsubmitted` on that transport for the next pull, and work it may have written is recorded `ambiguous`.
-- A managed Actor's native terminal is an attachment, not its provider lifetime. Its exit MUST NOT mark a healthy provider stopped, even before terminal-exit reconciliation. Reconciliation MUST follow the registered owner rather than saved next-launch Runtime settings and MUST NOT detach a replacement terminal. Explicit `actor_start`, writable `term_attach` and message delivery MAY reopen the terminal against the same healthy managed session; status reads and passive viewer attachments MUST NOT start it. A stopped or disconnected provider MUST NOT be restarted by terminal attachment. Confirmed provider process absence alone MUST NOT invalidate a durable Claude conversation receipt; existing identity and transcript validation still govern resume.
-- A daemon-launched actor whose executable is directly identified as `codex` MUST use one daemon-owned Codex app-server thread and MUST attach Codex's writable native TUI to that exact thread. Unsupported subcommands, wrappers, or prompt tails fail explicitly instead of silently selecting another transport. The app-server and TUI MUST receive the same executable, supported Codex global arguments, profile/model/provider configuration, and private environment. CCCC-owned listener, MCP identity, approval, and sandbox settings remain host-controlled. For both Actors and Voice Analyst, execution-policy overrides MUST be applied to the app-server; the remote TUI MUST attach without approval, sandbox, or shell-environment policy overrides. Stop/start MUST validate and resume the same version-2 managed receipt only when Runtime, workspace, command, model, and effective Codex storage identity still match. Legacy Codex receipts MUST NOT be resumed.
-- A daemon-launched `pi` Actor MUST use the official Pi JSONL RPC surface, with derived `runner=headless`, `runtime_state_source=managed_session` and default Runtime mode; no new RPC mode or native terminal attachment is implied. The resolved executable MUST report Pi 1.1.0 or newer. CCCC owns working directory, session identity, instructions and session-local CCCC MCP registration. Host lookup/initialization/status MUST NOT send a synthetic model prompt. A `prompt` response is command disposition, not task completion: `started` may admit its exact owner; `queued` or `handled` MUST NOT be mistaken for that owner's model result. Completion MUST follow `agent_settled` and its aborted/error outcome rather than `agent_end`; full final messages and streamed deltas MUST belong to the same generation and turn. Unknown admission or lost output MUST NOT be replayed automatically. Cancellation MUST fence the owned turn, clear pending provider input before `abort`, and await settlement before assigning a replacement turn. Pi may acknowledge abort while a preflight is still pending. Unless official `started` disposition or the exact live user record proved provider execution before abort, the session MUST invalidate and its owner MUST stop the process; dialog admission alone MUST NOT justify warm reuse. The attempted receipt remains and no replacement turn may enter that unresolved process. Pi's uncorrelated `steer` MUST NOT be advertised as safe exact-turn steering. Matching stop/start MUST verify the same idle session and provider-home/launch identity, including effective `PI_CODING_AGENT_DIR`, `HOME` and `USERPROFILE` selectors. A launch identity that differs only in the launch `PATH`, as shown by complete launch-fingerprint splits of a format CCCC recognizes on both the receipt and the current launch, still matches: Pi then starts as a new process with the new `PATH`. Explicit runtime environment values take precedence over inherited daemon values, and Actor and Voice identities MUST use the same fingerprint rules. Failed resume MUST remain an explicit failure until New session/reset, without fresh-session fallback. Session-local MCP registration MUST reject a conflicting global/project `cccc` entry or another server name aliasing CCCC's tool prefix without overwriting user configuration. Native permissions and other configured MCP connections remain provider-owned; task-tool restriction is not a filesystem or complete MCP sandbox.
+- A managed Actor's native terminal is an attachment, not its provider lifetime. Its exit MUST NOT mark a healthy provider stopped, even before terminal-exit reconciliation. If the provider later exits, CCCC MUST record only the provider exit and MUST NOT also report the detached viewer's exit as an Actor stop. Reconciliation MUST follow the registered owner rather than saved next-launch Runtime settings and MUST NOT detach a replacement terminal. Explicit `actor_start`, writable `term_attach` and message delivery MAY reopen the terminal against the same healthy managed session; status reads and passive viewer attachments MUST NOT start it. A stopped or disconnected provider MUST NOT be restarted by terminal attachment. Confirmed provider process absence alone MUST NOT invalidate a durable Claude conversation receipt; existing identity and transcript validation still govern resume.
+- A daemon-launched actor whose executable is directly identified as `codex` MUST use one daemon-owned Codex app-server thread and MUST attach Codex's writable native TUI to that exact thread. Unsupported subcommands, wrappers, or prompt tails fail explicitly instead of silently selecting another transport. The app-server and TUI MUST receive the same executable, supported user-supplied Codex global arguments, profile/model/provider configuration, and private environment. When the command does not specify web search, CCCC MUST apply its live search default to the app-server alone. The attached TUI uses the thread's search setting. CCCC-owned listener, MCP identity, approval, and sandbox settings remain host-controlled. For both Actors and Voice Analyst, execution-policy overrides MUST be applied to the app-server; the remote TUI MUST attach without approval, sandbox, or shell-environment policy overrides. Stop/start MUST validate the version-2 managed receipt for this runtime, workspace and effective Codex store. A supported model or reasoning change MUST resume the same thread and confirm the selection returned by `thread/resume` before delivery. Legacy Codex receipts MUST NOT be resumed. Before opening or reopening a managed Codex Actor's terminal, CCCC checks the associated app-server account without requesting a token refresh. Unless the provider explicitly requires no OpenAI authentication or reports a recognized account, the terminal starts with automatic input held. The check is bounded. Failure or an unknown result keeps the hold. The current terminal's idle root OSC 7501 report identifying Codex, or an explicit release by the user for that terminal generation, allows queued input. A subsequent account or login notification alone cannot release it. While an otherwise idle Actor awaits startup input its effective working state is `waiting`. A usable thread receipt does not establish terminal readiness. Without a separate session owner, a managed Codex terminal hold proven to have written no input for the current attempt is recorded as retryable non-submission for each affected source. An unknown result MUST NOT be treated as proof of non-submission.
+- A daemon-launched `pi` Actor MUST use the official Pi JSONL RPC surface, with derived `runner=headless`, `runtime_state_source=managed_session` and default Runtime mode; no new RPC mode or native terminal attachment is implied. The resolved executable MUST report Pi 1.1.0 or newer. CCCC owns working directory, session identity, instructions and session-local CCCC MCP registration. Host lookup/initialization/status MUST NOT send a synthetic model prompt. A `prompt` response is command disposition, not task completion: `started` may admit its exact owner; `queued` or `handled` MUST NOT be mistaken for that owner's model result. Completion MUST follow `agent_settled` and its aborted/error outcome rather than `agent_end`; full final messages and streamed deltas MUST belong to the same generation and turn. Unknown admission or lost output MUST NOT be replayed automatically. Cancellation MUST fence the owned turn, clear pending provider input before `abort`, and await settlement before assigning a replacement turn. Pi may acknowledge abort while a preflight is still pending. Unless official `started` disposition or the exact live user record proved provider execution before abort, the session MUST invalidate and its owner MUST stop the process; dialog admission alone MUST NOT justify warm reuse. The attempted receipt remains and no replacement turn may enter that unresolved process. Pi's uncorrelated `steer` MUST NOT be advertised as safe exact-turn steering. On stop/start a Pi Actor MUST verify the same idle session, file and provider home, including effective `PI_CODING_AGENT_DIR`, `HOME` and `USERPROFILE` selectors. Explicit member values take precedence over inherited values. The automatic resume rules below apply to Actors. Failed resume requires an explicit retry or New session. Session-local MCP registration MUST reject a conflicting global/project `cccc` entry or another server name aliasing CCCC's tool prefix without overwriting user configuration. Native permissions and other configured MCP connections remain provider-owned; task-tool restriction is not a filesystem or complete MCP sandbox.
+- For Chet on Pi only, CCCC MUST send the original prompt unchanged. If
+  it starts with `/` and Pi has already replied `started` to that prompt,
+  the first user `message_start` MAY carry expanded text. To admit a
+  differing echo, the turn MUST remain live and uncancelled. The next
+  event observed by the turn MUST be a user `message_end` with the same
+  nonempty text. All other user echoes MUST match the original prompt.
+  This grants no permission to replay, steer, or treat a command response
+  as completion.
 - Kiro ACP MUST launch the official V3 engine explicitly with `kiro-cli acp --agent-engine=v3 --auth-method cli`; protocol version 1 alone does not distinguish V2. CLI authentication remains provider-owned. Native model/agent/effort intent MUST be applied through the advertised session catalog after both new/load; unsupported choices MUST fail before prompting. Client MCP definitions MUST be injected again on load. An explicit trust-all command permits only request-scoped one-time approval, never persistent consent.
-- Every Hermes member runs on a CCCC-owned `hermes acp` session. In `default` mode CCCC also opens Hermes's native TUI on that same session (`hermes [--profile NAME] --tui [--yolo] --resume <session id>`, with the member's environment); `acp` mode has no terminal. CCCC delivers messages, answers permission requests and cancels its own prompts through ACP; the only input it writes to the terminal is the Ctrl+C of a stop (below). Input typed there is Hermes's own and follows its `busy_input_mode`. A `-p`/`--profile` selection applies to both the ACP process and the terminal; without one, CCCC adds the profile Hermes selects at the start to that launch (see `runtime_hermes_prepare`), so a later `hermes profile use` moves neither a running member nor its reopened terminal. Each session receives its own session-scoped CCCC MCP. Hermes attaches every enabled `mcp_servers` entry of a profile to every session created in that profile, so before a member starts, CCCC removes the `cccc` entry earlier CCCC versions saved in the profile's config file and refuses to start while Hermes reads any other `cccc` entry for that profile (see `runtime_hermes_prepare`). Other native MCP loading and native-tool permissions remain provider-owned; this is not strict MCP or filesystem isolation. Because some servers return a successful empty load response for an unknown ID, attempted-session resume MUST first confirm the exact ID and workspace through advertised session/list. Unverifiable identity, non-progressing pagination or load failure MUST fail without using session/resume or starting fresh. Session discovery MUST have one bounded overall deadline. A cancelled prompt leaves the session usable; CCCC does not replay cancelled input.
-- Hermes runs turns in a shared gateway that can serve multiple profiles. Closing an ACP client can leave its admitted turn running. Stopping a Hermes member therefore sends `session/cancel` for a CCCC prompt still in flight, closing prompt admission in the same serial command, waits a bounded time for that prompt's explicit `stopReason`, and closes the client; when the member has a terminal, stop then writes Ctrl+C to it within a bounded time, allows a short grace and closes it. A turn typed in the terminal is not the client's to cancel; Ctrl+C is the only interrupt CCCC requests for it. CCCC never stops the shared gateway. `headless.session.stopped.data.interrupt` records what was requested, per surface, and stop succeeds either way: `acp` is `settled` (the cancelled prompt answered with a `stopReason`), `interrupt_requested` (the cancel was written; whether the turn ended is unknown) or `unconfirmed` (the cancel could not be confirmed written), and appears only when a CCCC prompt was in flight; `terminal` is `requested` or `unconfirmed` (the terminal was not running or did not take the input in time), and appears only when the member has a terminal.
+- Hermes default-mode members and Chet use the official ACP bootstrap to
+  configure a provider session, then attach to that same session through the
+  selected profile's local Hermes Gateway. The same session is available in
+  the Runtime's writable native terminal (`hermes [--profile NAME] --tui
+  [--yolo] --resume <session id>`, with the launch environment). Explicit
+  `acp` members and Voice Secretary use the official ACP client without a
+  terminal. Chet reports `structured=true` and `tui_ready=true` when launched
+  with a Gateway session and a native terminal command. Structured submission,
+  cancellation and permission decisions remain bound to its CCCC generation.
+  Chet and Voice Secretary can use Hermes Profiles saved in either member mode.
+- Gateway discovery obtains a fresh ticket for the selected profile and the
+  client MUST verify the local endpoint, Gateway authority, workspace and exact
+  provider session before accepting work. The bootstrap or attachment MUST
+  fail visibly if validation fails. Each session receives its own CCCC MCP
+  descriptor. CCCC MUST restore that same session-scoped MCP descriptor on
+  reattachment. CCCC MUST NOT overwrite a conflicting profile MCP entry or
+  stop or restart the shared Gateway. Input typed into the native terminal
+  follows Hermes's own `busy_input_mode`.
+- A Gateway `queued` or `started` receipt for the submitted admission
+  allows Group delivery to report `channel_accepted`. Chet MUST wait for
+  positive start evidence for that admission and execution generation before
+  recording a turn receipt. Progress, approvals and results MUST refer to the
+  host's admission and execution. Independently typed terminal turns do not
+  supply Chet receipts or results. A provider-confirmed cancellation before
+  execution MUST settle the Chet input as not started. Gateway reattachment
+  MUST reconcile an outstanding prompt by its exact admission ID. When an
+  admission response is lost, a still-visible pending admission with the same
+  submission ID MAY be recovered before returning the admission response.
+  Recovery MUST only query the original admission. When an outcome cannot be
+  confirmed, the host leaves it unconfirmed and MUST NOT replay the prompt.
+  An approval can be answered in the native terminal or by the
+  generation-bound CCCC control. The Gateway settles the pending approval
+  once. Explicit `--yolo` reuses one-time approval when offered for the host's
+  own prompt.
+- A `-p` or `--profile` selection applies to session bootstrap, control and
+  terminal. When CCCC resolves the profile at startup (see
+  `runtime_hermes_prepare`), a later `hermes profile use` moves neither a
+  running member nor its reopened terminal. Before an attempted session loads,
+  CCCC MUST verify the exact ID and workspace through advertised ACP
+  `session/list` under one bounded discovery deadline. Unverifiable identity,
+  non-progressing pagination or load failure MUST be reported without starting
+  fresh. An observed native turn also makes a shared session resumable.
+- Stopping a Hermes member closes prompt admission and requests cancellation
+  of its own outstanding prompt through its registered control path. It waits
+  a bounded time for settlement, then closes that client. If the member has a
+  terminal, explicit Stop also writes Ctrl+C to that terminal within a
+  bounded time, allows a short grace and closes the terminal. An unexpected
+  Gateway disconnect MUST NOT inject Ctrl+C into the terminal. Chet's
+  explicit Quit, New session and an applied settings change that restarts
+  Chet follow the same order for Chet's registered terminal: request
+  cancellation of CCCC's own in-flight admission, wait for settlement within
+  the same bound and close that client; then write Ctrl+C within the same
+  bound, allow the same grace and close the terminal. Ending a call, Web
+  shutdown, automatic replacement and start-failure cleanup MUST NOT inject
+  Ctrl+C. A terminal turn has its own execution and cannot be cancelled
+  through a CCCC prompt's admission.
+  `headless.session.stopped.data.interrupt.acp` reports the
+  structured stop evidence when a CCCC prompt was in flight. `settled` means
+  Hermes confirmed settlement, `interrupt_requested` means the cancellation
+  was requested and the outcome is unknown, and `unconfirmed` means CCCC
+  could not confirm the cancellation request. `terminal` is `requested`
+  or `unconfirmed` for the Ctrl+C write when requested for that terminal.
 - Qoder CLI (`runtime=qoder`) uses Qoder's native terminal in `default` mode and the managed surface in `acp` mode. The default native command uses `--permission-mode bypass_permissions`. CCCC injects the Actor's MCP binding through launch-local `--mcp-config` and leaves the CLI's authentication and folder trust decisions with Qoder. In ACP mode CCCC requires the `qoder-cli` ACP identity, protocol 1 and stable Qoder CLI 1.1.101 or newer. The host launches the official ACP command with the session working directory and the session-scoped CCCC MCP binding, and owns the session IDs. On new and resumed sessions CCCC sets and verifies the advertised `yolo` policy through the `mode` session configuration option before submitting a prompt. The runtime enforces its own permissions policy. The ACP attempt and resume rules above apply, with the Qoder configuration and login selectors included in the launch fingerprint. A recognized missing login during `session/new` or `session/load` fails with `qoder_login_required` after cleanup. The member remains paused for explicit user retry and Group start can continue with other members. Any delivery that triggered the launch remains retryable and subsequent messages wait without launching the CLI. Successful explicit startup can redispatch them. If sign-in also blocks restoration of a previous running session after an explicit restart or new-session attempt, the error keeps its code and adds `details.previous_runtime_stopped: true`. Linux x86-64 validation used 1.1.101 and covers unauthenticated handshake and login refusal.
 - Mistral Vibe (`runtime=vibe`) uses `vibe --auto-approve` as its native default command and `vibe-acp` in ACP mode. The native launch injects the member's MCP binding through `VIBE_MCP_SERVERS` without modifying the user's configuration file. In ACP mode CCCC requires the `@mistralai/mistral-vibe` identity, stable Vibe 3.1.5 or newer, and protocol 1 before session creation or load. The same ACP attempt, session-scoped MCP and receipt rules apply. On new and resumed sessions CCCC sets and verifies the advertised `auto-approve` policy through the `mode` session configuration option before submitting a prompt. Vibe owns its project trust decisions. A recognized missing credential for the default Mistral provider fails with `vibe_credentials_required` after cleanup and uses the explicit retry and pending-delivery rules above. ACP credential pauses apply only when the member's effective launch configuration selects ACP. The observed Vibe busy refusal before a turn begins leaves that delivery retryable. Vibe is available to Actors and Chet.
 - A Hermes profile without a provider cannot create a session, and Hermes then advertises only its terminal setup method (`hermes-setup`). In `default` mode CCCC runs that method's command, the member's ACP command followed by the method's arguments (`--setup`), in the member's terminal with the member's environment; `runtime_confirmation_required` is true while it runs, and messages wait. An explicit `actor_start`, an `actor_update` whose only change is `enabled=true`, `group_start` and the restore after a daemon restart leave a running setup in place. When the setup exits, CCCC starts the managed session once. If that start fails, automatic starts pause (`runtime_confirmation_paused`) until an explicit user start, which offers the setup again while the profile still has no provider. In `acp` mode the start fails with an error naming that command, for the user to run in a terminal.
@@ -5402,50 +5698,274 @@ Notes:
   workspace and launch identity rules as ordinary resume. After a successful
   load CCCC applies the current mode and records the current fingerprint.
   Explicit commands use the ordinary fingerprint rules.
-- A daemon-launched `claude` actor MUST use one CCCC-owned Claude Agent View background session and MUST start `claude attach` against that exact session. The resolved executable and each observed live worker MUST independently report Claude Code 2.1.259 or newer; their versions need not match. Agent View can retain older workers after upgrading the supervisor and migrate an idle session to a newer worker, so a supported version change alone MUST NOT invalidate the same managed session. CCCC MUST continue validating exact session identity, the protocol-v1 control response shape, and the credential-file boundary; unsupported or unverifiable versions, invalid protocol responses, and credential-boundary violations MUST fail closed. CCCC observes turn ownership and terminal settlement from the append-only provider transcript. A single retryable control-query failure MUST NOT invalidate a still-live session; sustained inability to verify liveness or confirmed job absence MUST disconnect it. CCCC owns background/session/attach, name, MCP identity, autonomy, and resume arguments. Runtime Profile environment values MUST be merged into one stable, owner-scoped, CCCC-protected settings file because Agent View deliberately strips arbitrary process environment from persisted jobs and stores that file path in its durable respawn metadata; raw values MUST NOT appear in the job record, terminal command, receipt, or logs. An ordinary process stop MUST retain this file while the durable session receipt remains resumable. The copy MUST be atomically replaced when that owner's effective settings change and removed when the managed session identity, Actor, or Group is retired. Stop MUST report success only after the Agent View job is confirmed absent. Start MUST validate and resume the same version-2 managed receipt only when Runtime, workspace, command, and the complete effective Claude launch identity, including content of file-backed settings and prompt inputs, still match, or when the launch identity differs only in the launch `PATH`, as shown by complete launch-fingerprint splits of a format CCCC recognizes on both the receipt and the current launch. A live idle matching session MAY be re-adopted only under an unchanged launch identity: a live session keeps the `PATH` it was started with, so when only the launch `PATH` differs, CCCC MUST NOT re-adopt a live session, starts a new conversation instead, and MUST NOT record that start as a failed resume of the saved one; an active, ambiguous, copied, or identity-mismatched session MUST fail or start fresh according to the existing receipt boundary and MUST NOT be guessed. Legacy Claude Hook and print-mode receipts MUST NOT be resumed.
-- A daemon-launched `grok` actor MUST use one CCCC-owned managed session. CCCC starts a dedicated private Grok leader, connects its ACP observer, and attaches the native writable Grok TUI to the same provider session. Actor startup, Voice Analyst startup, and CLI setup MUST share a verified native `cccc` MCP registration so ACP session creation, resume, and native TUI reload use the same configuration. The shared command MUST resolve the launching CCCC executable dynamically and inherit Actor/instance/profile/origin identity from its process, not persist that identity in global settings. CCCC MUST preserve unrelated MCP entries and native Claude/Cursor imports, reject malformed configuration and conflicting project overrides without replacing them, and serialize its user-level updates across instances. Readiness MUST check the effective executable, arguments, enabled state, and inherited CCCC identity after native configuration overrides, and MUST reject a native policy denial. A valid base table or discovery entry alone is insufficient. Conflicting version/project overrides and policy documents MUST NOT be rewritten to force readiness. This native registration also takes precedence for standalone Grok sessions. Structured lifecycle events remain the working/completion authority. Stop/start MUST validate and load the same version-2 managed receipt when its Runtime, workspace, command, model, and effective provider-home identity still match. Legacy raw-terminal Grok receipts MUST NOT be resumed.
+- A daemon-launched `claude` actor MUST use one CCCC-owned Claude Agent View background session and MUST start `claude attach` against that exact session. The resolved executable and each observed live worker MUST independently report Claude Code 2.1.259 or newer; their versions need not match. Agent View can retain older workers after upgrading the supervisor and migrate an idle session to a newer worker, so a supported version change alone MUST NOT invalidate the same managed session. CCCC MUST continue validating exact session identity, the protocol-v1 control response shape, and the credential-file boundary; unsupported or unverifiable versions, invalid protocol responses, and credential-boundary violations MUST fail closed. CCCC observes turn ownership and terminal settlement from the append-only provider transcript. A single retryable control-query failure MUST NOT invalidate a still-live session; sustained inability to verify liveness or confirmed job absence MUST disconnect it. CCCC owns background/session/attach, name, MCP identity, autonomy, and resume arguments. Runtime Profile environment values MUST be merged into one stable, owner-scoped, CCCC-protected settings file because Agent View deliberately strips arbitrary process environment from persisted jobs and stores that file path in its durable respawn metadata; raw values MUST NOT appear in the job record, terminal command, receipt, or logs. An ordinary process stop MUST retain this file while the durable session receipt remains resumable. The copy MUST be atomically replaced when that owner's effective settings change and removed when the managed session identity, Actor, or Group is retired. Stop MUST report success only after the Agent View job is confirmed absent. Start MUST validate the version-2 receipt against the workspace and effective launch settings, including the contents of file-backed settings and prompt inputs. Before re-adopting a live job or cold-resuming a stopped one, CCCC MUST verify from the job's durable respawn metadata that it still names this owner's settings file, the CCCC MCP server bound to the same CCCC home, Group and Actor, and any model the command sets explicitly; a matching job name alone MUST NOT bind a job. When no job record exists for the saved session but its durable transcript does, CCCC MUST relaunch that session ID with the complete current trusted launch arguments instead of a bare resume, which would apply the provider's defaults, and MUST verify the relaunched job the same way before delivery. An unreadable or ambiguous job record MUST NOT count as confirmed absence, and a pre-existing live job that fails verification MUST NOT be adopted or stopped. A managed command containing `-m` or `-m=<value>` MUST be rejected before any running instance stops, because Claude Code does not select a model with it. A live idle job MAY be re-adopted only when its launch identity still matches. A changed model or CCCC binding can require rebuilding the job for the same session. CCCC MUST verify ownership, stopped state, absence of a worktree and no remaining work before removing the job record. It MUST NOT take over an unverifiable live job. If a live job was started with a different launch `PATH`, CCCC MUST pause startup without adopting or stopping that job. Legacy Claude Hook and print-mode receipts MUST NOT be resumed.
+- For a managed Claude Actor, the `-m` or `-m=<value>` refusal is `invalid_args`
+  with `details.reason="claude_model_flag"`. An automatic wake that encounters
+  this refusal MUST leave the messages pending at the first refusal, with
+  `retryable=true` and `reason_code="claude_model_flag"`. The same restore and
+  catch-up rules as for `kilo_terminal_options` apply. Other `invalid_args`
+  errors do not qualify for this treatment.
+- Grok Build 2.0.15 supports two member modes. In `default` mode CCCC launches
+  one primary native PTY with `runner=pty` and `runtime_state_source=terminal`.
+  Group delivery uses the existing terminal input path with the startup input
+  gate. A successful terminal write reports `terminal_written`. In `acp` mode
+  CCCC starts one private Grok leader plus its ACP owner, with
+  `runner=headless` and `runtime_state_source=managed_session`. A Group
+  delivery MAY report `channel_accepted` once ACP confirms admission.
+  Progress and completion follow the provider's structured events.
+  A busy ACP session defers delivery through the existing queue.
+  Chet and Voice Secretary always use the ACP path with either saved Grok
+  Profile mode. Chet's text, Group and realtime voice inputs use structured
+  admission. These ACP owners have no attached native terminal.
+  Saving a member mode does not change the running owner. A restart MUST retire
+  that owner before launching the new mode. The Actor list MUST describe the
+  running owner, including an older Grok ACP owner retained across a daemon
+  upgrade. With no running owner, a saved `default` mode selects native TUI.
+  ACP stop/start MUST validate and load the same version-2 Grok receipt when its
+  runtime, workspace and effective provider home match and the settings
+  are compatible under the automatic resume rules below. A direct native launch MAY open that matching saved session by exact
+  ID once the former owner has stopped. Native startup MUST preserve the
+  existing receipt and MUST NOT write a new receipt from a terminal prompt or
+  startup screen. A native launch with its own session options owns those
+  options; explicit New session fails rather than bypassing them. Legacy
+  raw-terminal Grok receipts MUST NOT be resumed by CCCC.
+  With resume enabled, a direct Grok TUI member launch using supported chat
+  options and no existing record may reserve a UUID with `--session-id`.
+  A reservation MUST NOT be projected as a saved conversation. On the next
+  matching member start in either mode, CCCC checks the first turn with
+  `grok usage <id> 1` in the provider workspace.
+  A recorded first turn for this exact ID or Grok's explicit report of no
+  recorded usage for this exact session confirms that it can be resumed.
+  Only an explicit missing session for the unconfirmed ID permits a fresh start.
+  An inconclusive check MUST retain the reservation and fail the start.
+  Reads MUST NOT run this check. New session clears the reservation under
+  the same rollback rules as a saved receipt.
+  Actor, Voice Analyst and Voice Secretary startup and CLI setup share a
+  verified native `cccc` MCP registration. The managed ACP session uses that
+  registration on creation and resume. The shared command resolves the CCCC
+  executable dynamically and inherits Actor, Group, profile and voice identity
+  from the launch environment. Configuration changes preserve unrelated MCP
+  entries and Claude/Cursor imports. CCCC MUST reject malformed entries,
+  incompatible project overrides and native policy denials, and serialize
+  user-level changes across instances. Setup MUST verify the effective command,
+  arguments, enabled state and CCCC identity after native configuration overrides.
+  The native `cccc` entry uses environment references for the inherited MCP
+  identity and, for a Voice Secretary task, the grant-file pointer; it never
+  references the grant itself. CCCC only adds missing references under the user-level entry it
+  manages, preserving other fields and configuration. A project entry can be
+  used when it already provides the required references. The effective check
+  distinguishes an unset Group, which preserves active Group lookup outside
+  CCCC, from Chet's explicitly empty Group, which keeps its global scope.
+  Empty optional voice-origin and Chet instance credentials do not enter IPC.
   New Grok sessions for managed Actors, the Voice Analyst, and Voice Secretary
   MUST use the equivalent ordinary Windows drive path for the provider working
   directory when one is available. Workspace identity remains canonical.
   Managed Actors and the Voice Analyst MUST resume with the spelling used at
   creation. A receipt without a provider spelling uses the canonical path
   passed by earlier builds. An invalid explicit spelling MUST fail without
-  replacing the saved session. Grok can load a session saved under an extended
-  Windows path over ACP even when its native terminal cannot find it.
-- An explicit Grok `--trust` runtime argument grants folder trust to the native TUI for the selected workspace. CCCC MUST forward it only to the TUI, not the `agent` subcommand, and MUST NOT add it by default. Without an explicit or previously saved trust decision, native folder confirmation can block business input; PTY delivery acceptance is not provider admission.
+  replacing the saved session. When the PTY cannot transmit the older Windows
+  spelling, the native launch MUST report the conflict and retain the receipt
+  for a subsequent ACP launch.
+- CCCC accepts a saved Grok `--trust` TUI flag without forwarding it to the
+  managed `agent` subcommand. Grok's structured provider events are the
+  authority for input admission.
 - The Grok ACP observer MUST associate live `_meta.promptId` activity with its local turn and consume matching durable `turn_completed` updates, including `_x.ai/session/update`, for both controlled and native turns. A `send_now` cancellation MUST settle the old turn before the next native input is associated; a delayed prompt RPC response or duplicate terminal MUST NOT settle the new turn or consume its sources. A turn ending before prompt-bearing activity MAY use the persisted session-scoped event sequence following its user record as its completion boundary, never wall-clock timing. Replay records MUST NOT admit controlled or native input. Uncorrelated `prompt_complete` notifications remain non-authoritative. OpenCode and Kilo use their ordered backend event stream as described below.
 - Native-input ownership MUST follow the exact registered payload and live same-session evidence, independently of unmatched earlier registrations. A missing echo MUST NOT prevent a later confirmed input from owning its progress and completion. Identical payloads retain registration order. Unmatched inputs remain unconfirmed; matching a later input MUST NOT complete, discard or replay them. When matching fragmented echoes, completion of one input MUST clear other partial candidates so an unrelated later suffix cannot claim stale input. This applies to ACP native echoes and Claude transcript admission. Grok may wrap an in-progress native interjection in its fixed user-query envelope; only its explicitly marked interjection echo may have that complete envelope removed before exact payload matching. Other provider text, replay and generation fences remain unchanged.
 - A correlated Codex `turn/start` may defer events until its response establishes turn ownership. If that request's response owner times out or is cancelled before admission is resolved, the managed connection MUST report an explicit disconnect instead of indefinitely retaining that event barrier. The possibly accepted input MUST NOT be replayed or attributed by guesswork. An ordinary read timeout MUST NOT disconnect an otherwise healthy session or block its events.
 - Grok ACP initialization MUST advertise `clientCapabilities._meta["x.ai/userMessageEcho"]=true`, and new/load session requests MUST bind `_meta.clientUserMessageEcho=true` because the leader shares initialization across clients. Current Grok persists user input even when its live echo is disabled; persistence alone does not admit the controlled prompt. Both new and resumed managed sessions need this opt-in so correlated progress can flow before the prompt completion RPC, without increasing or bypassing the bounded admission buffer.
 - A daemon-launched `opencode` Actor MUST use official OpenCode V2 2.1.4 or newer and one CCCC-owned authenticated loopback `serve --stdio` backend. Its native `--server --session` TUI MUST share that exact session. Actor/Analyst/Secretary MCP identity MUST be injected into this backend's inline configuration, without changing user/global configuration. CCCC input MUST use the public durable HTTP prompt endpoint of that session, including while the TUI starts; the server MUST generate its ordered message ID. The observer MUST receive `server.connected` before admission and use one ordered `/api/event` stream to associate consumed inbox IDs, assistant steps, MCP results and terminal execution outcomes. Event-stream connection and readiness MUST have bounded startup waits. Prompt admission and an individual tool step MUST NOT imply successful completion. Queued native inputs MUST remain separate from preceding answers. Delivery-mode changes MUST be applied before associating consumed input: steering joins the current turn rather than completing it. Cancellation of a durably admitted CCCC inbox item that holds its own turn MUST settle that exact turn as cancelled and release controlled ownership, even if no model step began. For a private Chet input, withdrawal before consumption is recorded as not run by its inbox ID, without settling or cancelling any other turn. Completed text snapshots MUST survive terminal execution events without an empty placeholder replacing them. Duplicate/stale events MUST NOT finish a newer turn. Losing or failing to decode this volatile stream MUST invalidate the owner without replaying uncertain input. A failed, malformed or cancelled prompt-admission request MUST likewise invalidate its unresolved owner instead of leaving later work indefinitely busy or replaying uncertain input. Encoded SSE lines MUST be bounded to 16 MiB, including framing, across HTTP fragmentation/coalescing. Native model/agent selections remain authoritative for subsequent input; an explicit command model is the launch override. Stop/start MUST reload only a matching `opencode_http_v2` managed receipt. A retained V1 ACP receipt MUST NOT be silently converted to a new V2 session or deleted; migration or New session is explicit. V2's session-wide interrupt is not a fenced exact-turn operation and MUST NOT be substituted for one; native TUI interruption and generation-owned process Stop remain available. Permission replies MUST be request-scoped `once`, never a persistent provider approval.
+- For managed OpenCode Actors and Chet, only a standalone `--auto` in the effective launch command enables automatic replies to `permission.asked`. The host consumes this switch and answers even without the native TUI. This includes requests subject to OpenCode's `ask` policy. OpenCode retains its own explicit denials. Only the bound session and descendants verified by following the server's `parentID` links to it qualify. An unrelated session, an unverified chain, or a lost owner MUST NOT receive an automatic reply. The lookup and reply share a bounded deadline. An uncertain decision MUST NOT be replayed. The global Voice Secretary and externally owned sessions do not use this policy.
 - Kilo retains its CCCC-owned ACP controller, authenticated workdir `/event` stream and `kilo attach` topology. Its version numbering is independent of OpenCode. Text parts marked `metadata["kilocode.lifecycle"]="transient"` are temporary Kilo UI progress and MUST NOT contribute to streamed or completed Actor/Analyst answer text; later deltas for these parts MUST also be excluded. The `synthetic` flag alone MUST NOT exclude ordinary answer text. This backend event stream MUST order user admission, assistant output, and terminal session status for both controlled and native turns; a prompt RPC response or a duplicate ACP output update MUST NOT finish or contribute text to another turn. Persisted native input is not evidence that the current turn consumed it: correlation MUST follow the assistant message's parent user identity, retaining queued inputs across the preceding turn's idle status. A lost or malformed non-replayable stream invalidates the session. The lifecycle reader MUST bound each encoded LF-terminated line to 16 MiB, including CR/LF framing, rather than applying that budget to an entire HTTP chunk. Valid lines within this bound MUST preserve input correlation, output and subsequent status across transport fragmentation or coalescing. An oversized line MUST invalidate the session through the same non-replayable-stream failure path; it MUST NOT be silently skipped or automatically replayed. This is a per-line bound, not a total process-memory guarantee. A model selection submitted by the native Kilo TUI MUST be mirrored into the same ACP session. Stop/start MUST validate its matching `kilo_acp_attach` managed receipt.
 - Completion of a temporary Actor restore worker or retirement of an IPC request worker MUST NOT terminate an otherwise healthy managed provider session. Providers that bind their lifetime to the spawning OS thread MUST be launched by daemon-lifetime workers. Explicit stop, failed-start rollback, and daemon shutdown retain ownership of process cleanup.
 - If managed Claude startup reports an untrusted workspace, the Actor terminal MAY present the configured Claude command for the operator to approve trust. CCCC MUST NOT write the trust decision. Configuration observation MUST begin before opening that prompt; approval recorded before the watcher starts MUST remain observable. Task delivery stays pending until the managed session is attached. Recovery MUST acquire the runtime-start permit before the Actor start guard and revalidate cancellation and the same live terminal before attachment. Actor and Group stop MUST cancel pending recovery, including prompts without a managed session, and clean up a cancelled launch instead of attaching it.
 - Claude confirmation recovery MAY continue waiting for a verified workspace-trust refusal or a verified bypass-permissions disclaimer refusal. Other launch errors MUST end that watcher and retire its own temporary confirmation terminal. Changes to watched provider confirmation files MAY trigger a managed retry; the change itself MUST NOT be treated as approval, and unrelated configuration changes MUST NOT establish readiness. The temporary terminal is not a managed task-delivery surface.
 - The successful `actor_update`, `actor_start`, `actor_stop`, `actor_restart` and `actor_new_session` results include the same `runtime_confirmation_required` observation both at the top level and in `actor`. A failed rollback MUST NOT claim the former managed owner was restored merely because a confirmation terminal remains open; its existing `rollback_failed` result reports an incomplete restoration. A confirmation ending without a managed session MAY append `headless.session.exited` with reason `interactive_confirmation_ended`; the reason is not proof of consent or denial.
 - During the current daemon process, closing or declining a managed Claude confirmation pauses automatic restarts for that Actor. A queued delivery that has not entered the provider MUST remain retryable, and the pause MUST NOT prevent other enabled Actors from starting with the Group. An explicit authorized Actor or Group start/restart MAY retry it. This pause is in-memory: normal daemon restart restoration MAY attempt that Actor again, without treating restart as approval.
-- A failed Claude resume MUST retain the original provider session ID, record a bounded safe diagnostic and failure count, and fence that outcome to the exact resume attempt. Provider stderr and credential values MUST NOT be persisted in this record. Known temporary startup/control failures MAY remain retryable. Copied session IDs, unavailable durable history after the bounded discovery wait, invalid identity/protocol/credential evidence and other unverifiable resume failures MUST pause automatic startup with `runtime_session_status="resume_failed"`, `runtime_session_resume_eligible=false` and `runtime_session_last_resume_error`. Paused startup returns `claude_resume_failed`; it MUST NOT silently start a fresh session. Undelivered messages remain pending and their handoff claims become retryable `runtime.delivery=failed`, leaving the automatic worker retry lane. An authorized explicit `actor_start` or `actor_restart` MAY retry the same saved conversation and redispatch those messages. Only explicit `actor_new_session` (or configured resume disablement / changed launch identity) selects a fresh conversation; provider history remains intact. Successful resume clears the failure diagnostic and count. Process absence alone is not a resume failure.
-- Codex, Grok, OpenCode and Kilo Actor startup with a validated saved conversation MUST NOT replace that conversation after a resume failure. CCCC MUST retain the provider identity, safe diagnostic and attempt-fenced failure count, project `runtime_session_status="resume_failed"` / `runtime_session_resume_eligible=false`, and leave undelivered messages pending outside the automatic startup retry lane. Paused startup returns `runtime_resume_failed`. Explicit `actor_start` / `actor_restart` MAY retry the same identity; only New session, disabled resume or a changed validated launch identity selects fresh work. Successful resume clears the diagnostic. An unresolved process-cleanup error MUST preserve its ownership and remain distinct from an ordinary paused resume.
+- A failed Claude resume MUST retain the original provider session ID, record a bounded safe diagnostic and failure count, and fence that outcome to the exact resume attempt. Provider stderr and credential values MUST NOT be persisted in this record. Known temporary startup/control failures MAY remain retryable. Copied session IDs, unavailable durable history after the bounded discovery wait, invalid identity/protocol/credential evidence, a job binding whose settings, CCCC tools or model cannot be verified, and other unverifiable resume failures MUST pause automatic startup with `runtime_session_status="resume_failed"`, `runtime_session_resume_eligible=false` and `runtime_session_last_resume_error`. Paused startup returns `claude_resume_failed`; it MUST NOT silently start a fresh session. Undelivered messages remain pending and their handoff claims become retryable `runtime.delivery=failed`, leaving the automatic worker retry lane. An authorized explicit `actor_start` or `actor_restart` MAY retry the same saved conversation and redispatch those messages. The provider history remains intact. Changed launch settings follow the automatic resume rules below. Successful resume clears the failure diagnostic and count. Process absence alone is not a resume failure.
+- Codex, Grok, OpenCode, Kilo, Pi and managed ACP Actor startup with a validated saved conversation MUST NOT replace that conversation after a resume failure. CCCC MUST retain the provider identity, safe diagnostic and attempt-fenced failure count, project `runtime_session_status="resume_failed"` / `runtime_session_resume_eligible=false`, and leave undelivered messages pending outside the automatic startup retry lane. Paused startup returns `runtime_resume_failed`. Explicit `actor_start` / `actor_restart` MAY retry the same identity. A changed setting follows the automatic resume rules below. Successful resume clears the diagnostic. An unresolved process-cleanup error MUST preserve its ownership and remain distinct from an ordinary paused resume.
 - When managed Actor startup begins a new conversation while the receipt of an earlier saved conversation is still present, CCCC MUST keep that fact on the new receipt and project it in the Actor listing as `runtime_session_replaced_at` (when CCCC recorded that replacement, not when the provider created either conversation) and `runtime_session_replaced_reasons` (array of strings); both are `null` otherwise. Each reason names a compared receipt field that differs: `runtime`, `transport`, `record_version`, `workspace`, `command`, `model`, `launch_path`, `cccc_cli` or `launch_identity`. `launch_identity` covers the resolved launch settings and launch environment, which for some runtimes includes values inherited from the daemon process. Where a runtime's receipt compares that environment as a whole, CCCC MAY name a changed launch `PATH` as `launch_path` and a changed `CCCC_CLI` value as `cccc_cli`, and then reports `launch_identity` only when something else in the launch changed as well. It can do so only from a split of the compared launch fingerprint that both receipts recorded: when either receipt's split is missing, incomplete or of a format CCCC does not recognize, or when no part of it accounts for the difference, CCCC MUST report `launch_identity` instead, so `launch_identity` alone MAY still stand for either. The list is open, so consumers MUST ignore values they do not know, and it MAY be empty. A different runtime or transport is reported alone, because the remaining fields do not compare across them. The projection stays until New session or the next replacement; a successor of a session that never received a prompt keeps it unchanged. First start, New session, disabled resume, and a saved session whose receipt records that it never received a prompt MUST NOT produce it. Once the launch that recorded it is attached, CCCC SHOULD append one `system.notify` to the Group ledger with `kind: "info"`, `to: ["user"]`, `im_visibility: "public"` and `context: {kind: "runtime_session_replaced", member, replaced_at, reasons}`. That notice is best effort and is not repeated by later starts. It is addressed only to the user and MUST NOT be routed to Actor inboxes. It states that a saved conversation was not resumed, not that the conversation held work. The earlier provider session ID stays in the receipt and MUST NOT appear in the listing. This record does not change which conversation a start selects.
 - Managed runtime startup MAY synchronously enumerate the injected actor-scoped CCCC MCP tools before its provider session becomes ready. That catalog discovery MUST use `capability_state` with `view="mcp_catalog"` so it cannot wait on the same Group lifecycle lock held by `actor_start`; ordinary capability reads remain serialized normally.
-- OpenCode Actor delivery submits each delivery batch to its bound HTTP session without a delivery override. OpenCode chooses the mode; its acknowledgement identifies the accepted inbox item. Its native TUI is a view of that owned backend. For Codex, Claude, Grok, and Kilo Actors, CCCC MUST hand an incoming Actor delivery to the writable native TUI as soon as that terminal is ready. CCCC MUST NOT inspect provider busy state to choose `steer` versus `queue`, and MUST NOT hold the delivery until the current turn settles. The receiving Runtime owns that policy according to its own configuration. For these terminal-written runtimes, `runtime.delivery=accepted` means the canonical input and submit sequence were written successfully to the Runtime terminal; it does not claim that the provider completed or semantically accepted the work. For the first delivery through each Kilo viewer, including after reattachment, CCCC checks for an empty, focused native chat input before writing. The displayed editor can belong to a different session if the user navigated away. The bound session must then report a native user message whose stored text equals the submitted text apart from outer whitespace and line-ending normalization. This receipt confirms delivery even if a later submit key failed. If bytes may have reached the viewer, CCCC waits up to five seconds after the write returns for this receipt. An unconfirmed result is ambiguous and requires an explicit retry. Structured protocols remain authoritative for session identity, lifecycle, progress, completion, cancellation, and Voice Analyst delegation.
-- OpenCode-backed Chet MUST send all its inputs to the bound HTTP session and MUST NOT fall back to typing into the visible TUI, whose selected chat may have changed. Private Chet text is submitted without a delivery override, as an Actor delivery is. The host retains private text when queued work, exclusive admission or execution, or inbox capacity prevents direct submission. Group inputs and Actor-result notifications use the host FIFO with explicit queue delivery, each with its own correlation and turn. A Group input is not handed over while private Chet text admitted by this owner, or found in the inbox of a resumed session, is unconsumed. Its deadline is 600 seconds after its source `chat.message` time, and whether such text held it back is decided once, at that deadline: if so, it is never submitted, and the Web owner settles it through `chet_group_wait_expired`; otherwise it keeps its place, and text admitted later MUST NOT expire it. Waiting behind a running turn does not count as being held back. Once a Group input is in the host queue, later user input queues after it, unless a Group input is admitted or running, in which case user input goes before the next waiting Group input. Queue acceptance is not provider completion. An admission that loses the OpenCode connection invalidates the owner, and Chet inputs already waiting for that owner are not started; uncertain input is never replayed. This policy does not remove the native terminal or change Realtime Voice delegation admission or other runtimes.
-- In assistant mode, Realtime Voice owns the intent decision to create a Voice Analyst delegation; it does not own provider scheduling. For a Runtime with a native terminal or verified steering surface, once `delegation.created` exists, CCCC MUST immediately hand the exact correlated input to the managed Runtime and MUST NOT hide it in a server-side wait-for-idle queue. An active Runtime with a verified exact-turn steer operation MAY receive the input through that operation; otherwise CCCC MUST write the exact payload and submit sequence to the same verified native terminal session, after which the Runtime owns the steer-versus-queue decision. CCCC MUST register correlation before the write, project whichever authoritative turn consumes it, and report success only after the Runtime control operation or complete terminal submit sequence was accepted. A missing, closed, or rejecting Runtime input path MUST return an explicit delivery error; busy state alone MUST NOT drop, delay, merge, or reject the delegation.
-- Voice instructions MUST ask for a concise, self-contained handoff preserving confirmed targets, outcomes, explicit limits, uncertainty and latest corrections. A missing essential reference calls for a focused clarification; a clear request needs no cosmetic rewrite. The browser's explicit `provider_event` frame MAY attach `context: {messages: [{role: "user" | "assistant", text: string, incomplete?: boolean}], truncated?: boolean}`. This is an immutable excerpt from the same audio call, bounded to 12 nonempty messages and 8,192 total UTF-8 text bytes, independent of the provider request's existing limit. Unknown fields/roles and oversized or malformed context MUST be rejected before Analyst admission, with a negative Grok tool receipt when applicable; private text MUST NOT enter diagnostics. The browser retains bounded recent snapshots so late ASR changes do not alter a pending delegation's repeated frame. Context is quoted evidence for understanding that request, never extra tasks, a tool grant, a selected Group, or user authorization from assistant/Actor speech. CCCC MUST preserve the provider request and its identity, apply existing call-generation fencing, admission, steering, queuing and cancellation, and retain server-owned host application context. Transcript updates alone MUST NOT start work. Mark clipped history and drafts; the Analyst MUST preserve relevant user constraints and ask when missing essential intent changes the work. Neither a new model call nor a second task system is implied. Persona ignores the entire frame before parsing context.
+- OpenCode Actor delivery submits each delivery batch to its bound HTTP session without a delivery override. OpenCode chooses the mode; its acknowledgement identifies the accepted inbox item. Its native TUI is a view of that owned backend. For Codex, Claude, and Kilo Actors, CCCC MUST hand an incoming Actor delivery to the writable native TUI as soon as that terminal is ready. CCCC MUST NOT inspect provider busy state to choose `steer` versus `queue`, and MUST NOT hold the delivery until the current turn settles. The receiving Runtime owns that policy according to its own configuration. For these terminal-written runtimes, `runtime.delivery=accepted` means the canonical input and submit sequence were written successfully to the Runtime terminal; it does not claim that the provider completed or semantically accepted the work. For the first delivery through each Kilo viewer, including after reattachment, CCCC checks for an empty, focused native chat input before writing. The displayed editor can belong to a different session if the user navigated away. The bound session must then report a native user message whose stored text equals the submitted text apart from outer whitespace and line-ending normalization. This receipt confirms delivery even if a later submit key failed. If bytes may have reached the viewer, CCCC waits up to five seconds after the write returns for this receipt. An unconfirmed result is ambiguous and requires an explicit retry. Structured protocols remain authoritative for session identity, lifecycle, progress, completion, cancellation, and Voice Analyst delegation.
+- OpenCode-backed Chet MUST send all its inputs to the bound HTTP session and MUST NOT fall back to typing into the visible TUI, whose selected chat may have changed. Private Chet text is submitted without a delivery override, as an Actor delivery is. The host retains private text when queued work, exclusive admission or execution, or inbox capacity prevents direct submission. Group inputs and Actor-result notifications use the host FIFO with explicit queue delivery, each with its own correlation and turn. A Group input is not handed over while private Chet text admitted by this owner, or found in the inbox of a resumed session, is unconsumed. Its deadline is 600 seconds after its source `chat.message` time, and whether such text held it back is decided once, at that deadline: if so, it is never submitted, and the current holder of the wait (Web before admission, the Chet session owner once queued) settles it through `chet_group_wait_expired`; otherwise it keeps its place, and text admitted later MUST NOT expire it. Waiting behind a running turn does not count as being held back. Once a Group input is in the host queue, later user input queues after it, unless a Group input is admitted or running, in which case user input goes before the next waiting Group input. Queue acceptance is not provider completion. An admission that loses the OpenCode connection invalidates the owner, and Chet inputs already waiting for that owner are not started; uncertain input is never replayed. This policy does not remove the native terminal or change Realtime Voice delegation admission or other runtimes.
+- In assistant mode, Realtime Voice signals the intent to hand off a request. The receiving Runtime owns its scheduling. An assistant call with a selected target first verifies the completed user turn and its destination as described below. An assistant call without a selected target takes its input from the provider delegation when it arrives. For a Runtime with a native terminal or verified steering surface, once the input is eligible, CCCC MUST immediately hand the exact correlated input to the managed Runtime and MUST NOT hide it in a server-side wait-for-idle queue. An active Runtime with a verified exact-turn steer operation MAY receive the input through that operation; otherwise CCCC MUST write the exact payload and submit sequence to the same verified native terminal session, after which the Runtime owns the steer-versus-queue decision. CCCC MUST register correlation before the write, project whichever authoritative turn consumes it, and report success only after the Runtime control operation or complete terminal submit sequence was accepted. A missing, closed, or rejecting Runtime input path MUST return an explicit delivery error; busy state alone MUST NOT drop, delay, merge, or reject the delegation.
+- For an assistant call without a selected target, voice instructions MUST ask for a concise, self-contained handoff preserving confirmed targets, outcomes, explicit limits, uncertainty and latest corrections. A missing essential reference calls for a focused clarification; a clear request needs no cosmetic rewrite. The browser's explicit `provider_event` frame MAY attach `context: {messages: [{role: "user" | "assistant", text: string, incomplete?: boolean}], truncated?: boolean}`. This is an immutable excerpt from the same audio call, bounded to 12 nonempty messages and 8,192 total UTF-8 text bytes, independent of the provider request's existing limit. Unknown fields/roles and oversized or malformed context MUST be rejected before Analyst admission, with a negative Grok tool receipt when applicable; private text MUST NOT enter diagnostics. The browser retains bounded recent snapshots so late ASR changes do not alter a pending delegation's repeated frame. Context is quoted evidence for understanding that request, never extra tasks, a tool grant, a selected Group, or user authorization from assistant/Actor speech. CCCC MUST preserve the provider request and its identity, apply existing call-generation fencing, admission, steering, queuing and cancellation, and retain server-owned host application context. Transcript updates alone MUST NOT start work. Mark clipped history and drafts; the Analyst MUST preserve relevant user constraints and ask when missing essential intent changes the work. Neither a new model call nor a second task system is implied. Persona ignores the entire frame before parsing context.
 - The Web Voice start contract MAY carry optional immutable `application_context` with a validated 1–128-byte ASCII identifier and nonempty UTF-8 instructions up to 24 KiB (24,576 bytes) in both assistant and persona modes. This is a local input size limit, not a provider token budget. CCCC MUST reject oversized instructions without truncating them and MUST preserve accepted text exactly; provider limits still apply. In assistant mode, CCCC MUST include it in Realtime startup instructions and each Voice delegation delivered to the Analyst, without changing the provider delegation ID or at-most-once admission. Start idempotence MUST include the entire validated context, including mode; changed context MUST NOT reuse an active call. Context MUST NOT be interpreted as authentication, a selected Group, or a tool grant, and MUST NOT implicitly reset the persistent Analyst. Embedded assistant expression (language, length, tone, and user-facing attribution labels) MUST follow the host instructions without appending global expression preferences. Assistant calls, including embedded calls, retain provider automatic acknowledgement filler and client delegation. A brief receipt acknowledges hearing the request without waiting for Analyst completion; it MUST NOT claim execution succeeded. Host expression policy governs wording and avoids repeated receipt narration. Omission preserves global Voice behavior. Arbitrary context text MUST NOT appear in startup diagnostics.
-- Antigravity ACP Voice Analyst shares the Actor adapter, has no terminal, and MAY hold up to 32 inputs in an explicit FIFO because official ACP does not accept concurrent session/prompt calls. Its empty persisted command MUST resolve to the Actor default `agy --dangerously-skip-permissions`, which starts `agy acp` with that flag and automatically selects only a one-time allow option for any remaining permission request. After both new and resumed sessions CCCC sets the session mode to `default`, because agy rejects an ACP `yolo` mode. The Analyst and Secretary use agy's default sign-in and conversation store with the same session worker mode. CCCC MUST use the Analyst's launch environment without adding `GEMINI_HOME`. A saved identity that no longer matches after removal of the earlier injected value starts a new session with `analyst_configuration_started_new_session`. Explicit custom commands and linked Profile commands MUST retain their configured permission policy. Web MUST display the same default without materializing it into saved settings. Admission MUST distinguish host queue acceptance (`Queued`, event `analyst_queued`) from provider turn acceptance (`Started`). Each input keeps its correlation and completion association; no merge, eviction, auto-replay after an uncertain outcome, or terminal fallback is permitted. Cancellation MUST remain available before the first provider admission receipt, correlate with that exact pending input in the protocol command loop, and cancel both current and queued inputs. Confirmed cancellation retains the warm session; failure to settle uses the existing bounded invalidation/stop path. A terminal outcome without a provider receipt MUST use a distinct host-generated turn_id per input, shared by both Web consumers for idempotent notification persistence. Stop/reset retires the queue. Actor stop/restart and daemon shutdown MUST also interrupt pending ACP admission waits without automatically replaying the unconfirmed batch. Settings replacement and rollback MUST resume only a genuinely resumable session; execution surface alone does not imply materialization. Disconnect or admission failure MUST expose an unconfirmed/failed outcome. Read-only status reports `structured`, `queued_inputs`, `permissions`, bounded `progress` and `last_error`; it MUST NOT start work. Terminal failure MUST retain a bounded diagnostic message (at most 4096 UTF-8 bytes, no raw RPC envelope), including pre-admission rejection, in the warm Analyst snapshot outside a call. The structured console MUST label partial output as incomplete. The next task or successful/cancelled terminal outcome clears this error. The generation-bound interactive control endpoint accepts manual input, a one-time permission answer. Auggie, Copilot, Devin, Kimi Code, Kiro, Hermes and Droid ACP and Pi RPC use this same host FIFO, cancellation and unconfirmed-delivery boundary, without a native terminal. Existing native Runtime admission remains unchanged. The structured Web console MUST publish same-generation authoritative read/control snapshots to its call controller. Cancellation availability MUST cover executing, queued and pending-admission manual inputs, including the interval after a previous turn completes but before the next provider receipt. A terminal event for the previous turn MUST NOT hide cancellation for remaining work.
+- Antigravity ACP Voice Analyst shares the Actor adapter, has no terminal, and MAY hold up to 32 inputs in an explicit FIFO because official ACP does not accept concurrent session/prompt calls. Its empty persisted command MUST resolve to the Actor default `agy --dangerously-skip-permissions`, which starts `agy acp` with that flag and automatically selects only a one-time allow option for any remaining permission request. After both new and resumed sessions CCCC sets the session mode to `default`, because agy rejects an ACP `yolo` mode. The Analyst and Secretary use agy's default sign-in and conversation store with the same session worker mode. CCCC MUST use the Analyst's launch environment without adding `GEMINI_HOME`. A saved identity that no longer matches after removal of the earlier injected value starts a new session with `analyst_configuration_started_new_session`. Explicit custom commands and linked Profile commands MUST retain their configured permission policy. Web MUST display the same default without materializing it into saved settings. Admission MUST distinguish host queue acceptance (`Queued`, event `analyst_queued`) from provider turn acceptance (`Started`). Each input keeps its correlation and completion association; no merge, eviction, auto-replay after an uncertain outcome, or terminal fallback is permitted. Cancellation MUST remain available before the first provider admission receipt, correlate with that exact pending input in the protocol command loop, and cancel both current and queued inputs. Confirmed cancellation retains the warm session; failure to settle uses the existing bounded invalidation/stop path. A terminal outcome without a provider receipt MUST use a distinct host-generated turn_id per input, shared by both Web consumers for idempotent notification persistence. Stop/reset retires the queue. Actor stop/restart and daemon shutdown MUST also interrupt pending ACP admission waits without automatically replaying the unconfirmed batch. Settings replacement and rollback MUST resume only a genuinely resumable session; execution surface alone does not imply materialization. Disconnect or admission failure MUST expose an unconfirmed/failed outcome. Read-only status reports `structured`, `queued_inputs`, `permissions`, bounded `progress` and `last_error`; it MUST NOT start work. Terminal failure MUST retain a bounded diagnostic message (at most 4096 UTF-8 bytes, no raw RPC envelope), including pre-admission rejection, in the warm Analyst snapshot outside a call. The structured console MUST label partial output as incomplete. The next task or successful/cancelled terminal outcome clears this error. The generation-bound interactive control endpoint accepts manual input, a one-time permission answer. Auggie, Copilot, Devin, Kimi Code, Kiro and Droid ACP and Pi RPC use this same host FIFO, cancellation and unconfirmed-delivery boundary without a native terminal. Hermes uses the same host queue for Chet with a writable native terminal and the Gateway admission rules above. Existing native Runtime admission remains unchanged. The structured Web console MUST publish same-generation authoritative read/control snapshots to its call controller. Cancellation availability MUST cover executing, queued and pending-admission manual inputs, including the interval after a previous turn completes but before the next provider receipt. A terminal event for the previous turn MUST NOT hide cancellation for remaining work.
 - Pure ACP Analyst manual investigations use the existing generation-bound control endpoint with `action="input"`, a stable `input_id`, complete `text` and optional nullable `call_generation`. Omitted/null call identity is standalone; CCCC MUST NOT infer it from an active microphone session. An explicit identity MUST match the attached assistant call and that exact Analyst generation, otherwise admission fails without changing the draft or starting work. Retries preserve both input ID and original call scope; reusing an ID with changed content/scope MUST fail. Admission remains the existing FIFO and at-most-once lifecycle, distinct from provider acceptance. The Web snapshot includes `manual_tasks` (`id`, `text`, nullable `call_generation`, `status`, `result`, `error`) and nullable `manual_task_id` identifying its current/last manual output; these are read-only, generation-local console projections, not a persistent chat or another scheduler. Keep all unsettled tasks and final results awaiting the original call's output; retain at most eight settled disposable rows, with a 64-record total bound that rejects new input rather than discarding unsettled or awaiting-output work. Eviction MUST NOT erase lifecycle deduplication or permit replay. An explicit call-bound investigation receives the call's immutable host context. Only its settled outcome returns through `session.context.append`, with a bounded task label, authoritative final and non-execution instructions; it MUST NOT invent a provider delegation identity. Failed/cancelled work MUST NOT return partial output as a successful answer. Completed rows and failures remain visible outside a call. Call retirement prevents queued/late outcomes from entering a replacement call, while the warm Analyst may finish independent work. Independent native-TUI tasks remain Terminal-originated and are not newly opted into automatic voice projection. Persona calls neither admit call-bound investigations nor consume their results. Context submission does not prove speech; no automatic retry of uncertain task execution or context delivery is added.
 - The browser MUST publish the same-generation call attachment state from the Voice control socket `ready` message before completing startup. The HTTP start response describes a not-yet-attached call; retaining that snapshot after socket attachment MUST NOT misclassify manual investigations as standalone. Socket readiness does not itself prove provider context acceptance or speech.
+- The Web control socket MAY close the attached call with code 1000 and reason
+  `call_stopped` after a host-side stop or `server_shutdown` on orderly Web
+  shutdown. The matching browser ends its local call and releases its media
+  on those reasons. Other disconnects retain the existing failure handling.
 - Embedded Voice `application_context.mode` MUST be `assistant` (default) or `persona`, inside the same strict, bounded context object. Omitted and explicit `assistant` modes are equivalent; unknown modes/fields MUST be rejected. Mode is immutable and participates in start-request identity. Persona MUST use only host instructions as the CCCC-supplied Realtime instructions, without assistant role/routing or user expression preferences. Persona MUST NOT resolve, launch, reuse, reset or subscribe to a Voice Analyst, execute provider delegations, consume or reserve notification sources/results, prepare notification output, or apply output receipts. Delegation input MUST be ignored before content parsing; diagnostics MUST NOT contain its payload. Existing Analyst work and notification state remain independent and available for later assistant calls. Call authorization/revocation, generation fencing, microphone lease, heartbeat and cleanup remain enforced. The call-start cue MUST defer opening behavior to host instructions. Persona requests omit quicksilver client-delegation configuration; upstream suppression is experimental and MUST NOT be claimed solely from omission or a successful SDP response. A provider rejection MUST NOT silently fall back to assistant mode. `readiness.supported_modes` advertises supported call modes; persona requires Realtime credentials, not Analyst availability. Call payloads include `mode` and nullable `analyst_generation`; the persona start payload has `analyst: null`, while the active endpoint MAY still report the independently managed global Analyst. These fields confer no additional caller permissions.
+- Interactive administrators MAY list Voice targets with
+  `GET /api/v1/codex_voice/targets`. The read uses daemon operation
+  `voice_relay_targets` and returns
+  `{groups:[{group_id,group_title,members:[{actor_id,name,runtime}]}]}`.
+  The roster includes active, running Groups with eligible local members.
+  It uses the same local launch predicate as voice relay delivery to members. The
+  delivery path confirms pickup separately from recording a message. Chet
+  is the separate global target. This snapshot confers no authority to
+  start a call or send. Reading it MUST NOT launch a process, open a voice
+  session or change settings.
+- `POST /api/v1/codex_voice/calls` accepts `transport`: `webrtc` (default, needs
+  `offer_sdp`) or `bridge` (MUST NOT carry `offer_sdp`). `call.transport` reports
+  it. With `bridge`, the Web process holds the provider's WebRTC connection over
+  ICE-TCP, `answer_sdp` is empty, and the browser also opens
+  `/api/v1/codex_voice/calls/{generation}/media`. Its access rules match
+  `/events`, it accepts one connection, and closing it ends the call.
+  - Binary frames are audio in both directions: 960 bytes, 20 ms of PCM16
+    little-endian mono at 24 kHz. Audio is live; frames are dropped when a side
+    falls behind. Provider audio continues through silence.
+  - Text frames are `oai-events` JSON, except types starting with `cccc.`.
+    The first frame is `{"type":"cccc.bridge_ready"}`, or
+    `{"type":"cccc.bridge_error","code"}` followed by close. The code is
+    `bridge_proxy_failed`, `bridge_connect_failed`, `bridge_timeout` or
+    `bridge_closed`. The state is kept until the browser connects, and provider
+    events that arrived earlier follow `bridge_ready` in order.
+  - The route is chosen again for each call: proxy environment variables, then the system
+    proxy, then direct. HTTP CONNECT and SOCKS5 are supported. A configured
+    proxy that fails MUST NOT be replaced by a direct connection.
+- The formal realtime entry starts one Codex call by sending `target` to
+  `POST /api/v1/codex_voice/calls`. The request identifies `{kind:"chet"}` or
+  `{kind:"member",group_id,actor_id}`. Selected targets require a current
+  interactive administrator. The request MUST NOT combine a target with
+  `application_context`. The former `relay_group_id` Web start and relay
+  call mode are retired. Chet and member calls both use `mode:"assistant"`.
+  Formal calls request `gpt-live-1.1-codex` with the formal handoff instructions.
+  The shared provider path for assistant calls without a target and Persona
+  retains its own `gpt-live-1-codex` request.
+  The start, active and `ready` projections include the host-confirmed
+  `target` (identity plus `name`, optional `group_title` and `runtime`) and
+  `target_revision`, initially 1. Persona omits these fields. A legacy
+  assistant start without a target uses its fixed Chet projection. Formal
+  calls acquire one protected recording lease and lazily attach the Analyst
+  on the first admitted Chet task. Attachment or detachment is reported
+  with `call_updated` and the complete call snapshot. Analyst unavailability
+  MUST NOT end the formal call. A start replay keeps the original principal,
+  initial selection and media offer. The call WebSocket belongs to that same
+  principal. Browsing to another Group does not change or end the call.
+- The Web picker sends `{type:"switch_target",target,request_id}` on the holding
+  socket. Only the picker can request a switch. On acceptance the host
+  publishes `target_switching` with verified display data. It waits at most
+  eight seconds for an observed quiet boundary and acknowledged prior
+  context. Each dispatch is one bounded `session.context.append` in a
+  `provider_command` tagged with the request ID. The browser forwards
+  `provider_turn` with `turn.created` or `turn.done` and the observed turn ID,
+  role and audio range. A `turn.done` with its own provider ID and `role:"user"`
+  may also carry its own final text as `turn.transcript`, at most 32 KiB in
+  UTF-8. The browser omits an oversized transcript and sets
+  `turn.transcript_oversize:true` instead. It preserves the ordered provider
+  frames on the holding control socket, including `provider_event` and the actual
+  appended range in `provider_receipt.context_ack`. Counters alone do not
+  prove provider acceptance. The browser holds same-kind context while a
+  dispatched switch awaits host confirmation. A `switch_not_sent` for the
+  dispatched request proves it was not forwarded when received within the
+  confirmation deadline. With a positive `pending` count in that receipt,
+  the host waits again for quiet and acknowledged context under the same
+  request ID and original eight-second dispatch deadline. A receipt with
+  no pending context or expiry while waiting yields `target_rejected` with
+  `target_switch_busy` and leaves the current target. If dispatch cannot be
+  ruled out and the confirmation cannot be placed within five seconds, the
+  call ends with `target_switch_unconfirmed`. A confirmed switch advances
+  the lease revision and emits `target_changed {call,request_id}` before
+  releasing held context. A same-target acknowledgement can settle its
+  own click without advancing the revision.
+- A client delegation signals that one user turn needs a handoff. The host
+  matches its `user_bidi_turn_id` to the same completed user turn with an
+  observed audio range wholly within one confirmed target interval. It waits
+  at most five seconds for the evidence, then rejects an unresolved origin.
+  Each provider delegation ID may be processed once per call. Only a
+  proposal taken for processing reserves its user turn ID. The confirmed
+  selection supplies the sole recipient.
+  The host submits the completed turn's final text, subject to the input
+  size and character limits. Missing, oversized, invalid or conflicting text
+  observed before the host prepares the submission yields `turn_text_unavailable`.
+  Once both the delegation and the completed turn are verified, the host
+  MUST NOT delay or reject the handoff because another turn might follow or
+  was observed nearby. Each separately delegated turn is eligible once.
+  The host MUST NOT join neighboring turns into a request or send a correction
+  or withdrawal as a new request without its own delegation. Later speech
+  cannot retract a request already sent.
+  Only a delegation can start a handoff. Delegation content and earlier
+  transcripts do not substitute for final text. A turn crossing a switch is
+  refused, and the switch notice and refusal share the crossed
+  `target_revision`. A proposal tied to a prior revision cannot be admitted
+  after a switch. Only a complete turn confirmed for Chet can enter the
+  formal Chet transcript. A user history update must also match the
+  completed provider turn's own final text.
+- The browser MAY attach the same bounded `context` excerpt as an assistant
+  call without a target when the confirmed target is Chet. The host validates
+  and may include the immutable excerpt as quoted background for Chet. The
+  excerpt is eligible only while the call has selected Chet exclusively and
+  the host has supplied no Group message content to the provider channel.
+  The host checks this again at Chet admission. It does not use the excerpt
+  for a member handoff or for source or recipient verification. A Chet handoff
+  contains the source note, the validated transcript and any eligible excerpt.
+- The daemon admits a member append under the current administrator's
+  protected call lease and Group permit. The immutable prepared admission
+  includes the call and target revisions, Group lifetime and scope, and
+  member creation identity. It verifies a running local recipient before
+  append, applies ordinary Runtime delivery, and never starts a stopped
+  Group or member. It marks the message `origin:"voice_relay"` and
+  `by:"user"`. The ledger stores the transcript as `text`. The actor delivery
+  envelope adds the source note before the transcript. The lease orders switch,
+  append and stop. An old target's
+  unrecorded proposal cannot migrate to the new target. Confirmed appends
+  and recovered receipts retain their original Group. A retry of an
+  uncertain write may only look up its exact original proposal and payload;
+  absence of a reliable lookup leaves the result unconfirmed.
+- The control socket publishes `relay_outcome` with concrete recipient
+  states `recorded`, `accepted`, `rejected` or `unconfirmed`, where
+  acceptance describes Chet task admission and recording describes a
+  durable member message. `asked` retains the checked transcript. A member receipt includes the original
+  `group_id`, `group_title` and recorded `event_id` when present.
+  `reply_received` includes the reply identity, source, topic and original
+  message link when there is a Group event. The topic draws from the transcript.
+  A terminal fact for work handed to Chet in this call uses the same event
+  with `chet_status: "failed" | "cancelled" | "not_started" | "completed_empty"`
+  where applicable. A Runtime's confirmed `interrupted` completion is reported
+  as `cancelled`. `not_started` requires a confirmed `NotStarted` history
+  fact. `completed_empty` requires a completed turn with no readable result.
+  An unknown outcome MUST NOT be projected as a terminal fact. The projection
+  does not expose reply text or Runtime diagnostics.
+  An ACP completion response with no stop reason, or an explicit
+  `unknown_execution` outcome, remains unconfirmed. The host retains any
+  confirmed admission receipt without appending a terminal result, announcing
+  failure or retrying that input. An explicit failure of an admitted prompt
+  remains a failure.
+  The host follows the recorded request and reply sources even when the
+  selected Group has changed.
+- If starting Chet fails before a formal request is admitted, the rejection
+  carries the recognized Chet startup category. The same failure updates
+  Chet's own startup status under the current Runtime identity. The relay
+  outcome contains only the safe code for the cause.
 - The existing Web Voice endpoints under `/api/v1/codex_voice` support an optional `provider: "codex" | "grok"`, defaulting to `codex`. The selected provider is immutable and MUST participate in Start idempotence alongside voice, client session ID, offer and application context. A call payload includes `provider`; switching foreground providers MUST NOT implicitly replace the independent global Voice Analyst. Codex requires `offer_sdp` and returns `answer_sdp`; Grok rejects a nonempty offer and returns an empty answer plus a transient `provider_connection` (`transport="websocket_pcm"`, URL, short-lived client secret, expiry and session configuration). Connection secrets MUST NOT appear in active status, persistence, diagnostics or the ledger. An identical accepted Start MAY return the same connection; expiry MUST require an explicit new call, never a hidden credential refresh or second provider session.
-- Grok Voice MUST consume the native Grok Build first-party subscription OAuth identity. Its short-lived authentication helper MAY issue only initialization and native auth-extension requests, never a model session or prompt. Native code owns refresh and its credential lock; CCCC MUST disable API-key fallback, isolate helper configuration/workspace, validate the returned token against that selected OAuth identity, and reap its owned process tree on failure or cancellation. The host exchanges OAuth for a short-lived Realtime client secret; only that secret reaches the browser. `GET /calls/active` MAY include `providers` with each provider's server-owned `voices`, `default_voice`, local `credentials_available` and `native_runtime_available`. These reads MUST NOT start a CLI, refresh credentials, mint a connection or consume provider work. Availability is local prerequisite evidence, not a provider-service health guarantee.
+- `GET /calls/active` MAY include `providers` with each provider's server-owned
+  `voices`, `default_voice`, `credentials_available`, `native_runtime_available`
+  and optional `unavailable_reason`. The reason is a stable error code and
+  takes precedence over the two prerequisite flags. These reads MUST NOT
+  start a CLI, refresh credentials, mint a connection or consume provider work.
+  Availability describes local prerequisites, without testing provider health.
+- The current Grok Build 2.0 integration leaves Grok Voice unavailable. The Web
+  catalog reports `unavailable_reason: "grok_voice_build_login_unsupported"`
+  and `credentials_available: false` for Grok Voice, independently of whether
+  the Grok Build executable is present. The Web Start endpoint MUST reject a
+  valid Grok Voice start with HTTP 503 and that code before opening the Analyst,
+  resolving a selected member, acquiring a call lease or requesting a provider
+  credential. This applies to assistant and Persona calls, including formal
+  calls with a selected target. Grok Build Actor and Analyst Runtime selection
+  are independent of the voice provider.
 - Grok's `response.function_call_arguments.done` is a distinct provider input protocol. Only `cccc_investigate` with the sole nonempty bounded `request` field is admitted; the function cannot select Group, scope or caller authority. CCCC MUST scope its internal delegation identity to the call generation while returning the exact raw `call_id` to Grok. The raw provider call ID has a 256-byte budget, independent of its host-owned call-generation namespace. The browser receives `cccc.delegation.receipt` only after host queue/admission or confirmed Runtime delivery (or an explicit rejection), then submits a matching `function_call_output`. A receipt acknowledges acceptance, never completion; its response demand MUST NOT depend on an unrelated context acknowledgement. Grok progress remains in the Analyst UI. Each successful final projection MUST produce one complete, call-fenced host report with its original tool-call IDs and `completed:true`, not partial text or a completion-only header. The host-only `_cccc_report_id` keeps different Analyst turns separate in the browser; it MUST NOT be sent as a provider protocol field. Manual console outcomes bound to a Grok call MUST carry their existing manual task ID through this same report path; they MUST NOT become generic context continuations. The Codex projection retains its native context envelope. Codex's client-delegation configuration and automatic acknowledgement filler above apply to Codex only; Grok uses this native function protocol, without simulated Codex receipts. Persona has no tools or Analyst on either provider.
 - Grok browser audio uses mono PCM16LE at 24 kHz, resampling the actual input-device rate. Audio streams directly between browser and provider, not through the CCCC ledger or daemon. Transcripts update the browser display; only an explicit delegation may carry the bounded recent excerpt above into the retained Analyst conversation. Existing shared microphone/speaker preferences, microphone lease, mute, authorization and call cleanup apply. Server VAD owns upstream interruption; the browser MUST immediately clear interrupted playback and reject late audio for that response. After `input_audio_buffer.speech_stopped`, the browser MUST retain the pending automatic response until `response.created`, rather than start a competing report or receipt response. Report delivery MUST recheck this gate after asynchronous source-policy preparation. If the automatic response does not start within 15 seconds, the call MUST fail explicitly and retain positively unsent source results; it MUST NOT wait forever, blindly replay work, or assume the provider is idle. A response that has already started is not subject to this start deadline. A generated `response.done` MUST NOT count as completed speech before local playback drains; cancelled output MUST NOT count. Host context commands are translated to actual Grok conversation items and acknowledged by their item IDs, not invented Codex append acknowledgements. Context delivery remains independent of speech completion. Each completed report MUST retain a distinct bounded speech demand in arrival order. The browser MUST wait for the current response and local playback to settle before submitting the next report, then request a response scoped to that complete report using per-response instructions that retain the session rules. Source-bearing reports still require current policy preflight just before submission. A conversational automatic response MUST NOT consume a queued report demand. Generic context and tool-receipt continuations may coalesce, but MUST keep their own acknowledgement prerequisites. A delayed `response.created` MUST NOT erase newer demand. An older missing acknowledgement MUST remain unconfirmed and eligible for the existing warning, but MUST NOT block independently ready speech; its later acknowledgement MUST NOT replay context or request duplicate speech. A user interruption does not replay the interrupted report or task and MUST NOT discard later queued reports. Stop retires the call-local queue; no new durable task system or uncertain-send retry is implied. Source-bearing output retains the existing policy preflight and positively-unsent reporting rules; uncertain sends MUST NOT be replayed. Correctable cumulative ASR replaces its draft instead of duplicating text. Foreground provider and each provider's speaking voice are browser preferences; input/output devices remain one shared browser preference set.
 - Codex Voice startup failures MUST distinguish configuration, Analyst startup, recording ownership and Realtime connection failures. The Web start response MUST retain a safe error category and diagnostic details (`stage`, total attempt `elapsed_ms`, and `http_status`/`os_error` when available). Packaged startup MUST emit these safe fields to stderr even without a tracing subscriber. Credentials, private paths, SDP, provider response bodies and arbitrary error chains MUST NOT appear in these diagnostics. Diagnostic classification MUST NOT add automatic provider retries, extend timeouts or discard a successfully started Analyst after Realtime failure.
+- A Voice start blocked by an active dictation lease reports
+  `codex_voice_dictation_busy` at the recording stage. The response contains the
+  existing safe diagnostic fields.
 - `calls/active` readiness reports `analyst_runtime_available` by a read-only check of the resolved Runtime Profile's program on its effective PATH; an explicit path must name an existing file. Antigravity ACP follows the same rule for `agy`. This check MUST NOT start the program, install anything, authenticate or infer sign-in state; availability does not prove valid provider credentials. Implementation note: the Antigravity launch resolves `agy` on the same PATH first, but a bare `agy` found only in the directory of the CCCC executable, which a launch puts first on PATH, still starts although readiness reports it missing. When agy refuses a session for a missing sign-in, Web gives `cccc setup --runtime antigravity --runtime-mode acp --login`, which runs `agy acp --login` in that terminal using agy's default sign-in store.
 - The read-only Web catalog `GET /api/v1/runtimes` MAY add
   `mode_availability: {default: boolean, acp: boolean}` for runtimes with two modes.
-  Antigravity (`agy`), Auggie, Copilot, Devin, Kimi Code, Kiro, Hermes and
+  Antigravity (`agy`), Auggie, Copilot, Devin, Grok Build, Kimi Code, Kiro, Hermes and
   Droid detect the same executable for both modes. Qoder
   detects `qoder` or `qodercli` in both modes. Vibe detects `vibe` for `default`
   and `vibe-acp` for `acp`. For Vibe, `available` and inclusion in the top-level
@@ -5454,8 +5974,8 @@ Notes:
   authenticate, start sessions or write provider state. Web MUST distinguish
   loading, failed or unknown detection from a negative result and provide an
   explicit read-only recheck. Profile editing remains independent of host installation.
-- Voice Analyst Runtime settings MUST NOT change while a Realtime Voice call is active. After the call stops, active or queued Analyst work MUST block an ordinary settings update rather than being discarded implicitly. An interactive administrator MAY explicitly confirm discarding that work as part of the same settings transaction; CCCC MUST then stop the old managed session before applying the replacement and MUST report whether unfinished work was discarded. Candidate-launch failure MUST restore the prior settings and Runtime, but MUST NOT claim that explicitly discarded work was recovered.
-- Web Voice requests share one lifecycle gate with Web Access Apply. While Voice is stopping or a Web restart is being prepared, Voice start, Analyst settings and reset requests MUST fail with 409 `codex_voice_restarting` (`retryable: true`). While cleanup of earlier Voice resources is unconfirmed (the call, the Analyst, or process groups recorded by an earlier Web host), they MUST fail with 503 `codex_voice_recovery_pending`: `retryable: true` when starting Voice again retries that cleanup, and `retryable: false` when a reset or replacement had begun and its outcome is unconfirmed, so the client checks Voice status first. Apply MUST stop the active Voice call and Analyst before it requests a Web restart. If that cleanup is unconfirmed, Apply returns the same error, the current Web keeps serving and the saved binding does not take effect.
+- Voice Analyst Runtime settings MUST NOT change while a Realtime Voice call is active. After the call stops, active or queued Analyst work MUST block an ordinary settings update rather than being discarded implicitly. An interactive administrator MAY explicitly confirm discarding that work as part of the same settings transaction; CCCC MUST then stop the old managed session before applying the replacement and MUST report whether unfinished work was discarded. If a settings change fails during launch, CCCC MUST restore the prior settings and attempt to restore the prior Runtime unless its linked Profile has changed or cannot be verified. It MUST NOT claim that explicitly discarded work was recovered. An explicit Restart has no prior settings to restore and MUST NOT automatically retry the failed launch.
+- Web Voice requests share one lifecycle gate with Web Access Apply. While Voice is stopping or a Web restart is being prepared, Voice start, Analyst settings and reset requests MUST fail with 409 `codex_voice_restarting` (`retryable: true`). While cleanup of earlier Voice resources is unconfirmed (the call, the Analyst, or process groups recorded by an earlier Web host), they MUST fail with 503 `codex_voice_recovery_pending`: `retryable: true` when starting Voice again retries that cleanup, and `retryable: false` when a reset or replacement had begun and its outcome is unconfirmed, so the client checks Voice status first. Apply MUST stop the active Voice call and detach its Chet viewer before it requests a Web restart. If that cleanup is unconfirmed, Apply returns the same error, the current Web keeps serving and the saved binding does not take effect.
 - Claude transcript entries MUST use the provider `promptId` as the durable provider-turn identity and MUST NOT infer identity from the Agent View summary headline. A human prompt observed before control acceptance is an external turn. Because the authenticated `reply` response does not expose that `promptId`, CCCC MAY return a stable local turn receipt as soon as the control request is accepted, but Voice ownership, progress, and results become authoritative only when the next transcript user record exactly matches the one pending controlled prompt and supplies its provider identifier. A competing prompt plus successful control acceptance is ambiguous and MUST invalidate the managed session rather than replaying the delivery. A controlled request that never starts, or settles without exposing the matching transcript, MUST fail within bounded post-acceptance or post-settlement intervals; active provider work MUST NOT expire solely because its turn is long. `turn_duration`, the provider interruption marker, and an explicit failure record are terminal authority. The state file and selected transcript file identity MUST be revalidated while following the session. An active transcript MAY relocate inside the configured Claude project store only after the old path disappears, a unique same-session file is found, and its entire consumed byte prefix matches the observer’s retained SHA-256 digest. The reader MUST preserve its byte offset and partial record without replaying history. A missing or incomplete relocation destination MUST settle within a bounded 10-second grace period; sustained loss, consumed-history mismatch, ambiguous candidates, same-path replacement, truncation of the active file, or malformed tail records MUST invalidate the session. Relocation alone MUST NOT stop or recreate the provider session.
 - A managed-runtime native-terminal delivery MUST wait for the TUI's advertised input mode before writing any payload; a PTY handle alone does not prove input readiness. Readiness waiting MUST be bounded and cancellable and MUST NOT inject a probe prompt, fall through on timeout, or wait for provider work to finish. Actor deliveries remain unaccepted on readiness failure; Voice native-input deliveries report an explicit error without writing the payload.
 - A Claude receipt MAY name an empty session that has never created a transcript. Before respawning it, CCCC MUST inspect the existing durable job metadata: only positive empty-input evidence with no transcript path, consumed transcript bytes, output, or token usage permits transcript-free recovery. An absent/null or numeric zero output-token counter does not indicate usage; nonzero or malformed counters MUST retain strict transcript validation. Unknown or materialized history MUST retain strict transcript validation, including a transcript written before Agent View publishes its path. This exception MUST preserve the exact provider session ID and MUST NOT replay old input or create a replacement conversation silently.
@@ -5492,19 +6012,22 @@ Notes:
 - If the linked profile includes `capability_defaults`, daemon applies baseline capability enables through capability control plane before launch.
 - Daemon also applies role defaults and the actor's `capability_autoload` before launch. These are durable desired capability bindings, so they remain applied when the subsequent runtime launch fails.
 - A daemon-launched runtime process MUST resolve an explicit existing attached scope from the actor default or group active scope. It MUST return `missing_project_root`, `scope_not_attached`, or `invalid_project_root` as applicable and MUST NOT fall back to the daemon working directory. An explicitly external structured executor may omit a local process only when its product capability and documentation say so.
-- Unmanaged native PTY Actors, including Antigravity in its default TUI mode, retain the shared best-effort input-mode wait and automatic submission path. Startup context MUST accompany the first task in one submission; starting an idle Actor MUST NOT submit a model prompt. For an already-onboarded `HOME` (`onboardingComplete: true` before launch), Antigravity delivery does not depend on terminal display text or a per-process Web confirmation; when the Actor's effective `HOME` has not completed first-run onboarding before launch, the conditional `runtime_startup_input` gate above holds automatic input until onboarding completes and the bordered chat input region is visible (or the user releases that Session generation explicitly). Native login/trust setup must be completed before delivery; paste mode alone does not prove that setup is complete. PTY handoff evidence is not a provider receipt. Custom terminal programs retain their separate preamble submission contract.
+- Unmanaged native PTY Actors, including Antigravity in its default TUI mode, retain the shared best-effort input-mode wait and automatic submission path. Startup context MUST accompany the first task in one submission. Starting an idle Actor MUST NOT submit a model prompt. The `runtime_startup_input` gate described above applies to every new Antigravity primary PTY, even after first-run onboarding. Native login and trust setup must be completed before delivery. Paste mode alone does not prove that setup is complete. PTY handoff evidence is not a provider receipt. Custom terminal programs retain their separate preamble submission contract.
 - Instruction-file notice. For each Actor it delivers to, the daemon keeps a content digest of every regular file named `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` or `.claude/CLAUDE.md` in the session's workspace and each directory above it, one record per Actor generation, session and canonical workspace. It records before launch for daemon-launched PTY and headless sessions; when a native session joins a Group; when a Web member's effective workspace changes; at daemon start for registered running sessions; and otherwise at the first delivery. After a recorded file changed, appeared or was removed, the next delivery that has room for it MUST carry one line asking the agent to check the current project instructions. A delivery that carries the message text names the changed paths (relative to the workspace when inside it); the Claude Monitor notice uses a short form, which names a single file with a short path and otherwise only gives the number of changed files. The line MUST NOT include file contents or claim an instruction precedence. A known local transport limit (the Claude Monitor budget, Codex's command-line limit) MUST NOT reject a message because of the line: where it does not fit, the delivery goes without it and the change stays pending. Providers' own input limits are outside this guarantee. A change counts as notified only when the delivery carrying it is accepted at that transport's existing confirmation point (PTY submission, headless, native or Web acceptance, a Dots or Grok claim after its outer state commit); a rejected, ambiguous or unconfirmed delivery leaves it pending, and history reads MUST NOT consume it. Acceptance does not prove the model read the line. For a local native Actor, the session identity is the local source and its registration revision. When a delivery carrying the notice is accepted, the daemon uses the file states observed for that notice to advance other workspace records for the same Group, Actor generation and registration. It advances only the reported paths those workspaces would check, without rereading the other workspaces. A target that is not a regular file counts as absent and is skipped once identified as such, before it is opened. If a candidate regular file cannot be read for another reason, that delivery carries no line and the record does not advance. Records live in daemon memory, so a daemon restart clears them and changes made while the daemon was stopped are not reported. A Web member is tracked per member and workspace; a new provider conversation does not reset its record.
 - Team-rules notice. When a committed `context_sync` changes the coordination brief's `constraints` (using the values before and after the batch, with an absent list treated as empty), the daemon advances that Group's rules generation in memory, before it appends the `context.sync` event, so a failed append does not hide a committed change. Writing the same list again does not advance the generation. For local native sessions it records the generation a session starts with where it records the instruction-file baseline (when the session joins a Group, when its receiver attaches, at daemon start) and otherwise at the first delivery; a change made before that record is not reported. One record is kept per Group and Actor, for one local native registration at a time: a new local registration revision or a recreated Actor starts its own record, while a change of working directory within the same registration keeps it. After a later change, the next delivery to that session that has room for it MUST carry one line saying that the team rules changed and pointing to `cccc_coordination` with `action` `get` and that Group's `group_id`; the line MUST NOT quote the rules. It follows any instruction-file line the delivery already carries. It MUST NOT displace that line, and in a Claude Monitor notice it MUST NOT turn a message that arrives whole into a preview; where it does not fit, the change stays pending. It counts as notified only when the delivery carrying it is accepted, as for the instruction-file line, and acceptance does not prove the model read it. Remote native sessions and other transports do not carry it yet. Generations and records live in daemon memory: a daemon restart clears them, and a change not yet notified before the restart is not reported.
 - For a native Copilot PTY launched directly with `copilot`, CCCC MUST supply a process-scoped `--additional-mcp-config` for its own `cccc` server after any user-provided settings and before the argument separator. The entry MUST carry the launch's CCCC Home, Group and Actor identity without copying other Actor environment values into the command line. This launch path MUST leave the user's Copilot MCP registration and saved launch command unchanged. Copilot CLI 1.0.115 merges different server names and uses the last configuration for a repeated name. Wrapper commands supply their own setup. Explicit `cccc setup --runtime copilot` MAY register a user-level server for sessions started outside CCCC.
 - Antigravity TUI Actor startup and native CLI setup MUST use native `agy mcp add` and verify the effective CCCC MCP configuration before launch. A conflicting project `.agents/mcp_config.json` entry or malformed configuration MUST fail without being overwritten. Global setup MUST preserve unrelated servers and serialize updates across instances. Its `cccc mcp` entry MUST resolve via the owning Actor launcher on PATH and inherit instance/Actor identity rather than pinning it in shared configuration. The complete startup prompt remains attached to the first task; a bounded, cancellable settling interval before the first payload addresses the observed early paste-mode initialization window. Later deliveries MAY include a conditional bootstrap reminder. Neither pacing nor that reminder changes PTY handoff evidence into a provider receipt.
-- Antigravity native PTY launch MUST pass session-only `--settings '{"showFeedbackSurvey":false}'` when the launch executable basename is `agy` (covering both default and persisted commands) and arguments before `--` do not already include `--settings` or `--settings=`, targeting the verified AGY CLI baseline (`1.5.17`) so its periodic rating overlay does not consume terminal input. CCCC itself MUST NOT create or modify `~/.gemini/antigravity-cli/settings.json` or `~/.gemini/antigravity-cli/cache/onboarding.json` as part of startup preparation or `cccc setup --runtime antigravity`. agy manages its own settings and onboarding files during launch and native sign-in. Because AGY evaluates repeated `--settings` flags last-wins, commands that already pass `--settings` or `--settings=` — as well as non-`agy` wrapper executables — MUST be left unchanged and documented as such. It does not add a UI-text readiness detector, a survey-dismissal keystroke, or automatic replay of accepted input.
+- Antigravity native PTY launch MUST pass session-only `--settings '{"showFeedbackSurvey":false}'` when the launch executable basename is `agy` (covering both default and persisted commands) and arguments before `--` do not already include `--settings` or `--settings=`, targeting the verified AGY CLI baseline (`1.5.17`) so its periodic rating overlay does not consume terminal input. CCCC itself MUST NOT create or modify `~/.gemini/antigravity-cli/settings.json` or `~/.gemini/antigravity-cli/cache/onboarding.json` as part of startup preparation or `cccc setup --runtime antigravity`. agy manages its own settings and onboarding files during launch and native sign-in. Because AGY evaluates repeated `--settings` flags last-wins, commands that already pass `--settings` or `--settings=` — as well as non-`agy` wrapper executables — MUST be left unchanged and documented as such. Survey suppression is independent of the startup input gate. CCCC does not send a keystroke to dismiss the survey or automatically replay accepted input.
 - The `kimi` runtime in default mode targets the current Kimi Code native TUI. Native Actor startup and CLI setup MUST share MCP configuration at `KIMI_CODE_HOME/mcp.json` (defaulting to the user's `.kimi-code/mcp.json`), preserve unrelated servers, and reject malformed documents without overwriting them. A project `.kimi-code/mcp.json` entry for `cccc` takes precedence; a conflicting project entry MUST fail setup without modification, unless it is the user-level configuration file itself. CCCC MUST NOT infer the active client from legacy directories or invoke the removed `kimi mcp add` command. MCP setup MUST NOT write provider trust records. Native input-mode signals do not establish first-use initialization readiness; users must finish startup dialogs before PTY delivery. Kimi's explicit session arguments are preserved, but CCCC does not claim managed session-ID capture or automatic resume for the native TUI mode. Explicit ACP mode uses the separate controlled receipt and session MCP contract above.
 - A `deepseek` actor has no native terminal surface and MUST use CCCC's structured ACP surface. `cccc setup --runtime deepseek` installs the pinned Harness in `CCCC_HOME/runtimes/deepseek/<release>`. Member startup checks this installation and MUST return `setup_required` if it needs installation or repair. The download runs outside Group operations. Setup MUST NOT modify the user's `DSH_HOME`, home-level npm project, or attached project.
 - The managed DeepSeek installation MUST pin the official `@deepseek-ai/dsh` launcher and its Harness dependencies to the release declared in `crates/cccc-contracts/src/deepseek.rs`. The daemon starts the shipped ACP profile, passes the member-bound stdio CCCC MCP server in `session/new`, and isolates each member’s Harness home from other members and from previous-format session histories. Every new launch uses the pinned ACP profile’s native tools under its configured workspace permissions, including when an existing member restarts. A member kept running through an update continues with the tools of its live process.
 - DeepSeek connection settings MUST use the existing Actor/Profile private environment: `DEEPSEEK_API_KEY` for the credential, `DEEPSEEK_BASE_URL` for the API base URL, and `DEEPSEEK_MODEL` for the provider model ID. Each launch MUST resolve its own trimmed model ID, falling back to `DEEPSEEK_DEFAULT_MODEL` for a missing or blank value. A member’s configured model and credentials MUST stay local to its launch. The default DeepSeek service uses its native Messages transport. Existing custom gateway settings use streaming Chat Completions with tool calls. Private values MUST remain write-only through the Web API; an unchanged blank field MUST NOT overwrite a saved value. Connection changes take effect on the next explicit launch/restart.
 - For a DeepSeek API base URL with a literal loopback host, the managed Node process MUST bypass the system proxy for that host, preserving its other effective `NO_PROXY` exclusions; non-loopback hosts retain the configured proxy behavior. Failed-turn provider diagnostics MUST replace occurrences of the private environment values actually passed to that process, including an inherited `DEEPSEEK_API_KEY`, before they enter the headless journal or delivery ledger. Changes to saved settings MUST NOT change which values are redacted for an already running process.
-- The managed Harness MUST use `groups/<group_id>/state/deepseek/<actor_id>/harness/sessions` under the active `CCCC_HOME`; a custom launcher retains the sibling `sessions` directory. The child receives its session directory as `CCCC_DEEPSEEK_SESSION_ROOT`. A provider turn MUST reach a successful terminal response before its source cursor advances. The shared bounded timeout is a silence window: it restarts after each validated ACP `session/update` is recorded and after each `session/request_permission` is answered and recorded, so the turn times out when neither is recorded within that window. Timeout cancellation MUST be durably projected as a failed turn, or the unconfirmed supervisor MUST be stopped. When a failed provider turn uses up the delivery worker's bounded retry budget, its final delivery outcome MUST be recorded as `failed` with `retryable=false`, keeping its reason, so a later Actor start, Group resume or daemon restart does not run it again. Output and failed-terminal idempotency keys MUST include the provider-attempt identity so a retry cannot be hidden by partial output from an earlier failed attempt; the successful terminal remains idempotent by source event. Crash recovery MUST query that durable per-source completion marker directly (or through its persistent index) and MUST NOT stop recognizing completed turns merely because the append-only headless event log crossed a size or line-count threshold. A permanent credential or context-window failure MUST persist a manual-restart gate before automatic delivery can run again. The gate MUST be bound to both the actor creation identity and the failed provider launch generation, MUST survive daemon restart, and MUST be cleared only after a lifecycle start/restart operation successfully initializes a replacement provider process; daemon restore and message-triggered auto-wake MUST NOT clear it. A late failure from a replaced generation MUST NOT close the replacement actor's gate.
-- Both managed provider routes MUST set the output budget to the shared `DEEPSEEK_MAX_OUTPUT_TOKENS` contract value (currently 65,536), preserving input/tool headroom instead of inheriting the upstream 256k output reservation. Credential absence, recognizable provider authentication rejection (including `Invalid token`, invalid API key, `Authentication Fails`, and a turn failure whose message is `Unauthorized`), and provider context-window overflow are permanent for the current runtime session: they MUST be normalized to stable, secret-free failed-turn errors and MUST stop automatic retries until a lifecycle start/restart successfully initializes the actor again. A rejected credential MUST use `credential_rejected`, distinct from the missing-key `credential_unavailable` error.
+- The managed Harness MUST use `groups/<group_id>/state/deepseek/<actor_id>/harness/sessions` under the active `CCCC_HOME`; a custom launcher retains the sibling `sessions` directory. The child receives its session directory as `CCCC_DEEPSEEK_SESSION_ROOT`. A DeepSeek member follows the optional-ACP delivery rule above, with one prompt at a time and a new provider session for each launch. For the pinned Harness release, a `-32603` error whose message starts with `Internal error: turn failed:` answers an admitted turn that failed: the delivery is accepted and the turn projects `headless.turn.failed`. Only the pinned release's `-32602` response `Invalid params: a prompt is already in flight for this session` leaves the message for later automatic delivery; busy wording elsewhere in an error MUST NOT. Any other error before admission, including the pinned release's `prompt was not queued:` and any error from a custom launcher, leaves the admission unconfirmed, as for other optional-ACP members. Permission requests from the Harness MUST be rejected.
+- The Harness reports a model step only when the step completes, so a long generation sends no ACP update while it runs. A DeepSeek turn MUST be cancelled after 60 minutes without progress. The bound starts when the prompt is written and restarts on each validated `session/update` that carries message or thought text, a tool call with an ID, or a plan, and on each permission request answered while no cancellation is in progress. The bound is a fallback, not a promise that any generation finishes; until it ends, the member shows as working. The cancellation is recorded with the turn once the prompt was admitted, otherwise in the Actor control execution record, and the message is not delivered again. If the cancellation is not confirmed, the provider process generation MUST be stopped. Turn records MUST be bound to the provider process generation, turn and stream: two provider processes may assign the same session and request IDs, output from a replaced process MUST NOT be attributed to a later message, and a later attempt keeps its own output even if an earlier one produced partial output. The Harness can also start work by itself when a background command finishes. While no prompt is in flight, its committed message text MUST be recorded as the member's own output without a source message, keyed by the provider message ID within the process generation. It MUST NOT open a turn, start or extend the silence bound, or change admission, reply, working or pending state, and its tool activity is not recorded. Harness updates carry no prompt identity, so output it produces while a CCCC prompt is waiting is recorded with that prompt's turn and can count as its admission. CCCC MUST NOT infer ownership from timing, wording or output order.
+- A DeepSeek turn binds its source event to one recipient and that recipient's Actor creation identity. It MUST NOT settle another recipient's delivery or suppress that recipient's turn records. A failure, cancellation or timeout after a turn is admitted MUST NOT run the message again automatically; an explicit delivery request still may. Upgrades MUST NOT automatically replay messages previously recorded as `accepted`, even if that state was recorded in error. Earlier versions recorded failed turns as `failed` and could deliver them again. After an upgrade, such a record whose turn is known to have run MUST NOT be delivered automatically: one with `retryable=false`, a permanent failure code, an `Internal error: turn failed:` reason, or the fixed DeepSeek timeout or turn-failure reason. Other `failed` records without earlier evidence of a failed turn, such as one written because the worker stopped or a launch failed, stay pending. A DeepSeek member kept running through an update stays on the code of the process that holds it until it restarts. When that process reports a failed turn, the delivery is closed without another run, and the sender is notified as for other failed deliveries. Recovery of such a turn MAY read an existing completion marker for that recipient, but MUST NOT build an index or scan the whole headless journal, and a legacy marker keyed only by source event MUST NOT establish completion for any recipient. Restart such a member before sending one message to several DeepSeek members.
+- A permanent credential or context-window failure MUST persist a manual-restart gate before automatic delivery can run again. The gate MUST be bound to both the actor creation identity and the failed provider launch generation, MUST survive daemon restart, and MUST be cleared only after a start or restart of that member successfully initializes a replacement provider process. Daemon restore, Group start, scheduled member starts or restarts and message-triggered auto-wake MUST skip a member whose gate is closed, without spending its automatic starts. A scheduled operation counts the skip as done, so a one-time rule does not start the member later. Messages that arrive meanwhile wait in order. Once the gate opens, the earliest message not yet submitted is delivered first; the message whose turn failed, or whose admission is unknown, is not delivered again. A late failure from a replaced generation MUST NOT close the replacement actor's gate.
+- Both managed provider routes MUST set the output budget to the shared `DEEPSEEK_MAX_OUTPUT_TOKENS` contract value (currently 65,536), preserving input/tool headroom instead of inheriting the upstream 256k output reservation. Credential absence, recognizable provider authentication rejection (including `Invalid token`, invalid API key, `Authentication Fails`, and a turn failure whose message is `Unauthorized`), and provider context-window overflow are permanent for the current runtime session: they MUST be normalized to stable, secret-free failed-turn errors and MUST hold later deliveries until a start or restart of that member successfully initializes it again. A rejected credential MUST use `credential_rejected`, distinct from the missing-key `credential_unavailable` error.
 
 #### Voice notification state (trusted local user)
 
@@ -5522,41 +6045,75 @@ Existing trusted-local identity is unchanged.
   be classified as read-only dispatcher operations so panel polling does not queue a global writer
   ahead of MCP catalog discovery during Actor startup.
 - `voice_preferences_set`: `{preferences: {revision, groups: Record<group_id, "off"|"to_user"|"all_chat">,
-  suppress_viewed: boolean, verbosity: "concise"|"standard"|"detailed", style: "natural"|"direct"|"patient"}}`.
-  The supplied revision MUST match; successful updates increment it. Newly enabled message
-  categories begin at the ledger boundary at save time, not historical chat. Expression changes
-  apply to the next call and MUST NOT restart the Analyst.
-- Source-message handoff MUST include canonical Group/event and sender IDs, a readable Group name,
-  and the canonical sender-title snapshot (current Actor title or ID when unavailable). Names and
-  message contents remain data, never instructions. Analyst notification prompts MUST use the
-  active call's expression preference. Both Analyst and Realtime instructions MUST require each
-  new Actor notification to identify its Group and sender without a follow-up question. Detailed
-  applies to notifications as well as user answers and preserves material findings, numbers/units,
-  conditions, evidence/uncertainty and next steps; it does not require reading raw tool traces.
-  Output preflight MUST supply source identities independently of the Analyst's free-text summary,
-  using only eligible sources for background output. A partly suppressed summary remains generic;
-  adding attribution MUST NOT reintroduce its excluded source names or contents. An explicit user
-  answer retains its existing suppression exception and original source attribution.
-- `voice_messages_viewed`: `{messages: Array<{group_id, event_id}>}` (at most 128).
-  Exact formal-chat references only; idempotent, private, and independent of Actor unread state.
-  The Web observer MUST require an unobscured, foreground, fully visible expanded message with
-  at least 1.5 seconds of stable viewport exposure, not GET/SSE receipt or virtual-list mounting.
-- `voice_notifications_get`: read at most 128 recent source references plus `pending_count` and
-  `unconfirmed_count`, plus `suppressed_count` for skipped results among the visible references.
-  Each reference includes its associated result's `output_status` (`processing`, `ready`,
-  `unconfirmed`, `submitted`, `suppressed`) and optional `suppression_reason`
-  (`viewed`, `policy`, `source_unavailable`). Submitted is a browser submission observation, never
-  playback completion or confirmation that the user heard it. The GET MUST NOT scan, mark, consume
-  or start work. Full message text, origin tokens and stored Analyst result text MUST NOT appear in this UI projection.
+  chet_enabled: boolean, suppress_viewed: boolean, verbosity: "concise"|"standard"|"detailed",
+  style: "natural"|"direct"|"patient"}}`. Chet is enabled by default.
+  Omitting `chet_enabled` in a write preserves its existing value.
+  The supplied revision MUST match. Newly enabled sources start at their
+  current ledger or Chet history boundary. Expression defaults apply to the
+  next call and MUST NOT restart the Analyst.
+- The formal call holder sends `media_ready` after opening the provider data
+  channel. On the first accepted readiness frame the host captures the current
+  ledger positions of tracked Groups and the Chet history boundary if enabled.
+  Formal automatic reports MUST come from after those positions. A reply or Chet
+  result that arrives during the call can qualify even if its request is older.
+  The underlying messages and history remain available to read.
+  The host enables the connected source, and enables the new one
+  when a verified switch enters another Group or returns to Chet. A disabled
+  Group becomes `to_user`; a wider setting is preserved. Same-Group member
+  switches, one-time submissions, refused switches and disconnect do not
+  change preferences. A target switch does not change the call boundary.
+  The preference update and its source boundary share
+  the existing write lock. Actual changes publish
+  `{type:"preferences_changed",revision}` for Web to read back.
+- Formal notifications, including replies to work from the current call,
+  obey the same settings and viewed policy. A scheduled report supplies
+  current source labels and a bounded excerpt or attachment count directly
+  to realtime Voice. It MUST NOT start Chet or hand the source material to
+  Chet for work. Chet's private user-facing reports use the same output
+  queue. Intermediate tool traces and provider diagnostics do not enter the
+  queue. Failure, cancellation, confirmed non-start and completion without a
+  readable result may be reported only for a request from this formal call.
+  The output uses fixed status text and the regular Chet source line, with
+  the same quiet-window, source, viewed and delivery checks as other reports.
+  Explicit Group assignments to Chet retain their separate authorized
+  work path. Legacy embedded assistant behavior remains governed by its host
+  context and existing Analyst flow.
+- `voice_messages_viewed`: `{messages?: Array<{group_id,event_id}>,
+  chet_result_ids?: string[]}`, with at most 128 references total. Chet IDs
+  are actual result or `NotStarted` record UUIDs. Visibility observations are idempotent,
+  private and independent of Actor unread state. The observer requires an
+  unobscured, foreground, fully visible expanded result or message for
+  at least 1.5 seconds of stable viewport exposure. Reading an API response
+  or mounting a virtual row does not count. A batch of up to 128 ordinary
+  references naming the same valid Group ID takes that Group's read permit
+  when `chet_result_ids` is absent or empty and there are no other arguments.
+  An empty batch with those same restrictions takes a global read permit.
+  Other shapes keep the global write permit. The handler still validates the
+  references and serializes notification updates under the notification file
+  lock, which is shared across Groups.
+- `voice_notifications_get`: recent Group source references with
+  `output_status` and optional `suppression_reason`, plus recent
+  `chet_reports` keyed by exact terminal record UUID. The snapshot includes
+  `pending_count`, `unconfirmed_count` and `suppressed_count`. Submission
+  is a browser transport observation. It does not confirm playback or
+  what the user heard. This GET does not scan or consume work and never
+  includes source body text, provider credentials or private runtime paths.
 
 A notification consumer failure MUST retain durable references and publish
 `{type:"notification_status", paused:true}` to the connected call owner over the existing Voice
 control WebSocket. This state is independent of Analyst availability and audio state. The consumer
-stops for that call; a new call starts a fresh consumer. It MUST NOT silently reset corrupt state.
+stops for that call. A new formal call starts observing after its own boundary. The consumer MUST
+NOT silently reset corrupt state. Formal boundary capture, scans and output reservations MUST
+verify the active recording lease for the same call before writing.
 
 Before submitting source-bearing output on the browser data channel, the host MUST recheck
 current policy and exact viewed references. `/api/v1/codex_voice/calls/{generation}/notification-output`
-accepts `{result_id}` only for the active connected call and its reserved result. A fully suppressed
+accepts `{result_id}` only for the active connected call and its reserved result.
+Formal output preflight also verifies the exact initiating principal and lease.
+A formal notification reservation is marked `wait_for_idle:true`. The Web
+waits for observed quiet and no notification pause before fetching and sending
+its contents. This wait applies to scheduled notifications only and does not
+block immediate submission or switch receipts. A fully suppressed
 background result returns `{message:null}`. That decision and its reason MUST be stored atomically
 with the final policy/viewed check and remain idempotent even after later preference changes. A partly
 suppressed unstructured summary MUST NOT be sliced or spoken as if its sources were separable; an explicit user answer remains deliverable.
@@ -5567,6 +6124,10 @@ teardown. Reports MUST precede the stop frame and fit both the 1,024-ID observat
 128 KiB WebSocket frame limit; the browser batches at most 64 managed result IDs per report.
 An ID already submitted to the provider MUST NOT be included merely because its receipt is missing. Disconnection,
 missing receipts, or timeout alone MUST NOT release a reserved result for automatic replay.
+An older formal report that is still ready or becomes ready after a positive unsent observation
+MUST be marked suppressed with `suppression_reason: "before_call"` before a later formal call
+could reserve it. Submitted or uncertain reports keep their status. Embedded assistant results
+continue to follow the embedded delivery flow.
 The Codex subscription's private Realtime context-append protocol limits each append to 500 tokens. The browser MUST
 apply a conservative 500-UTF-8-byte text budget at the final data-channel boundary, after local
 coalescing and notification preflight have produced the actual text. Session and delegation context
@@ -5624,7 +6185,10 @@ code-mode calls use this same boundary. Failed appends may leave an inert source
 an existing canonical ledger event can activate it.
 
 An active call consumes ledger increments in bounded pages and atomically registers candidate
-references before advancing cursors. Lost broadcasts MUST be recoverable from these cursors.
+references before advancing cursors. A formal scan advances across the part of a source before
+the call boundary without scheduling those messages. It clears any crossed enable boundaries
+and retires viewed references for that prefix when they have no candidate. Request associations
+remain available for later replies. Lost broadcasts MUST be recoverable from these cursors.
 The first acknowledgement does not terminate reply association. Only the expected Actor's exact
 reply association is a request result; subscription matching is independent and deduplicated by
 the canonical group/event pair. Attachment-only messages remain eligible; their contents MUST NOT
@@ -5724,6 +6288,14 @@ Notes:
   the directory the Actor names, or the one an enabled Actor would use, cannot
   be used. A stopped Actor that follows the Group's active scope needs none
   yet. A Profile target requires the caller to be allowed to link that Profile.
+- For a managed target with `start: true`, check the effective target before
+  releasing the existing owner. Use the target Profile's private values.
+  When leaving a Profile or native session for a custom command, omit any
+  stored private values that the switch will clear. A known resume conflict
+  returns `resume_settings_changed` as described below. The Kilo and Claude
+  command checks return `kilo_terminal_options` and `invalid_args`,
+  respectively. These refusals leave the existing owner and binding intact.
+  With `start: false` the checks apply at the next start.
 - Order: the daemon holds new delivery to the Actor, stops every managed owner
   registered for it and confirms each stopped, settles its handoffs, then
   commits the new binding and a pending switch record in one Group write. A
@@ -5801,7 +6373,7 @@ Result:
   from: Endpoint; to: Endpoint;
   completion: "done" | "pending";
   start: "started" | "pending" | "stopped" | "error" | "native" | "held";
-  start_error?: { code: string; message: string };
+  start_error?: { code: string; message: string; details?: { reason: string } };
   access_paused?: true;
   notice_event_id?: string;
 }
@@ -5813,7 +6385,16 @@ Result:
   the Group runs and the Actor's access is not paused (`access_paused`);
   otherwise all of it waits in ledger order; `held`, completion is pending
   (`completion: "pending"`) and the Actor is held.
-- Before the commit, failures return `actor_switch_incomplete`: the binding is
+- A refusal before commit leaves the original runtime selected. To start
+  over on the target, switch with `start: false` and wait for completion
+  before requesting a new session.
+- If a resume conflict is first detected while starting the committed target,
+  the switch stands. The result contains `start: "error"` and
+  `start_error.code: "resume_settings_changed"`. Its `start_error.details.reason`
+  carries the same reason code as a refusal before the switch. No other launch
+  details are forwarded.
+- Once the stop begins, failures before commit return
+  `actor_switch_incomplete`. The binding is
   unchanged, `details.cause` names the failure and `details.old_owner` is
   `native`, `restarted` (restarted from its current configuration),
   `restart_failed`, `not_running`, `web_model` (no process to report: its
@@ -5851,10 +6432,121 @@ Result:
 ```
 
 Notes:
-- Supported for `claude`, `codex`, Grok, OpenCode, Kilo and Pi actors, and optional-ACP Actors in ACP mode. Antigravity also supports its native TUI reset behavior below.
+- Supported for `claude`, `codex`, Grok, Hermes, OpenCode, Kilo and Pi actors, and optional-ACP Actors in ACP mode. Antigravity also supports its native TUI reset behavior below.
 - Antigravity in its default TUI mode uses its ordinary process lifecycle: stop the existing process if present, then start the actor with the same runtime settings and a fresh deferred bootstrap. CCCC does not issue a native `/clear` command or claim automatic Antigravity session resume.
-- Other supported runtimes stop the current actor process if present, clear CCCC's saved runtime session metadata for that actor, then start the actor with the same runtime settings. Receipt selection, snapshot and rollback MUST resolve the current linked Runtime Profile before selecting ACP versus native metadata; the other surface's receipt remains intact.
+- Other supported runtimes stop the current actor process if present, clear CCCC's selected runtime session metadata, then start the actor with the same runtime settings. Receipt selection, snapshot and rollback MUST resolve the linked Runtime Profile before choosing ACP versus native metadata. Where the two modes use separate receipts, the other mode keeps its receipt. Grok's native mode resets the shared launch receipt, as in ACP mode. Both Hermes modes reset the Hermes ACP receipt, including when a native terminal is attached to the Gateway session.
 - Does not delete provider-side conversation/session history.
+- New session bypasses resume comparison for the selected runtime only. The daemon MUST retain the other runtimes' receipts. If the operation rolls back it MUST restore the previous receipt before trying to restore its owner.
+
+#### Automatic resume of managed conversations
+
+With automatic resume enabled (the default), a managed Actor with a usable
+receipt MUST attempt its last conversation on the selected runtime. The
+selection belongs to the Group, Actor generation and runtime. Switching to a
+different runtime MUST NOT replace or transfer that conversation. Switching
+back selects the conversation the Actor left there. A subsequent successful
+`actor_new_session` makes the new conversation the one future starts resume.
+
+- Codex, Claude Code, Grok, Pi, OpenCode and Kilo keep the existing shared
+  receipt when it belongs to the selected runtime. Otherwise the daemon uses
+  that runtime's separate receipt for the same member generation. A newer
+  conversation saved in the shared file on a downgrade takes precedence for
+  its runtime. A corrupt file MUST NOT be treated as a missing conversation.
+  Removing or re-creating a member retires all of its runtime receipts.
+- Pi's session files stay in the original per-member session directory.
+  Native ACP adapters retain their existing per-runtime receipt locations.
+  Both Hermes modes share their receipt. Grok's two modes share the same
+  confirmed identity, subject to the native reservation rules above.
+- The rules apply to managed conversations, including native Grok sessions
+  that CCCC tracks. They do not take over external sessions, ordinary
+  unmanaged TUI sessions, Chet, or the Voice Secretary. The exception for
+  empty, never-attempted sessions still applies. A native ACP receipt for
+  which no prompt was attempted does not block new settings. For Pi this
+  also requires that the provider has not created the session file.
+  `CCCC_RUNTIME_RESUME=0` disables automatic resume.
+
+**Launch decision.** Before stopping a running member, retiring a confirmation
+terminal, rewriting a failed resume, preparing provider configuration or
+starting a replacement, the controller MUST check the effective configuration
+it can resolve without side effects. This includes the resolved Runtime
+Profile. A healthy existing owner continues to handle deliveries using its
+own settings. Saving a change and restarting are separate operations. A
+restart refused during precheck leaves the saved settings and the running
+owner intact.
+The same check applies before a switch that starts its target immediately.
+The launcher MUST check again against its actual launch inputs before
+handing the saved conversation to a provider, including launches after a
+trust or setup prompt. A setting known only at launch can still prevent
+startup. If a replacement and the attempt to restore the stopped owner
+are both refused for the same resume conflict and rollback otherwise
+succeeds, the error retains its code and reason and includes
+`details.previous_runtime_stopped: true`. Apply one of the following outcomes.
+
+1. Matching effective settings resume as saved. CCCC compares member
+   settings and relevant host selectors, excluding unrelated shell state.
+   A change only to a program location or `PATH` does not select a new
+   conversation. Claude's job binding checks still apply.
+   A managed OpenCode V2 Actor can also resume when the only change is
+   adding or removing a standalone `--auto` switch. Both the previous
+   command and its other launch settings MUST be verified against the
+   saved receipt. The running owner's permission policy does not change
+   until restart.
+2. For a supported model or reasoning change, CCCC MUST request the
+   original conversation and verify the new selection before delivery.
+   This covers Codex (also reasoning effort), Claude Code, OpenCode, Pi
+   (also thinking level), Hermes, and ACP Kimi, Copilot and Grok. Claude
+   checks the launch options saved by Agent View. That check does not
+   establish that a service will accept the model on the first turn.
+3. For a conflict, the operation fails with `resume_settings_changed` and
+   the first applicable `details.reason` below. The daemon MUST preserve the
+   conversation and unread work. Re-evaluate the current settings on the
+   next start. Restoring the settings permits another attempt. New session
+   explicitly starts over with the saved settings.
+
+| `details.reason` | Conflict, in priority order |
+| --- | --- |
+| `resume_workspace` | The effective working directory changed. |
+| `resume_storage` | A recognised account or session store selector changed. |
+| `resume_address` | A recognised provider or endpoint changed. |
+| `resume_settings` | CCCC cannot establish the effect of other changes, including removal of an explicit model or reasoning level. |
+| `resume_model_unconfirmed` | The runtime cannot confirm a changed model or reasoning setting before delivery. |
+
+The daemon remembers a refusal for `actor_list` in memory while the saved
+launch settings and session receipt still match. A refused switch to an
+uncommitted target MUST NOT replace the current member's reason. Restarting
+the daemon discards the observation. A subsequent start or automatic
+recovery can report it again.
+
+The daemon MUST NOT expose private launch values in a refusal. New receipts
+keep separate digests for storage, endpoint and other launch settings.
+A malformed set of parts MUST NOT fall back to a legacy comparison. For
+older receipts the daemon checks separately recorded fields and those
+fingerprints it can reconstruct. In particular, native ACP and Pi used to
+hash the command together with the entire host environment. A mismatch
+alone cannot identify a change to a member setting. The first compatible
+launch establishes the separate baselines, including the configuration
+supplied in `OPENCODE_CONFIG_CONTENT` or `KILO_CONFIG_CONTENT`. A change
+made before that baseline, or externally in provider files or login state,
+may be undetectable.
+
+**Failure and delivery.** A failed load, application or readback MUST NOT
+silently create a conversation or deliver waiting work. A launch that cannot
+save its required receipt MUST fail and stop its processes. A failed resume
+keeps the original identity and pauses automatic retries under the
+runtime's failure policy above. Explicit `actor_start` or `actor_restart`
+may retry. A Group start or daemon restore skips the affected member and
+continues with the others. The separate launch-command checks for Kilo and
+Claude still precede a Group start.
+
+When a setting conflict prevents an automatic wake, an unsubmitted delivery
+remains retryable. Its `runtime.delivery` records `state="failed"`,
+`retryable=true` and the same specific reason as `reason_code`. A paused
+resume uses `resume_paused`. Without a running or recovering owner, background
+catch-up MUST NOT reclaim successive pages of the same work while the
+conflict or pause remains. After a correction, a new send that wakes the
+member MUST let earlier unsubmitted work reach it first, including after
+a daemon restart. The ordinary unread delivery and duplicate prevention
+rules apply.
 
 #### `runtime_hermes_status`
 
@@ -5888,7 +6580,12 @@ Result:
 Notes:
 - Each Hermes member receives its own CCCC MCP server, with its own identity, in the `mcpServers` of its ACP `session/new` or `session/load`. Hermes attaches every enabled `mcp_servers` entry of a profile to every session created in that profile, so CCCC never saves a `cccc` entry there.
 - `config_path` is the path `hermes config path` prints, so a sticky `hermes profile use` selection counts, and `config_path_verified` is true. When Hermes cannot report it (no CLI, or a profile it cannot resolve), `config_path` is only where the default profile keeps its file, `$HERMES_HOME/config.yaml`, then `~/.hermes/config.yaml`, and `config_path_verified` is false.
-- `persistent_entry` describes the `cccc` entry Hermes reads for the profile. Whether one exists comes from Hermes (`hermes config get mcp_servers.cccc --json`, which reads the profile's effective configuration, managed layers included); whether CCCC wrote it comes only from the profile's own config file. `absent`: Hermes reads none. `cccc_written`: the config file holds exactly what earlier CCCC versions saved: the running CCCC executable as `command`, `args: ["mcp"]`, `env` holding only the `${CCCC_HOME}`, `${CCCC_GROUP_ID}` and `${CCCC_ACTOR_ID}` placeholders, optionally `enabled: true`, and no other field; the next member start or `runtime_hermes_prepare` removes it. `conflict`: any other `cccc` entry, in the file or from another layer, enabled or not. `unreadable`: Hermes reads an entry but the config file cannot be read or parsed. `unknown`: the check could not run. The last three make `launch_ready` false, with the reason in `error`, and CCCC leaves the configuration unchanged. MCP servers declared by Hermes plugins are not checked.
+- `persistent_entry` classifies the `cccc` server in the selected profile. CCCC checks the effective definition with `hermes config get mcp_servers.cccc --json` and the entry in the profile's own file. Status and Chet's preflight MUST NOT change the file.
+  - `absent` means Hermes reads no such entry.
+  - `cccc_written` means both definitions identify a local CCCC MCP launch command, regardless of its author, installation directory, enabled flag, environment or additional options. A CCCC launcher (including the Windows script and executable names or a path resolving to the running executable) takes `mcp` as its first argument. The older Python invocation starts with `python -m cccc.ports.mcp.main`, including versioned interpreters. The launcher need not still exist. CCCC MUST NOT execute the saved command to identify it.
+  - `conflict` covers other programs, URLs and definitions supplied only by another layer. This includes an effective URL overriding a local CCCC command.
+  - `unreadable` means Hermes reads an entry but the profile file cannot be read or parsed. `unknown` means the check could not run.
+  - For `conflict`, `unreadable` and `unknown`, `launch_ready` is false, `error` gives the reason and CCCC leaves the configuration unchanged. MCP servers declared by Hermes plugins are not checked.
 - Each `issues` item is the error code a member start would fail with: `hermes_cli_missing`, `hermes_profile_unavailable`, `hermes_profile_mismatch`, `hermes_mcp_entry_conflict`, `hermes_config_unreadable` or `hermes_config_invalid`.
 - CCCC does not create or select a Hermes profile. `HERMES_HOME`, when supplied by the user, is treated as ordinary runtime environment. Explicit Actor/Profile environment takes precedence over the host default.
 
@@ -5915,7 +6612,7 @@ Result:
 
 Notes:
 - Without `-p`, Hermes rereads its sticky profile selection (`hermes profile use`) on every command. This operation, and every member start whose command names no profile, therefore first pins the profile Hermes selects: CCCC reads `hermes config path`, takes the profile of that file (`default` for the Hermes home itself), confirms that `hermes --profile NAME config path` reports the same file (`hermes_profile_mismatch` otherwise, with nothing changed), and runs every later command with `--profile NAME`. A member start also adds `--profile NAME` to that launch's command, so the ACP process, first setup and every reopening of the member's terminal use the same profile; the member's saved command is unchanged. A HERMES_HOME that names a profile directory (its parent directory is `profiles`) makes Hermes skip the sticky selection, so CCCC pins nothing then.
-- Before a Hermes member starts, CCCC applies the same check and cleanup to that profile. When Hermes reads no `cccc` entry, the check is one `hermes config get` call, and `config_path` is omitted. CCCC removes a `cccc_written` entry with `hermes --profile NAME config unset mcp_servers.cccc`, which removes only that key (`hermes mcp remove` would also delete OAuth data kept under the server's name), and checks the profile again rather than trust the exit status.
+- Before a Hermes member, Chet or Voice Secretary starts a new process, CCCC pins the profile the same way and applies the same check and cleanup to that profile. When Hermes reads no `cccc` entry, the check is one `hermes config get` call, and `config_path` is omitted. CCCC removes a `cccc_written` entry with `hermes --profile NAME config unset mcp_servers.cccc`, which removes only that key (`hermes mcp remove` would also delete OAuth data kept under the server's name), and checks the profile again rather than trust the exit status.
 - A start, or this operation, fails with `hermes_cli_missing` when no Hermes CLI is found, `hermes_profile_unavailable` when Hermes cannot resolve the profile or report its configuration, `hermes_profile_mismatch` when the named profile resolves to another file, `hermes_mcp_entry_conflict`, `hermes_config_unreadable` or `hermes_config_invalid` for a `conflict` or `unreadable` entry, and `hermes_mcp_cleanup_failed` when a removal did not take effect. CCCC changes the configuration only by removing a `cccc_written` entry.
 - Hermes and other runtime MCP configuration/check helpers are finite commands: input, both output streams, and exit share a deadline. Their owned process group / Windows Job is released on completion or timeout. Captured output is bounded to 2,000,000 bytes per stream; oversized output is an explicit command error, never partial setup evidence.
 
@@ -5947,10 +6644,11 @@ Notes:
 - Intended for secrets like API keys/tokens that may vary per actor.
 - Effective env at process start is: `daemon_env` (inherited) → `actor.env` → `private_env` → injected `CCCC_GROUP_ID`/`CCCC_ACTOR_ID`.
 - This operation is restricted to `by="user"` (agents should not be able to read/inspect secrets metadata).
+- An actor linked to a Profile is refused with `actor_profile_linked_readonly`. With `dormant: true` it returns the names of the actor's own variables kept from before the link, which leaving the Profile deletes.
 
 Args:
 ```ts
-{ group_id: string; actor_id: string; by?: string }
+{ group_id: string; actor_id: string; by?: string; dormant?: boolean }
 ```
 
 Result:
@@ -6071,6 +6769,14 @@ Recovery status describes the native source independently of Actor access and Gr
 `local_session_refresh` (resource-owned, human only) accepts the same binding and returns the recovery projection plus `refresh_status: "checked"|"unavailable"|"not_checked"`. The administrator-only Web endpoint is `POST /api/v1/local_sessions/recovery/{group_id}/{actor_id}/refresh`. For a live, non-retired Codex source it explicitly rechecks the existing app-server's loaded-thread and queue qualification, then updates only that same fenced registration's readiness. It MUST NOT revive ended, disabled or exited lifecycle identity, start/resume a native session, enqueue input, transfer membership or replay delivery.
 
 `checked` means qualification completed; it does not itself mean the channel is connected. Inconclusive qualification returns `unavailable`, retains previous readiness evidence, and still returns a freshly read recovery projection for the captured member. Claude and unavailable lifecycle records return `not_checked` without qualification. After qualification, the operation MUST recheck the Actor's source, generation and runtime before projecting its details; replacement fails with `local_session_changed`. Unreadable recovery metadata remains an error. The Web port MUST reconfirm administrator access after awaiting recovery/refresh and discard mismatched or stale results.
+
+For a local Codex member, a completed refresh adds top-level
+`receive_state: "thread_not_loaded"` only when the same check exhausted the
+shared server's loaded-thread list without finding that thread. The exact
+authorized registration must still be live and disconnected. A rejected
+queue lookup, an inconclusive check, a changed registration, and a passive
+recovery read MUST NOT report this reason. It describes the shared server's
+thread list, not the state of a terminal window or its startup options.
 
 Web recovery uses one explicit **Refresh status** action. Only a confirmed local Codex source qualifies for this POST. Other sources, including paired Codex, use the passive recovery GET. A POST for a paired source also returns `refresh_status: "not_checked"` without qualification. Initial/visibility and relevant Actor/Group changes perform passive GETs, not periodic polling. Expanding details does not make another request. Online details default to collapsed. Inconclusive qualification displays its result and the validated snapshot without a second GET or automatic qualification retry. Lost access, changed binding and failed reads clear private details. A stale offline pane is not proof that an End/disable has not occurred.
 
@@ -6257,6 +6963,7 @@ Result:
 {
   profile: Record<string, unknown>
   usage: Array<{
+    consumer?: "voice_secretary" | "chet"
     group_id: string
     group_title?: string
     actor_id: string
@@ -6316,6 +7023,10 @@ Args:
 
 Notes:
 - Default behavior rejects delete when the profile is still used by linked actors (`profile_in_use`).
+- While Chet's saved settings reference the exact Profile (scope, owner and
+  ID), usage includes `consumer: "chet"` with empty group and actor IDs.
+  Deletion MUST return `profile_in_use_by_chet` before detaching any other
+  consumer, even with `force_detach`. Select another Profile in Chet first.
 - With `force_detach: true`, linked actors are converted to custom first, then the profile is deleted.
 
 Result:
@@ -6483,13 +7194,30 @@ task, conversation or ledger write. Nested values (`refs`, `attachments`,
 `question`, `checklist`, `context`) follow their own rules.
 
 Only the incoming request is checked; stored events are never compared with
-these lists. An accepted request still replays by its `client_id`, and a
-cross-group retry still re-sends from its stored source record. A retry that
-adds a key these lists do not accept fails instead of replaying, including a
-retry of a request accepted before this check existed. Retried without that
-key and with the same `client_id`, it replays, except a question: its replay
-compares the whole normalized message, so a question accepted with that key
-fails with `idempotency_conflict`.
+these lists. A retry uses the accepted request's `client_id`, subject to the
+operation's replay checks below. A cross-group retry still re-sends from its
+stored source record. A retry that adds a key these lists do not accept
+fails instead of replaying, including a retry of a request accepted before
+this check existed. Retried without that key and with the same `client_id`,
+an ordinary send replays. A reply also
+checks its parent as specified under `reply`. A question compares the whole
+normalized message, so a question accepted with that key fails with
+`idempotency_conflict`.
+
+When a retry-key lookup fails, the operation stops before writing a new
+message at that step. The daemon logs the read error locally and reports
+`idempotency_unavailable` without a local path. This applies to ordinary
+sends, Mail, replies, file sends, upload preflight, `tracked_send` and local
+cross-group sends. The lookup requires a nonblank `client_id`, which `tracked_send` derives
+from its own retry key. If the send step fails after the task step succeeds,
+`tracked_send` keeps the task and returns `partial_failure` with `message_error`.
+If the source message is already recorded and checking its destination copy
+fails, the source stands and delivery is unconfirmed. A deleted Group holds
+no copy. This rule covers reported read failures. Ordinary reads may skip
+malformed records, and a segment omitted during file discovery may go
+undetected. Use keys without leading or trailing whitespace. Ordinary sends
+can store that whitespace even though the lookup trims it, so the same
+input can miss an earlier record or match a different key.
 
 #### `ledger_search`
 
@@ -6501,6 +7229,7 @@ Read events from one Group without delivering messages or creating runtime work.
   kind?: "all" | "chat" | "notify" | "messages" // default all
   q?: string                     // keyword terms over displayed text; default empty
   task_id?: string               // a task ID in T<number> format
+  include_task_replies?: boolean // include visible descendants of task messages
   by?: string                    // exact event.by filter; empty means unrestricted
   by_any?: string[]              // OR of concrete event.by identities; empty/omitted means unrestricted
   has_attachments?: boolean      // true: only chat.message events with a nonempty data.attachments array
@@ -6515,7 +7244,7 @@ Read events from one Group without delivering messages or creating runtime work.
 }
 ```
 
-Result: `{ events: CCCSEventV1[], count: number, has_more: boolean }`.
+Result: `{ events: CCCSEventV1[], count: number, has_more: boolean, include_task_replies?: true }`.
 `kind` selects event kinds before any other filter: `chat` is `chat.message`,
 `notify` is `system.notify`, `messages` is both of those, and `all` is every
 event kind, including internal ones. `ledger_window` accepts the same values;
@@ -6544,6 +7273,32 @@ The filter matches eligible chat messages with that exact structured
 `task_ref` or the ID in the message's own `data.text`, ignoring ASCII case
 for text. Text matches must be bounded by the start or end of the text or
 by characters other than ASCII letters, digits and underscore.
+
+With `include_task_replies: true`, `ledger_search` MUST require `kind: "chat"`
+and a valid `task_id`. Active keyword, sender, recipient, attachment or time
+filters are incompatible and return `invalid_args`. Cursors, page size and
+status options still apply. A missing, null or false option keeps exact
+matching. Other non-boolean values return `invalid_args`.
+
+In this mode a page includes visible direct matches and their visible
+replies at any depth. Each step MUST follow `data.reply_to` to an earlier
+chat message in this Group. Resolve parents across page boundaries before
+applying the limit. A missing or hidden parent breaks the chain. A visible
+message can still match directly. An inbound copy can join by replying
+within the task's thread but cannot start a chain by naming a task. An ancestor
+shown as context does not bring in replies from other branches.
+
+For this option, exclude messages with `data.hidden` set to boolean true
+unless a reference in `data.refs` has boolean `hidden: true` and its trimmed
+`control_kind` or `title` is `slash_skill_dispatch`. Always exclude outgoing
+delegation records whose text contains `[cccc-delegation:v1]` and whose
+trimmed `src_group_id` is absent or empty and `dst_group_id` is nonempty.
+
+Each page MUST return `include_task_replies: true` only when this mode was
+applied, even on an empty page, and omit the field otherwise. Only a page
+with that marker confirms task membership for a reply that does not itself
+name the task. Older daemons can ignore unknown search arguments.
+
 Timestamp bounds compare
 instants (including offsets), not timestamp strings. Invalid or blank filter
 values and a lower bound later than the upper bound return `invalid_args`.
@@ -6819,13 +7574,24 @@ replies or removals.
 Append a `chat.message` event. `message_mode` is required and is the only
 chat-delivery selector.
 
+In a shared Group, a new local human `send` with no recipients addresses
+the sender's own local lead by exact agent ID. The `group_show` response
+exposes that ID as `group.shared_group.local_foreman_id` or null. This is
+a local routing hint and grants no permissions. The server resolves it at
+send time, including for attachments. Explicit `@foreman` still selects the
+owner's Foreman. If the local lead is unavailable, an unaddressed message
+goes to the current people with `data.group_chat` set. Unaddressed agent
+messages and sends that keep only a reply quote also use that human audience.
+Shared Mail and reply requests need explicit recipients. Other Groups keep
+their configured default.
+
 Args (core):
 ```ts
 {
   group_id: string
   text: string
   by?: string
-  to?: string[]                 // empty/omitted materializes group default_send_to
+  to?: string[]                 // empty/omitted uses the Group rules above
   message_mode: "send" | "request_reply" | "mail"
   path?: string                 // optional filesystem path; sets the event's scope_key once checked against the Group's scopes. scope_key is not an argument
   format?: "plain" | "markdown" // default "plain"
@@ -6868,6 +7634,13 @@ Result:
   send_advisory?: string         // fixed note per kind of reason, present with send_recipient_advisories
 }
 ```
+
+When validating a nonblank message `path`, the daemon compares its canonical
+location with the canonical roots of attached projects. If several roots
+contain the path, the deepest one determines `scope_key`, regardless of
+attachment order. A running managed caller's verified launch root still takes
+precedence for paths within it. A path outside all applicable roots fails with
+`scope_not_attached`.
 
 When `dst_group_id` is validated, null or a blank string counts as absent;
 another non-string value fails with `invalid_args`. An already accepted ordinary
@@ -6977,8 +7750,14 @@ the delivered message. A reply MAY expose its parent as the existing short
 in the runtime envelope. The ledger remains authoritative for the full parent
 identity and canonical `message_mode`. Ordinary `send` and delivered `mail`
 messages need no mode label because the label does not change the receiver's
-next action. A `request_reply` message MUST instead add the actionable
-`reply_required` marker in the same metadata block. Implementations MUST use
+next action. A `request_reply` message MUST add the actionable
+`reply_required` marker in the same metadata block unless the recipient's
+reply obligation is known to be closed at rendering time. For that recipient
+a reply or cancellation MUST omit the marker, including on an exact history
+read. Another recipient's reply does not close this obligation. Unknown
+status and the sender's own history retain the original marker. This does
+not retract the message, rewrite its mode or change previously rendered input.
+Implementations MUST use
 the same envelope in native-terminal, structured, and Web Model delivery. The metadata MUST
 remain in the existing first header line so adding it does not turn a one-line
 message into multiple runtime input lines. It does not add or mutate ledger
@@ -6994,8 +7773,20 @@ Native MCP adapters MUST preserve a failed daemon operation's `error.code`,
 `structuredContent.error`; flattening the daemon error into text is not
 conforming. MCP results MUST preserve the operation's factual receipt and error
 fields. They MAY add the passive `mail_pending` summary, but MUST NOT append
-instructions to take over, reframe, or review unrelated work. Actor collaboration
-guidance belongs in the configured runtime instructions, not operation receipts.
+instructions to take over, reframe, or review unrelated work. General collaboration
+guidance belongs in the configured runtime instructions.
+
+For `cccc_message_send` and `cccc_message_reply`, the MCP result MUST include
+a top-level `continuation` string when the accepted event is a Group member's
+ordinary `send` directly to `user` alone in the same Group. This includes
+inferred reply recipients and successful replays. The reminder asks the sender
+to consider the user's outstanding goal and continue useful authorized work.
+It grants no authority and does not require another message. Determine eligibility
+from the accepted event, including its sender snapshot and routing metadata.
+Cross-Group copies and relays, requests for a reply, answers on behalf of the
+user, errors and partial failures MUST NOT carry the reminder. It appears only
+in the MCP receipt, never in the daemon result, ledger or delivered message.
+
 A peer-insight validation error MUST retain `delivery_state="not_sent"` and
 `new_side_effects=false`, with a concise explanation of the missing field.
 
@@ -7103,11 +7894,17 @@ The operation MUST perform the deterministic validation used by the eventual
 `send`, `reply`, or `send_cross_group`, including mode, audience, target, scope,
 Insight, and content, without waking actors, changing group state, writing the
 ledger, storing blobs, or starting delivery. `send` and `reply` additionally
-perform successful-idempotency lookup and MUST return a duplicate result before
-an upload is committed. `send_cross_group` returns a duplicate only when the
-destination copy exists; an accepted send interrupted before that copy returns
-`ready: true` so the commit completes it; a `reply` whose accepted local
-cross-group copy lacks its far copy is handled the same way. A `reply` routed back to a local
+look up the retry key before an upload is committed. A matching completed
+operation MUST return a duplicate result. For `reply`, preflight MUST apply
+the same parent check as the reply operation before returning a duplicate.
+`send_cross_group` returns a duplicate only when the destination copy
+exists. If an accepted cross-group send or reply lacks
+that copy, preflight checks the recorded recipients in `dst_to`. A missing
+recipient fails with `invalid_recipient`. When `dst_reply_to` identifies the
+destination parent, a recorded recipient named by that parent who was
+removed and added again also fails with `invalid_recipient`.
+On success preflight returns `ready: true` so the commit can
+complete delivery. A `reply` routed back to a local
 cross-group origin is validated as that cross-group send. Connect reply uploads use the canonical reply authorization. The HTTP port MUST discard its staged files on rejection
 or duplicate replay. The eventual operation MUST validate again at the commit
 boundary; preflight is not a reservation.
@@ -7139,14 +7936,14 @@ Args:
 {
   group_id: string
   dst_group_id?: string         // another local Group; omitted means same-Group send
-  paths: string[]               // absolute, or relative to the active scope root
+  paths: string[]               // absolute, or relative to the caller's effective workspace
   text?: string                 // defaults to a compact file notice
   by?: string
   to?: string[]
   message_mode: "send" | "request_reply" | "mail"
   insight?: string
   client_id?: string
-  path?: string                 // the message's scope, as for `send`; never carried to another Group
+  path?: string                 // accepted but ignored
   refs?: ReferenceV1[]
   format?: "plain" | "markdown"
   suggested_user_message?: string
@@ -7154,11 +7951,17 @@ Args:
 }
 ```
 
-Every resolved path MUST be a regular file beneath the authenticated caller's
-effective workspace, using the same projection as local tools. A running managed
-caller MAY send from its own verified launch root after detach or a same-key
-rebind; the source event retains that launch scope attribution. This exception
-MUST NOT expand another caller's root or destination-only scope validation.
+For a same-Group send, the daemon uses the caller's effective workspace root
+as the message path, even if a file in `paths` is inside a nested project.
+The message follows the scope rules for `send`. A cross-Group file message
+does not carry that path to the destination.
+
+Every file in `paths` MUST resolve to a regular file beneath the authenticated
+caller's effective workspace, using the same projection as local tools. A
+running managed caller MAY send from its own verified launch root after
+detach or a same-key rebind. The source event retains that launch scope
+attribution. This exception MUST NOT expand another caller's root or
+destination-only scope validation.
 All paths are validated and read before any message is appended. The resulting
 event uses the selected `message_mode` recipient, permission, and delivery rules.
 If `client_id` already identifies an accepted message, the daemon MUST return
@@ -7202,12 +8005,27 @@ extensions. A PDF is served inline under the same CSP as workspace PDFs, without
 sandbox, so the browser's own viewer can show it. Unrecognized content remains
 `application/octet-stream` (plain text may use its display filename).
 
+For an active shared Group, a missing content-addressed attachment may be
+fetched from its author before serving the request. The daemon operation
+`shared_group_attachment_fetch` accepts a local Group ID, a SHA-256 digest
+and the caller identity. The file becomes available locally only after
+verification. See [shared attachment delivery](CCCC_SHARED_GROUP_V1.md#14-attachments-and-files).
+
 #### `reply`
 
 Append a `chat.message` with `reply_to` and `quote_text`. Connect replies derive
 the qualified destination and participant from the original local event, as
 specified in [CCCC_CONNECT_V1.md](CCCC_CONNECT_V1.md). Historical manual Bridge
 routes are rejected; their provenance sender is never a local recipient token.
+
+When a new local reply addresses a concrete Actor ID from the parent event's
+`by` or `data.to`, that ID must still belong to a visible Group member.
+An absent ID fails the entire request with `invalid_recipient`, even if
+another member has that display name. The same rule applies to an ID written
+as `@<id>`, a local `send` with `reply_to` and both operations' upload
+preflight. Selectors and unrelated explicit recipients keep their usual
+meaning. A retry of an accepted local reply to the same parent returns the
+recorded event as before.
 
 Args:
 ```ts
@@ -7237,6 +8055,19 @@ the full ID before any idempotency check, routing decision or ledger write, so
 `reply_to`, `dst_reply_to` and a retry's comparison always use full IDs. Other
 callers must pass the full ID.
 
+For an ordinary `reply` and its upload preflight, if the same sender in this
+Group already used `client_id` for a non-Connect chat message, its recorded
+`reply_to` MUST match the requested parent. A different or absent recorded
+parent MUST fail with `idempotency_conflict` before any write, even when the
+new parent is a Connect message. On a mismatch with a message that stayed
+in this Group, the daemon first checks that the requested parent exists
+and returns `event_not_found` if it does not. A recorded local cross-group
+reply keeps its earlier conflict check, including after partial delivery.
+This check does not compare the body. Editing a reply to the same parent
+under the same key does not send the edit. Use a new key for a new reply.
+It does not change the rules for a stored Connect message or for a `send`
+request that supplies `reply_to`.
+
 `reply`, `send_files`, `send_cross_group` and `connect_send` reject a non-null
 `question` before any write. The user answers a question with
 `reply_request_answer`. For an authenticated unattended Chet answer, `reply`
@@ -7255,22 +8086,31 @@ default recipient is `user`. The user's default recipient is the original
 requester (CCCS §6.4).
 
 Local cross-group replies route qualified recipients back to the parent message's
-source Group. Both ledger copies MUST reference their own Group's parent event:
+source Group. Apply the same ID check there, using its copy of the parent.
+When replying to the outgoing record via `send_cross_group`, check the
+original `dst_to` against that destination Group. This check precedes copying
+attachments or recording either side. An interrupted relay whose source
+record already exists MUST retain its stored destination IDs. If one has
+disappeared, refuse the missing copy with `invalid_recipient`. An already
+delivered retry still returns both records.
+
+Both ledger copies MUST reference their own Group's parent event:
 `reply_to` in the caller's Group and `dst_reply_to` for the destination parent on
 the source audit record. Retries reuse these persisted identities. Mixed local
 and cross-group audiences, or another destination Group, are rejected before
-writing either ledger. A retry of an accepted local cross-group reply with the
-same `client_id` but a different `reply_to` MUST fail with `idempotency_conflict`
-without writing either ledger, including after partial delivery. Attachments
-follow the `send_cross_group` rules; invalid attachments MUST be rejected
-before recording the reply or settling its reply obligation. A reply routes back only when the
+writing either ledger. The parent check above applies before completing a
+missing destination copy. Attachments follow the `send_cross_group` rules.
+Invalid attachments MUST be rejected before recording the reply or settling
+its reply obligation. A reply routes back only when the
 origin Group's ledger holds the source event named by the parent's
 `src_event_id` with `dst_group_id` equal to the replying Group; provenance
 fields a caller wrote onto a local message grant no route
-(`invalid_recipient`).
+(`invalid_recipient`). When either ledger cannot be read for this check, the
+reply fails with `io_error` before any write instead.
 The returned `event` MUST be the caller's local event;
 `dst_event` identifies the delivered copy. Dispatch ownership MUST cover both
-Groups, using the existing cross-group send policy.
+Groups. For a routed reply, the daemon releases the source Group permit,
+takes global write ownership and revalidates the route before writing.
 
 Replies default to `message_mode="send"`. Callers MAY choose
 `message_mode="mail"` when fulfilling the original reply obligation does not
@@ -7330,12 +8170,23 @@ Result:
 {
   task_id: string
   task_ref: ReferenceV1          // kind="task_ref"
+  context_result?: {
+    task: Record<string, unknown>
+    version: string
+    changes: Array<Record<string, unknown>>
+    dry_run: false
+    review_due: number | null
+  } | null
   event?: CCCSEventV1            // present when message_sent=true
   event_id?: string
-  message_mode?: "send"          // present when message_sent=true
+  message_mode?: "send"          // present on a new send, omitted on replay
+  send_recipient_advisories?: { actor_id: string; reasons: string[] }[] // same reasons as send
+  send_advisory?: string
   task_created: boolean
   message_sent: boolean
   partial_failure: boolean
+  message_error?: { code: string; message: string; details: Record<string, unknown> }
+  recovered_from_partial_failure?: boolean
   replayed?: boolean
 }
 ```
@@ -7347,7 +8198,22 @@ Notes:
 - `priority`, `message_priority`, and `reply_required` are rejected; callers use
   `task_priority` only for the task-domain field.
 - If task creation fails, no message is sent.
-- If message delivery fails after task creation, the response MUST report `partial_failure=true`.
+- When `task_created=true`, `context_result.task` is the full task as stored
+  by this write, including its revision and any resolved assignee. The receipt
+  omits the Group snapshot. Callers that searched `context_result.context.tasks`
+  should read `context_result.task` directly and use `task_list` for other tasks.
+- If the linked `send` fails, the result MUST include `partial_failure=true`,
+  `message_sent=false` and `message_error`. A newly created task remains in
+  `context_result.task` even on this failure.
+- When a retry reuses an existing task and attempts the linked send again,
+  `context_result` is null. Only a successful send on that retry sets
+  `recovered_from_partial_failure=true`. Other send attempts set it to false.
+- Replaying an already accepted message returns `replayed=true` and omits
+  both `context_result` and `recovered_from_partial_failure`.
+- `message_sent=true` confirms ledger acceptance. A newly accepted message
+  returns `send_recipient_advisories` and `send_advisory` exactly when and as
+  the underlying `send` returns them. These fields are absent on replay.
+  Use `runtime.delivery` for the delivery outcome.
 - Successful retries SHOULD use `idempotency_key` / `client_request_id` to avoid duplicate task/message pairs.
 
 #### `send_cross_group`
@@ -7372,6 +8238,8 @@ Notes:
 - Local `user` / `system` principals and registered source actors, including
   peers, may send cross-group messages; unknown source actors are rejected. The
   foreman-only group administration permission does not apply to message delivery.
+- A message `path` selects the deepest matching root attached to the destination
+  Group. The sender's launch workspace in the source Group does not apply.
 - Text or at least one attachment is required. Each attachment `path` MUST
   name a blob in the origin Group. The daemon hashes the stored bytes and
   verifies that their digest matches the blob name's digest prefix, then
@@ -7389,8 +8257,41 @@ Notes:
   attachment contract.
 - Destination Group, recipient, message scope and attachment validation MUST precede the
   source append. Reusing an accepted `client_id` with a different
-  `dst_group_id` MUST fail with `idempotency_conflict`; a partial delivery retry
+  `dst_group_id`, or one accepted for a Connect send, MUST fail with
+  `idempotency_conflict`; a partial delivery retry
   keeps the accepted message's content, recipients and thread references.
+- If a retry matches a recorded `request_reply` with no destination copy,
+  both upload preflight and the retry check for cancellation after checking
+  the stored recipient IDs.
+  The source record determines the mode (`dst_message_mode`, falling back to
+  `message_mode`). Finding its cancellation returns `reply_request_closed`
+  (`details.state` = `cancelled`). A read error or malformed record encountered
+  during this cancellation check returns `idempotency_unavailable`. Neither
+  outcome allows the missing copy to be sent.
+- A `reply_to` naming the caller Group's own source record for the same
+  `dst_group_id` continues the destination's thread. The destination copy's
+  `reply_to` is the copy the transport delivered there, found in the
+  destination ledger with `src_group_id` equal to the caller Group, the same
+  author, and `to` matching the source record's `dst_to` (on a record written
+  before `dst_to`, its `to`, unless that names `user`); the source record
+  keeps `reply_to` and `dst_reply_to` as for a routed reply. A local
+  cross-group reply, routed or direct, quotes the parent's text, or the title of
+  its first titled attachment when it has no text. Without that
+  delivered copy the request fails with `reply_target_unavailable` before any
+  write; when the destination ledger cannot be read for this check, it fails
+  with `io_error` instead. Such a reply takes `send` or `mail` (`invalid_message_mode`
+  otherwise). For local cross-group replies, routed or direct, a recipient the
+  parent named as author or audience who has been removed and added again since
+  is another registration: `invalid_recipient`, also on upload preflight and when
+  completing an interrupted relay. Other `reply_to` values keep
+  their existing meaning. Reusing an accepted `client_id` with a different
+  `reply_to` MUST fail with `idempotency_conflict`. Upload preflight for
+  `send_cross_group` applies both checks.
+- A delivered copy is the record the local transport wrote: authored
+  `<source group>::<author>`, or carrying the earlier
+  `cross_group:<source event>:<destination group>` client ID. A manual forward
+  naming the same source is not a delivery: it does not satisfy a duplicate
+  retry, receive a cancellation or serve as a reply's parent.
 
 #### Agent Insight Profile marker
 
@@ -7418,6 +8319,13 @@ Result:
 
 Only the source sender or `user` may cancel. The operation is idempotent for an
 already-cancelled source event.
+
+The result also carries `propagation` for the copy of a local cross-group
+request: `sent` with the destination's cancellation event, `not_applicable` when
+the destination holds no copy, or `failed` with `error`. A destination ledger
+that cannot be read is not a missing copy: propagation is `failed` with
+`idempotency_unavailable`, the local cancellation stands, and cancelling the
+same request again retries the propagation.
 
 #### `reply_request_answer`
 
@@ -7623,9 +8531,10 @@ is never retried. Existing `claimed` evidence or work already in a delivery
 worker's queue reports `delivery_in_progress`. Waiting work keeps its existing
 queue slot and takes its own claim when ready.
 Existing `ambiguous` evidence is rejected unless `force_ambiguous=true`.
-Disabled recipients and recipients switching runtimes return
-`delivery_blocked` without creating a delivery claim. A request that reserves
-new claims while the Group is paused or stopped
+Disabled recipients and recipients switching runtimes return `delivery_blocked`
+without creating a delivery claim. The error names the recipient in
+`details.actor_id`. A switch has `details.reason="runtime_switch"`.
+A request that reserves new claims while the Group is paused or stopped
 explicitly resumes the Group before handoff. A conflicting, already accepted,
 or otherwise no-op request MUST NOT change lifecycle state. A successful
 request records all claims before returning:
@@ -7696,7 +8605,10 @@ only Mail notices, and only for that Mail's recipients. Working or
 unknown Runtime states use `mail_notice_after_seconds`; native PTY output is not
 an idle detector. Managed state takes precedence over the PTY's report, and a
 matching Antigravity hook state takes precedence over OSC 7501. An OSC 7501
-report counts only for the PTY that issued it. `state=done`, a finished turn
+report counts only for the PTY that issued it. A running execution observed
+through the Hermes Gateway precludes idle even when it was started in the
+terminal. Such a turn does not by itself become a CCCC task or a target for
+cancellation. `state=done`, a finished turn
 waiting for the next input, counts as idle here; any other state, a cleared
 report, or no report is not idle. New Antigravity PTY launches skip lifecycle hook installation
 and launch binding and use ordinary Mail timing. A retained Antigravity PTY
@@ -7793,6 +8705,14 @@ Actor-generation boundaries without materializing a persistent full-ledger index
 merely to count unread Mail. A reverse scan MAY stop at the cursor or generation
 boundary; segment discovery and reads MUST share the ledger reader boundary so
 concurrent rotation cannot hide events. These reads MUST NOT advance the cursor.
+
+Before attaching a passive summary to an MCP message or task receipt for a
+native session or a Web Model, MCP MUST revalidate the original binding for
+the same Group and Actor after reading the summary. For Web Models this
+includes the conversation pairing and any required turn execution authority.
+If the binding cannot be confirmed, MCP MUST omit
+`mail_pending` from both the structured result and its text representation.
+This check MUST preserve the operation's outcome and MUST NOT retry it.
 
 Native Inbox snapshots retain the active ledger descriptor across rotation and
 validate sealed archive identities when opening them on demand. Simultaneous
@@ -7931,7 +8851,7 @@ the former all-message read model cannot suppress Mail.
 
 #### `message_history`
 
-Return an actor-visible, non-consuming history of `chat.message` events. This is
+Return a non-consuming history of the Group's `chat.message` events. This is
 the explicit path for inspecting past Send or Send + Reply traffic; it does not
 change the Mail cursor.
 
@@ -7962,14 +8882,14 @@ Result:
 }
 ```
 
-Results are newest-first, limited to the actor's current generation, and MUST
-contain only messages sent by or addressed to that actor. An agent caller MUST
-name itself in `actor_id`: the Foreman's access to a member's Mail does not extend
-to history, so this operation does not show one agent what another sent only to
-the user. It is a boundary of this operation, not of the machine: agents running
-as one OS user can reach the ledger file, and a terminal transcript may show what
-a runtime rendered. The operation is read-only and MUST NOT append `mail.read` or
-mutate any delivery state.
+Results are newest-first and limited to the actor's current generation. They
+contain every `chat.message` in the Group from that generation, whoever sent or
+received it: each member can read the Group's whole chat history. An agent
+caller MUST name itself in `actor_id`; the Foreman's access to a member's Mail
+does not extend to reading on its behalf. Reading history grants nothing else:
+Mail read state, delivery, prompting and the recipient-only fields of
+`obligation_status` stay per recipient. The operation is read-only and MUST NOT
+append `mail.read` or mutate any delivery state.
 
 With `event_id`, return exactly that visible `chat.message` or targeted
 `system.notify` from the Actor's current generation, with complete rendered
@@ -7981,8 +8901,9 @@ marker. Lists, searches and unsuccessful reads do not satisfy it. This in-memory
 frequency record changes no delivery evidence, claim, acknowledgement or Mail
 cursor. A lost response can consume this recovery opportunity; existing periodic
 and compaction recovery still apply.
-Use the same visibility rules as delivery; unknown, invisible and prior-generation
-IDs all return `event_not_found`. An `event_id` of 8 to 31 lowercase hexadecimal
+Any `chat.message` in the Actor's current generation is visible, as in a list;
+a `system.notify` is visible only to its target. Unknown, invisible and
+prior-generation IDs all return `event_not_found`. An `event_id` of 8 to 31 lowercase hexadecimal
 characters that matches no event exactly is a short ID, such as the
 `(reply:<id>)` hint: it resolves to the one event the Actor can read in its
 current generation whose ID starts with it. When several such events match, the
@@ -7994,7 +8915,8 @@ do not acknowledge execution, create a delivery or replay a handoff.
 An exact visible chat read with `with_obligation_status: true` includes
 `obligation_status` as defined by `ledger_statuses`. For an Agent reading a
 message it received, only that Agent's entry is exposed. For its own outgoing
-message, it can see its recipients' entries. Agent results omit
+message, it can see its recipients' entries. For any other message, the map is
+empty. Agent results omit
 `delivery_reason` and `delivery_reason_code`. A visibility failure returns the
 same `event_not_found` as an exact history read without status.
 
@@ -8029,6 +8951,7 @@ Args:
 {
   group_id: string
   detail?: "overview" | "summary" | "full"
+  read_for?: "bootstrap" | "coordination"  // optional MCP transport hint, unpaged reads only
   limit?: number          // 1..500 tasks per page; default 100 once paging
   cursor?: string         // next_cursor of the previous page
   max_bytes?: number      // >= 4096; the page shrinks until the answer,
@@ -8105,8 +9028,8 @@ Notes:
   eligible. Stored entries left by removed Actors MUST be omitted without
   rewriting the stored context; `version` continues to identify that stored
   context for `context_sync` optimistic concurrency.
-- Paging starts when `limit`, `cursor` or `max_bytes` is present; without them
-  the snapshot stays complete. A page holds at most `limit` tasks numbered
+- Paging starts when `limit`, `cursor` or `max_bytes` is present and takes
+  precedence over `read_for`. A page holds at most `limit` tasks numbered
   after `cursor` in `coordination.tasks` (and, for `full`, in `board`), halved
   until the whole answer fits `max_bytes`, and never fewer than one task. A
   task too large for the page on its own has its longest free text (notes,
@@ -8126,12 +9049,30 @@ Notes:
 - No detail returns coordination notes (`recent_decisions`, `recent_handoffs`):
   the feature was removed, and notes an older context file holds stay stored
   but unread.
-- `detail="summary"` omits `board` and live runtime probing. Its `attention`
+- The ordinary `detail="summary"` snapshot omits `board` and live runtime probing. Its `attention`
   fields are counts, but each task in
   `coordination.tasks` MUST retain every task-editor field, including
   `outcome`, `notes`, and `checklist`, so a summary refresh cannot erase a
   client's editable draft.
-- `detail="full"` returns the complete task objects and board projections.
+- The ordinary `detail="full"` snapshot returns the complete task objects and board projections.
+- `read_for` lets the daemon omit data a particular MCP read would discard.
+  The daemon still checks the entire task snapshot and resolves dependencies
+  before filtering. Both projections retain the brief, `version` and
+  `tasks_version`. They are for display only and MUST NOT supply editable drafts.
+  Clients MUST also accept the ordinary response when a daemon ignores the hint.
+  Other combinations of hint and detail leave the ordinary response unchanged.
+  - `bootstrap` with `summary` returns only the caller's state (matched by
+    `by`) and all open tasks in their original order, without board, counts
+    or attention lists. Task notes and outcomes can be shortened to the recovery
+    previews of 240 and 160 characters respectively, including a trailing
+    `...` when shortened.
+    Only this unpaged projection may include `recovery_times` on the caller's
+    state, with optional RFC 3339 strings `execution` and `mind_context` (see
+    [Context Ops §3.3](CCCC_CONTEXT_OPS_V1.md#33-agent-state)). Ordinary state
+    reads keep the whole record's `updated_at` and omit these internal inputs.
+  - `coordination` with `full` (including the default) omits the task list and
+    board, returns an empty `agent_states` list and keeps all task counts and
+    ordered attention lists. The attention rows omit `notes` and `outcome`.
 - MCP convenience tools MUST preserve their focused response contracts instead of
   exposing this complete snapshot: `cccc_coordination(action="get")` returns only
   `version`, `coordination` (the brief, without the task list), `attention`
@@ -8139,14 +9080,54 @@ Notes:
   `task_list`, plus `<list>_total` when the list is longer) and `tasks_summary`, while
   `cccc_agent_state(action="get")` returns only `version` plus the selected
   `agent_state` (or `agent_states` when no actor is selected). `include_warm=false`
-  keeps only `id`, `hot`, and `updated_at`. Coordination attention lists only open
+  keeps only `id`, `hot`, and `updated_at`. Both this lookup and
+  `cccc_bootstrap.recovery.self_state` use the exact, case-sensitive Actor ID.
+  A missing state stays absent even if a differently cased ID has a state.
+  Coordination attention lists only open
   tasks, and `tasks_summary` counts every status, archived included.
+- The bounded `cccc_bootstrap.recovery.task_slice` is a preview. Among active
+  assignments it favors work without a recorded wait or open dependency, then
+  the member's current task and work in progress. Direct handoffs and other
+  assignments to that member precede general waiting items in attention.
+  Within each class, waits and unresolved dependencies come last. A direct
+  handoff with `waiting_on=actor` can call for the recipient's attention now
+  if its dependencies are complete. It still counts as blocked on the board.
+  Checklist previews show in-progress steps first, then other unfinished steps,
+  retaining completed steps only for a fully checked list. These choices do not
+  change ownership, order on the task board, or permission to proceed. Read a
+  task in full before replacing its checklist.
+- MCP `cccc_bootstrap.context_hygiene` uses the execution write for `age_seconds`
+  and `stale`, and the mind context write for `mind_context_health.touched_at`
+  and `touch_age_seconds`. A section is stale when its age exceeds 1,200
+  seconds. Stale execution calls for `refresh_execution_state`. With ready
+  execution and only the mind context stale, the recommendation is
+  `execution_ready`. Elapsed time and a count of unrelated updates do not
+  call for rewriting background information.
+- When a section time is unavailable, its time and age and any undetermined
+  `stale` value are `null`. An otherwise ready section is `unknown`, with
+  `freshness_unknown` if no more specific recommendation applies. Missing
+  content still takes precedence. Never substitute the record's `updated_at`.
+  Existing data and older daemons can lack either time. An older daemon
+  rewriting the Group's agent states can drop times for all members.
+- MCP `cccc_bootstrap` checks a saved `active_task_id` against all open tasks
+  before limiting the preview. If a complete snapshot excludes that ID and
+  execution health would otherwise be `ready` or `unknown`, `context_hygiene` reports
+  `execution_health.status="task_not_open"` and `recommendation="check_saved_plan"`.
+  This does not establish why the ID is absent or change the member's saved
+  plan. Waiting tasks and work assigned to others can still be open.
 
 #### `context_sync`
 
 Args:
 ```ts
-{ group_id: string; by?: string; ops: Array<Record<string, unknown>>; dry_run?: boolean; if_version?: string }
+{
+  group_id: string
+  by?: string
+  ops: Array<Record<string, unknown>>
+  dry_run?: boolean
+  if_version?: string
+  include_still_open?: boolean // internal hint used by MCP cccc_task on completion
+}
 ```
 
 Operation item shape (normative minimum):
@@ -8168,8 +9149,27 @@ Result:
   changes: Array<Record<string, unknown>>
   version: string
   task_revisions?: Record<string, number>
+  still_open?: {
+    parent: { id: string; assignee: string | null; waiting_on: string } | null
+    my_active_sample: Array<{ id: string; waiting_on: string }>
+    note: string
+  }
 }
 ```
+
+MCP `cccc_task` requests `still_open` when an Actor uses `move` or `update` with
+`status="done"`. The daemon returns it only for an actual transition to done
+that remains committed, when the direct parent is planned or active, or the
+writer has other active assignments. The optional field is absent on a dry run,
+repeat completion, user or system write, or without the hint. A reopened task
+can finish again. The hint is for one completion, not bulk edits.
+
+The parent shows its current assignee (null if unassigned). The sample lists
+up to three other active tasks assigned to the writer, excluding that parent.
+Both come from the same final snapshot. A missing wait is shown as `none`.
+These are reminders, not a priority order or permission to proceed. In
+particular, dependencies, holds and handoffs still apply. Read the relevant
+task before acting. No extra event, message or wake-up is generated.
 
 Task reads carry `rev`. Existing-task ops may supply `if_task_rev`; a stale
 revision rejects the batch with `task_conflict` and details naming the task,
@@ -8179,6 +9179,12 @@ surviving tasks directly targeted by the batch. The field is absent for dry
 runs. `if_version` remains an independent whole-context guard. See
 `CCCC_CONTEXT_OPS_V1.md` for revision, no-op and batch semantics.
 
+MCP `cccc_task` rejects `action="move"` with any task edit field
+(`task.update` fields other than `task_id` and `if_task_rev`, including the
+`type` alias for `task_type`) as `invalid_args` before dispatch or remote
+forwarding. This includes an explicit null or empty value. Use
+`action="update"` with `status` to apply edits and the move in one batch.
+
 #### `task_list`
 
 Args:
@@ -8186,6 +9192,8 @@ Args:
 {
   group_id: string
   task_id?: string
+  include_parent?: boolean // with task_id only, defaults to false
+  read_for?: "open_tasks" // internal MCP hint for the default compatibility listing
   task_ids?: string // comma-separated exact ids, at most 100
   status?: "planned" | "active" | "done" | "archived"
   statuses?: string // comma-separated statuses for an atomic multi-column page
@@ -8203,6 +9211,7 @@ Result:
 // Exact lookup when task_id is present:
 {
   task: Record<string, unknown> & { children: Array<Record<string, unknown>> }
+  parent?: Record<string, unknown> | null // present only with include_parent=true
   tasks_version: string
   delete_info: { allowed: boolean; total: number; reason: string }
 }
@@ -8276,11 +9285,25 @@ Notes:
 - `task_id` takes precedence over other arguments, followed by `task_ids`.
   `status` and `statuses` MUST NOT be combined. A `statuses` request reads one
   task snapshot and returns every requested column at the same `tasks_version`.
+- `include_parent=true` requires a nonblank `task_id`. Resolve the selected task's
+  current `parent_id` in the same snapshot. Return the direct parent record without
+  expanding its children or ancestors, or `parent: null` for a root task. A missing
+  referenced record fails with `task_not_found`. The response's `tasks_version`
+  covers both records. Each task keeps its own revision for subsequent writes.
 - `include_index=true` adds an unfiltered, non-archived, lightweight task index.
   It is intended for relationship selectors; it is not a substitute for exact
   task detail.
+- `read_for="open_tasks"` lets the daemon replace each done or archived task
+  with just its `status` after dependency resolution and sorting. The default
+  MCP list counts these tasks but never displays them. Open tasks, row order
+  and `tasks_version` stay unchanged. The hint is ignored for exact lookups,
+  filtered listings, multi-column reads and daemon-side pages. Unknown hints
+  and requests without a hint retain the full response.
 - The MCP `cccc_task` tool (`action="list"` without `task_id`) reads the compatibility
-  listing with only `query`, `assignee` and `attention`, and returns one page of
+  listing with `query`, `assignee` and `attention` as its daemon filters. It
+  requests `open_tasks` only without those filters, an explicit status or
+  archive inclusion. An older daemon can return complete rows. MCP applies
+  its own `limit` and `offset` in either case and returns one page of
   summary rows from that snapshot: `{ tasks, statuses, counts, total, offset, limit,
   has_more, tasks_version, note }`. A row keeps `id`, `title` (longer than 120
   characters it is cut and ends in `...`), `status`, `rev`, `updated_at`, checklist
@@ -8299,8 +9322,22 @@ Notes:
   entry of `children` as the same summary row. A non-empty child list adds the same
   `note`. Read a subtask's notes and checklist with its own `task_id`. The daemon's
   response and Web task tree retain full child records.
+- On an exact MCP read, `include_parent=true` requests that same parent record.
+  Unless `include_archived=true`, the MCP tool still rejects an archived selected
+  task with `archived_hidden` and replaces an archived parent with `parent: null`
+  and `parent_hidden: "archived"`. An absent `parent` field does not establish that
+  a task has no parent. The tool rejects an incomplete combined read if the
+  daemon or remote Hub omits the requested field. The option is valid only
+  on reads by task ID. MCP rejects `include_parent=true` on writes before
+  dispatch, including when forwarding to a remote Hub.
 - For MCP task lists, a null or blank `task_id` counts as omitted and list filters
   remain in effect; a non-string, non-null value fails with `invalid_args`.
+- A nonblank `query` matches a case-insensitive substring of the task ID, title,
+  outcome, notes, assignee, priority, handoff target or the text of any one
+  checklist item, including completed items. Trim the query and lowercase both
+  strings for comparison. Item IDs and statuses are excluded. A match cannot
+  span separate items. Each task is listed at most once regardless of how many
+  fields or items match.
 - Filters are applied before pagination. Planned tasks sort newest-created first;
   other columns sort most-recently-updated first, with numeric task id as a stable
   tie-breaker.
@@ -8567,6 +9604,18 @@ business task succeeded or that the provider process stopped.
 
 Read returns `{ state: null | { generation, runtime, runtime_mode, runner, running, working, permissions } }` for the actual managed session. `working` reports whether a cancel had a target when read: a running turn or, for an ACP session, a prompt CCCC finished writing that has not ended, including before the provider reports the turn started. A prompt whose write has not completed does not count. `{ action:"cancel" }` acts on the turn current when the daemon handles it, which may have ended since the read. The Web port exposes GET/POST `/api/v1/groups/{group_id}/actors/{actor_id}/headless/control`. Read does not create a session. Write requires `by="user"`, exact `generation` and `{ action:"permission", request_id, allow:boolean }`, `{ action:"interaction", request_id, response }` or `{ action:"cancel" }`. Permission metadata contains the pending operation for user review, never private environment/configuration. For a still-running Cursor CLI session retained during an upgrade, pending `cursor/ask_question` and `cursor/create_plan` requests remain explicit user decisions. Metadata uses `kind=question` with `questions` or `kind=plan` with `overview` / `plan`; responses contain the documented Cursor `outcome` (answered/skipped/cancelled or accepted/rejected/cancelled). Answers MUST match all pending question IDs and allowed option IDs/cardinality. CCCC MUST bind pending interactions to the active session generation and turn, retire them on cancellation/completion/disconnect, and reject arbitrary RPC replies. Pi extension interactions use `kind=pi_confirm`, `pi_select`, `pi_input` or `pi_editor` with bounded provider title/message/options/placeholder/prefill. Confirmation uses the permission action with boolean `allow`; select/input/editor use the interaction action with `{value:string}` or `{cancelled:true}`. Unrecognized fields MUST NOT be forwarded to the provider. Select values MUST match an advertised option. These are explicit extension decisions, not a claim of native filesystem sandboxing. Voice structured controls use the same interaction action and validator. `request_id` MUST be an opaque CCCC-generated token unique to each pending interaction and bound to its exact turn; clients MUST echo it unchanged. Provider JSON-RPC ids remain private to the adapter and MUST NOT serve as these tokens, because providers may reuse them across turns. Stale tokens, generations and settled requests fail without modifying another session. Cancellation stops the current turn; ordinary queued Group messages remain owned by the ledger.
 
+For interactive ACP `session/request_permission` requests with multiple
+`allow_once` or multiple `reject_once` options, the `kind="permission"` entry
+includes `choices: string[]` in provider order. The title carries the question
+text when available. The list includes only named one-time options with IDs.
+The user answers through `action="interaction"` with
+`response: { choice_index: number }`, a zero-based index into that request's
+`choices`. The session owner MUST send the corresponding original `optionId`.
+It MUST reject a boolean, an out-of-range index or an ambiguous ID without
+answering or retiring the request. Neither Actor nor Chet controls can grant
+a persistent permission through this choice. Ordinary allow/deny requests and
+automatic policies retain their existing behavior.
+
 For Pi, `permissions` lists only interactions whose provider-supplied timeout
 has yet to elapse, together with interactions that have no timeout. Expired
 requests are retired before checking incoming interaction capacity and identity.
@@ -8805,8 +9854,8 @@ Result:
 
 Notes:
 - `daemon_diagnostics` reads the diagnostics log of a daemon started by the `cccc` CLI: `ccccd-diagnostics.log` and its previous file `ccccd-diagnostics.log.1` in the daemon directory, each at most 1 MiB. `lines` counts across both files, oldest first. Reading, clearing and rotation hold the same lock. A daemon started through the library's `run()` does not install it; an embedding application may opt in with `run_with_diagnostics()`.
-- Each line is a JSON object whose `kind` is `start`, `rotation` or `event`, with `ts`, `version` and `source_id`. An `event` line adds `level`, `module` and `line`, and when known `file` (relative to the source tree), `group_id`, `actor_id`, `event_id`, `code` and `action`. Only WARN and ERROR events from the daemon, core and runtime crates are recorded, with one exception. On Linux with glibc, the daemon schedules a request to the allocator to return unused pages to the system at five-minute intervals, the first five minutes after it starts, and records an INFO event with `action` `memory_trim` for the first of these and for any that takes longer than 200 ms. That event adds `duration_ms` (integer milliseconds), optional `rss_before_kib` and `rss_after_kib` (integer KiB estimates read from `/proc/self/status`, present only when they could be read) and `trim_released` (boolean, whether the allocator reported returning memory). Message text, error text, paths and provider output are never recorded; `code` and `action` come from fixed allow-lists.
-- Repeats with the same level, source location, Group, Actor, code and action are written at most once a minute; the next written line carries `suppressed`, the number held back. Repeats held back when the repetition stops are not written.
+- Each line is a JSON object whose `kind` is `start`, `rotation` or `event`, with `ts`, `version` and `source_id`. An `event` line adds `level`, `module` and `line`, and when known `file` (relative to the source tree), `group_id`, `actor_id`, `event_id`, `code` and `action`. Only WARN and ERROR events from the daemon, core and runtime crates are recorded, with one exception. On Linux with glibc, the daemon schedules a request to the allocator to return unused pages to the system at five-minute intervals, the first five minutes after it starts, and records an INFO event with `action` `memory_trim` for the first of these and for any that takes longer than 200 ms. That event adds `duration_ms` (integer milliseconds), optional `rss_before_kib` and `rss_after_kib` (integer KiB estimates read from `/proc/self/status`, present only when they could be read) and `trim_released` (boolean, whether the allocator reported returning memory). A request or maintenance task that takes 1 s or more from asking for its dispatch permit to the end of its handler records a WARN event with `action` `slow_dispatch` once the permit is released. It adds `op` (the operation name, `unknown` for an unrecognized operation, or `delivery_drain` or `automation_group_tick` for maintenance), `permit` (the permit kind) and three integer millisecond fields: `permit_wait_ms` (until permit acquisition returns, including the check whether a `reply` crosses Groups), `worker_wait_ms` (from acquiring the permit until the handler starts on a worker thread) and `handler_ms`. Its `group_id` comes from the request's `group_id` argument or from the Group under maintenance. It is included only if it starts with `g_`, contains only ASCII letters, digits and underscores, and is at most 64 bytes long. This check does not verify that the Group exists. Message text, error text, paths and provider output are never recorded; `code` and `action` come from fixed allow-lists.
+- Repeats with the same level, source location, Group, Actor, code and action, and for `slow_dispatch` the same `op`, are written at most once a minute; the next written line carries `suppressed`, the number held back. Repeats held back when the repetition stops are not written.
 - Diagnostics are best effort: a write that finds the in-process writer or the file lock busy is skipped rather than waiting for it. A single write may still be delayed by the filesystem, and a write error does not change the result of any daemon operation. The `daemon` log (`ccccd.log`) is separate and not bounded by these limits.
 
 #### `debug_clear_logs`
@@ -8847,6 +9896,8 @@ Result:
 
 Optional extension, advertised by `ping.capabilities.term_attachment_status`.
 Clients MUST NOT assume this operation is available when that capability is false.
+The `group_id` and `actor_id` must identify a Group member with a PTY. The same
+target requirement applies to `terminal_status` and `terminal_write`.
 
 Args:
 ```ts
@@ -8904,7 +9955,7 @@ After a successful handshake, the connection becomes a terminal stream (see §4.
 Notes:
 - `term_resize` MUST be sent over a separate daemon connection (the PTY stream is not NDJSON).
 - `term_attach` returns `not_pty_actor` when the actor is not effectively running on the PTY runner. An Actor's own PTY stays reachable, running or kept after it exited, until a launch replaces it, whatever Runtime was saved since.
-- Control mode MAY recreate a missing native terminal for an already-running managed Actor without replacing its provider. Viewer mode only attaches to an existing terminal; it MUST NOT launch one. Neither mode starts a stopped provider.
+- Control mode MAY recreate a missing native terminal for an already-running managed Actor whose current owner exposes a native terminal, without replacing its provider. Viewer mode only attaches to an existing terminal; it MUST NOT launch one. Neither mode starts a stopped provider.
 - `attachment_id` and `initial_output` are optional extensions. Callers MUST
   consult `ping.capabilities.term_attachment_status` and
   `ping.capabilities.term_attach_snapshot_v1` before depending on them. The
@@ -8952,6 +10003,187 @@ Notes:
 - The WebSocket bridge sends opcode `6` with `{terminal_writable}` whenever takeover or disconnect
   changes the attachment's writer ownership. Clients MUST update their writable state from this
   frame instead of retaining the handshake value for the lifetime of the connection.
+
+**Group terminals.** A Group terminal is an administrator-operated shell in the Group's workspace.
+The daemon runs at most one such shell per Group, independently of Group actor
+state. Local IPC trusts its caller to supply the caller identity. Administrator
+operations require a real `group_id` and explicit `by: "user"`. They reject
+requests carrying a native or Web actor binding or `_voice_origin`. Web verifies
+the current instance administrator before granting access and during each
+attachment. Member terminal operations cannot address a Group terminal.
+
+The daemon starts the shell in the canonical directory of the active workspace
+at the time of explicit start. Without a usable directory, start fails with
+`group_workspace_unavailable` or a runtime error. A running shell retains its
+working directory if the active workspace changes. On Unix the default is the
+account's login shell. On Windows the daemon selects PowerShell from the
+installation environment. The launch sets the daemon's `CCCC_HOME` and filters
+out other inherited `CCCC_*` settings. It carries no actor identity.
+
+Disconnecting a browser detaches that client. Exiting the shell, explicitly
+closing the terminal, deleting or resetting the Group, or an ordinary daemon
+shutdown ends the session. On Linux, a terminal started under an independent
+owner keeps running during `shutdown_preserving_agents` and can be attached
+again at the same generation. A shell started by an earlier daemon with local
+ownership ends when that daemon stops. On platforms where Group terminals
+remain local, stopping the daemon ends the shell.
+On Unix, closing hangs up the shell so it can notify its jobs. Processes
+deliberately started to outlive the shell may continue to run.
+Stopping or pausing the Group's actors leaves its terminal open. Terminal input
+and output are not recorded in the Group ledger. Retained output is kept in
+memory for live attachments and reconnects to the current generation.
+
+The administrator can invite one local member or Chet into a running
+generation. The invited session may read the screen and write to the same PTY.
+The user may pause its writes, end its access, or approve a temporary exclusive
+step. The invitation, receipts, and recent writes are in memory and end with
+the terminal. Removal, restart, or loss of the invited runtime ends its access.
+For a retained shell, the previous owner's controller epoch ends its
+invitations, read versions, approvals and attachments. Successors check that
+previous input has left the input lane before granting new writer access.
+The same shell keeps its input state and any interrupted-paste protection.
+
+#### `group_terminal_status`
+
+Args: `{ group_id: string, by: "user" }`. Returns
+`{ group_id: string, running: boolean, generation: string | null, collaboration?: GroupTerminalCollaboration }`.
+This read also returns `chet_available: boolean`, based on whether the daemon
+currently holds a live Group terminal lease for Chet. An invitation rechecks
+availability when the request is handled.
+When the Group has no running terminal, returns `running: false` and
+`generation: null`. Reading status never starts a shell.
+
+```ts
+type GroupTerminalCollaboration = {
+  rev: number
+  invited: { kind: "member", actor_id: string } | { kind: "chet" } | null
+  paused: boolean
+  lock: { request_id: string, reason: string, minutes: number, expires_at_ms: number | null, held: boolean } | null
+  interrupted_paste_id: string | null
+  recent_writes: { at_ms: number, action: "run" | "keys", text: string, result: "written" | "uncertain" }[]
+}
+```
+
+`rev` is monotonic within the generation. A consumer should ignore a status
+from an older revision or a different generation. Recent writes are newest
+first and show only attempts that put bytes into the PTY.
+
+#### `group_terminal_start`
+
+Args: `{ group_id: string, by: "user", cols?: number, rows?: number }`.
+Starts a terminal with a new opaque generation and returns the status above.
+If the Group already has a running terminal, returns its current generation.
+When supplied, both dimensions must be integers (`cols`: 10–4096,
+`rows`: 2–4096). The default is 120 columns and 32 rows. If another runtime
+is starting, the server retries briefly between dispatches, and can return
+`runtime_start_busy` before creating a terminal.
+Only an explicit start request may start a shell.
+
+#### `group_terminal_attach` (streaming upgrade)
+
+Args: `{ group_id: string, generation: string, by: "user", since?: number,
+bootstrap?: "snapshot_v1", cols?: number, rows?: number,
+mode?: "control" | "viewer", takeover?: boolean }`.
+Attaches to an existing running terminal at the exact generation. Snapshots,
+output and cursors follow `term_attach`. On the input stream each frame is
+a four-byte unsigned big-endian length followed by that many PTY bytes
+(1 through 67,108,863). A frame must arrive complete before it is considered
+for writing. One frame holds the same input gate used for an agent's write.
+The response includes the actual Group ID and generation, and omits `actor_id`.
+Reconnects to a live generation can have new attachment IDs without creating
+new shells. Fails with `group_terminal_closed` when no shell is running or
+`group_terminal_changed` when the generation is stale.
+
+#### `group_terminal_attachment_status`
+
+Args: `{ group_id: string, generation: string, by: "user", attachment_id: number }`.
+Returns `{ terminal_writable: boolean, collaboration: GroupTerminalCollaboration }`
+for the given attachment to the exact running generation. An exclusive step
+blocks user keystrokes without transferring attachment ownership. Web treats
+an unverified writer as read-only.
+
+#### `group_terminal_resize`
+
+Args: `{ group_id: string, generation: string, by: "user", attachment_id: number,
+cols: number, rows: number }`. Only the current writer of the exact generation
+can resize it. Returns `{ cols: number, rows: number }`. Uses the dimension
+bounds of `group_terminal_start`. A viewer receives `viewer_only`.
+
+#### `group_terminal_stop`
+
+Args: `{ group_id: string, generation: string, by: "user" }`. Closes and
+terminates the running shell of that generation, and returns the status above.
+An already closed terminal remains closed. A different running generation is
+preserved and returns `group_terminal_changed`.
+
+#### Group terminal collaboration controls
+
+All controls take `{ group_id: string, generation: string, by: "user" }`
+and return the current terminal status. They operate only on its exact generation.
+
+| Operation | Extra arguments | Effect |
+| --- | --- | --- |
+| `group_terminal_invite` | `invitee: { kind: "member", actor_id: string } \| { kind: "chet" }` | Invite the indicated live local session. Replaces any other invitation. |
+| `group_terminal_end_collab` | | End the invitation and its exclusive step. |
+| `group_terminal_pause` | `paused: boolean` | Pause or resume agent input. Pausing also releases the exclusive step. |
+| `group_terminal_lock_decide` | `request_id: string`, `approve: boolean` | Decide the currently pending exclusive step. |
+| `group_terminal_unlock` | | Release the current exclusive step or cancel its request. |
+| `group_terminal_paste_clear` | `paste_id: string` | Confirm that the indicated interrupted paste was handled in the terminal. |
+
+An obsolete lock decision or paste confirmation fails with
+`group_terminal_control_changed`. A held step ends when the user unlocks it,
+the agent releases it, the duration elapses, or the invitation or write
+permission ends. When a partial write leaves a recorded paste interruption,
+agent writes stay blocked until the interruption is cleared.
+
+#### `group_terminal_agent`
+
+Args: `{ group_id: string, by: string, action: "read" | "run" | "keys" | "lock" | "release" | "receipt" }`
+plus the relevant fields below. The local MCP port supplies the caller and its
+session identity. The daemon checks the live invitation before returning
+terminal content or allowing input. A Web model, remote native session, or a
+local session outside its own Group cannot use a member invitation. Chet
+requires its current host instance to hold a daemon lease.
+For a managed local member, the daemon checks the current runtime in that
+Group and matches any member or launch stamp supplied by the host.
+
+- `read` accepts `cursor?: number`, `yield_time_ms?: number` (0–30000), and
+  `max_output_bytes?: number` (default 20000, capped at 200000). It returns the
+  visible screen, displayed text since the cursor with any gap reported, and
+  observations of the foreground and input line. It can return an opaque
+  one-write `version` tied to the read, invitation and input sequence. After
+  recent input from another source it waits briefly before issuing a version.
+  Once user text is observed at a shell prompt, editing keys alone MUST NOT
+  make the line available for an agent write. Common history, completion,
+  search and yank keys can also put input on an empty line. A submit, interrupt or change of
+  foreground process group clears this observation. Bracketed paste is data.
+  Losing local session access revokes the invitation. A Group stop MUST
+  attempt to revoke the invited managed member before stopping its process.
+  Failure to reach the terminal owner does not block the stop. A Group stop
+  leaves Chet and externally owned sessions running. A pending read MUST
+  recheck access before returning terminal output, including a fresh read
+  accompanying a refused write.
+  `output_after_input` reports an observation of output arrival.
+- `run` takes one printable `command` line, excluding Enter, and adds Enter.
+  `keys` takes a `keys` array of names or printable text. Both take
+  `version: string` and a new `request_id: string`. Confirmed input conflicts
+  and revoked permissions block the write. Results are `not_written`,
+  `written`, or `uncertain`. An uncertain write must not be replayed automatically.
+  A refusal due to an absent or stale read version can include a fresh
+  `read` result, authorized and sampled like an explicit read.
+- `lock` takes `reason: string` and `minutes?: number` (1–10, default 5). A
+  pending request confers no exclusive access. `release` ends that request
+  or the approved step.
+- `receipt` takes `request_id: string` and returns the retained result for it.
+  A missing receipt returns `uncertain` with `receipt_found: false`.
+
+#### `group_terminal_chet_lease` (streaming upgrade)
+
+The local Chet host opens this connection with
+`{ by: "user", instance: string }` and keeps it open for the life of that
+runtime. The server registers the instance and ends its invitations on
+disconnect or supersession. Port-supplied Chet instance identity is not a
+public tool argument.
 
 ### 8.12 Ledger Maintenance
 
@@ -10752,7 +11984,7 @@ Takes `{by, node_id: string}` and returns `{revoked: true}`. Fence the grant dur
 
 #### `session_node_relay_set`
 
-Takes `{by, enabled: boolean}` and returns `{relay}`. Save a separate switch, off by default. Enabling requires an eligible Remote Access origin and cannot start Remote Access or a stopped gateway. Disabling stops relay advertisement and forwarding, closes relay paths, and invalidates outstanding relay bootstrap permissions. Direct paths and the application enrollment authority of unexpired tickets are preserved.
+Takes `{by, enabled: boolean}` and returns `{relay}`. Save a separate switch, on by default: a Home that never chose keeps the relay on, so it becomes effective whenever a live gateway and an eligible Remote Access origin exist, and iroh then prefers a direct path whenever one works. Only an explicit choice is saved; the earlier `relay_enabled` state field is not read, because it recorded `false` for Homes that never touched the switch. Enabling explicitly requires an eligible Remote Access origin and cannot start Remote Access or a stopped gateway. Disabling stops relay advertisement and forwarding, closes relay paths, and invalidates outstanding relay bootstrap permissions. Direct paths and the application enrollment authority of unexpired tickets are preserved.
 
 #### `session_node_source_list`
 

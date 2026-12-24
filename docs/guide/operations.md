@@ -52,14 +52,18 @@ When a group appears stuck:
 4. Check runtime delivery, Inbox read state, pending replies, and tracked tasks.
 5. Check automation and delivery policy.
 
-Useful commands:
+In a POSIX shell, check the current Group without consuming Mail:
 
 ```bash
 cccc daemon status
 cccc actor list
-cccc inbox --actor-id <actor_id>
+cccc inbox-summary --cutoff "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cccc tail -n 100 -f
 ```
+
+Find the agent's `actor_id` in the summary and check `awaiting_count` for
+Mail still waiting. Avoid `cccc inbox` during triage. It advances the agent's
+read cursor, so the agent's next Inbox read skips the returned messages.
 
 ## 4) Fast Recovery Playbook
 
@@ -93,11 +97,16 @@ yourself keep running. On Linux and Apple Silicon Macs running the native arm64 
 `cccc daemon stop --keep-agents` also keeps managed agents running. See
 [Keeping agents across a restart](#keeping-agents-across-a-restart).
 
+**Upgrading from 0.4.70?** Let Chet finish first. In that release, stopping
+the Web service interrupts Chet even with `--keep-agents`. The next time
+you give Chet work, it tries to resume the saved conversation.
+
 | Part | After the daemon starts again |
 | --- | --- |
 | Groups, messages, tasks, context, automation rules | Kept; they are files in `CCCC_HOME`. Each Group keeps its state, and the agents of a stopped Group are not started. |
 | Message delivery | Delivery, read and reply records are kept. Send messages not yet handed over are delivered. A handoff without a recorded result becomes uncertain and is not resent; see [Delivery and recovery](runtimes.md#delivery-and-recovery). |
-| Agents CCCC manages | CCCC tries to start the enabled agents of a running Group again; in a paused Group, headless agents are not started. The live terminal, its input mode and its output buffer are not carried over, and a turn that was running does not continue. Whether an agent picks up its previous conversation depends on its [runtime](runtimes.md). With durable persistence on, earlier terminal output stays readable ([Terminal history](terminal-history.md#cursor-and-restart-boundaries)). |
+| Agents CCCC manages | After a normal stop, CCCC tries to start the enabled agents of a running Group again. In a paused Group, headless agents are not started. The live terminal, its input mode and its output buffer are not carried over, and a turn that was running does not continue. Whether an agent picks up its previous conversation depends on its [runtime](runtimes.md). With durable persistence on, earlier terminal output stays readable ([Terminal history](terminal-history.md#cursor-and-restart-boundaries)). |
+| Chet | When you keep agents (Linux, and Apple Silicon Macs running the native arm64 build), Chet keeps running with its current turn and any approval it is waiting for. Requests already in Chet's queue stay there under the same rules, and the Web does not submit them again. Otherwise CCCC stops Chet: a turn that was running does not continue, and waiting requests are not run or sent again. Chet starts again when it is next given work and tries to resume the saved conversation, as its other starts do. A Chet you stopped stays stopped. |
 | [Sessions you started](local-sessions.md) | They keep running, but CCCC tool calls fail while the daemon is down. Their receive channel reconnects after start, and messages waiting for them are delivered. Paired remote device sessions are hosted by the daemon: restarting only Web keeps direct device connections up, while restarting the daemon closes the gateway on shutdown and restores a configured gateway with enabled devices once the daemon listener is ready. |
 | Automation | Rules and their schedule clocks are kept. An enabled rule whose clock fell due while the daemon was down fires once, on the first scheduler tick that can carry it out: nothing runs while its Group is paused or stopped, and a notification with no enabled recipient waits. Resuming a paused Group resets the clocks, so runs missed while it was paused are skipped. |
 | [Voice secretary](voice-secretary.md) | Its shared conversation is not restored. |
@@ -116,6 +125,30 @@ started keep running with their terminal and output, and a turn that was running
 continues. `cccc daemon start` lists the members it found. Web reconnects to
 their retained browser pages when it starts. A message whose
 delivery was in progress is settled after the start and is not sent twice.
+
+Starting with 0.4.71, Chet is kept the same way. Its current turn continues. Requests already in
+Chet's queue stay there under the same rules, and the Web does not submit them
+again. An approval Chet is waiting for stays open until you answer it; CCCC
+never answers one for you. A realtime call ends when CCCC restarts, and
+anything the call had not yet handed to Chet does not carry over.
+
+On Linux the same choice also keeps Group terminals running. In the Web update
+dialog choose **Keep agents and Group terminals running**. After restarting
+CCCC with the same home, open the Group terminal to continue in the same shell.
+Anything that ran during the restart can appear when the terminal reconnects,
+subject to the retained output limit. Invite members or Chet again if you want
+them to help. Their previous approvals and locks end with the old connection.
+A Group terminal left open across an update keeps using the program it
+started with. To move it to the current build, finish or save the work in it,
+choose **Close the terminal** and confirm, then select the terminal tile in the
+Runtime Dock and choose **Open terminal**. After an update to another version
+that kept Group terminals, the update result shows these steps.
+
+Before upgrading from a build that keeps its Group terminals in the daemon,
+finish work in those shells. They end when that earlier daemon stops, even
+when its agents are kept. Before returning to a build that cannot take over
+the current holder, run a plain `cccc daemon stop` with the current executable
+and confirm that the retained resources have stopped.
 
 - If the daemon crashes, its agents keep running in the same way and the next start
   reattaches them.
@@ -186,10 +219,19 @@ On Linux and macOS, when the CCCC host started its own daemon, open
 **Settings > This instance > Update** and select **Restart CCCC**, or type
 `/restart` in the terminal interface. The confirmation shows whether CCCC
 will use the current program or a new build at its launch path. Choose
-**Keep agents running** where offered, or **Restart agents** to restart them
+**Keep agents and Group terminals running** on Linux or **Keep agents running**
+on Apple Silicon where offered. Choose **Restart agents** to restart them
 along with CCCC. In the terminal, the choices are **Keep agents and restart
 CCCC** (where offered) and **Restart agents with CCCC**. The Web reconnects
 at the same address and shows the result.
+
+Starting with 0.4.71, the daemon manages Chet. Closing or restarting only
+the Web service leaves Chet and its work running, and the Web reconnects to it
+when it starts. Group messages to `@chet` sent while the Web service is down
+are handled once it is back. When the daemon and the Web service are started
+separately, Chet finds its Runtime and that Runtime's configuration through the
+daemon's environment; a Web service started with a different environment does
+not change it.
 
 To run multiple instances on one machine, use a distinct `CCCC_HOME` and Web
 port for each. A restart only reconnects to sessions in its own home. Instances
@@ -278,15 +320,17 @@ when the website installer installed CCCC and the `cccc` or `cccc web` that
 serves this Web also started its daemon, select **Update now** in the Web and
 choose how to handle your agents.
 
-- **Keep agents running** downloads the release and checks whether CCCC can keep
-  the current agents. If the check fails, the current instance and its agents
-  continue running. See [Keeping agents across a restart](#keeping-agents-across-a-restart).
+- **Keep agents and Group terminals running** on Linux and **Keep agents running**
+  on Apple Silicon download the release and check whether CCCC can keep the
+  current resources. If the check fails, the current instance continues running.
+  See [Keeping agents across a restart](#keeping-agents-across-a-restart).
 - **Restart agents** stops the managed agents for the update. When CCCC starts
   again, it starts eligible agents according to their Group and member settings.
   See [What a daemon restart keeps](#what-a-daemon-restart-keeps).
 
 In the terminal interface, select **Keep agents; update** or **Update and
-restart agents** from the `/update` menu.
+restart agents** from the `/update` menu. On Linux the keep choices in the
+terminal interface also keep Group terminals.
 
 During the update, the Web disconnects. It shows the result when CCCC returns
 at the same address. A host that offers only a restart shows **Update and

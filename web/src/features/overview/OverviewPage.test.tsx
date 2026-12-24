@@ -29,6 +29,14 @@ vi.mock("../../services/api/pendingReplies", () => ({
 vi.mock("../../services/api/actors", () => ({ fetchActors: api.actors }));
 vi.mock("../../services/api/context", () => ({ fetchContext: api.context, sendMessage: api.send }));
 vi.mock("../../services/api/messaging", () => ({ fetchLedgerTail: api.tail }));
+vi.mock("../../services/api/claudeUsage", () => ({
+  fetchClaudeLimits: vi.fn().mockResolvedValue({ ok: false }),
+  fetchAntigravityLimits: vi.fn().mockResolvedValue({ ok: false }),
+}));
+vi.mock("../../services/api/chet", () => ({
+  fetchChetUnattended: vi.fn().mockResolvedValue({ ok: false }),
+  updateChetUnattended: vi.fn().mockResolvedValue({ ok: false }),
+}));
 
 import { OverviewPage } from "./OverviewPage";
 

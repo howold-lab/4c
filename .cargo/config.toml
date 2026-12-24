@@ -1,2 +1,4 @@
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+# v0 names stay short. The older scheme gives a parser that str0m uses names of over 200 KB,
+# and link.exe stops with LNK1318 when a name passes 64 KB.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "symbol-mangling-version=v0"]

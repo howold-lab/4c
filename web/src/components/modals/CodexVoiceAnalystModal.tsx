@@ -1,51 +1,44 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import { UnderlineTabs } from "../ui/underline-tabs";
 import { useTranslation } from "react-i18next";
 import { isAutoRecoveringAnalystDisconnect } from "../../features/codexVoice/codexVoiceAttention";
 import {
   CodexVoiceAnalystPane,
-  CodexVoiceAnalystSummaryBar,
+  ChetActivitySummary,
+  ChetActivityToggle,
 } from "../../features/codexVoice/CodexVoiceConsolePanes";
 import { CodexVoiceSplitLayout } from "../../features/codexVoice/CodexVoiceSplitLayout";
+import { splitConversationWidth } from "../../features/codexVoice/codexVoiceSplitRatio";
 import { useGroupStore, useModalStore } from "../../stores";
-import { CodexVoiceMessageSources } from "../../features/codexVoice/CodexVoiceMessageSources";
-import {
-  voicePhaseDotState,
-  voicePhaseHasLocalActivity,
-} from "../../features/codexVoice/codexVoicePhase";
-import {
-  codexVoiceAnalystReadinessProblem,
-  codexVoiceCallReadinessProblem,
-  codexVoiceCallStatus,
-  codexVoiceDisplayIdentity,
-} from "../../features/codexVoice/codexVoiceControllerText";
+import { codexVoiceAnalystReadinessProblem } from "../../features/codexVoice/codexVoiceControllerText";
 import type { CodexVoiceSessionController } from "../../features/codexVoice/useCodexVoiceSessionController";
 import { ChetHead } from "../../features/chet/ChetHead";
 import { ChetImChannelsBadge } from "../../features/chet/ChetImChannelsBadge";
 import { ChetReadinessRows } from "../../features/chet/ChetReadinessRows";
-import { ChetConversationPane, ChetStopWorkButton } from "../../features/chet/ChetConversationPane";
+import type { TerminalInterrupt } from "../../features/voice/NativeSessionTerminal";
+import { chetConfirmationGeneration } from "../../features/chet/chetLifecycle";
+import { ChetConversationPane } from "../../features/chet/ChetConversationPane";
 import type { ChetConversation } from "../../features/chet/useChetConversation";
+import { ChetEditDialog } from "../../features/chet/ChetEditDialog";
+import {
+  ChetActionBar,
+  ChetHeadActions,
+  ChetUnattendedSwitch,
+} from "../../features/chet/ChetHeadActions";
+import { useChetRestart } from "../../features/chet/useChetRestart";
+import type { useCodexVoiceAnalystSettings } from "../../features/codexVoice/useCodexVoiceAnalystSettings";
 import type { ProcessRecoveryOwner } from "../../services/api/processRecovery";
 import { useModalA11y } from "../../hooks/useModalA11y";
-import {
-  ChevronDownIcon,
-  MicrophoneIcon,
-  MicrophoneOffIcon,
-  SettingsIcon,
-  StopIcon,
-  VoiceWaveformIcon,
-  VolumeIcon,
-} from "../Icons";
+import { ChevronDownIcon } from "../Icons";
 import { Button } from "../ui/button";
-import { IconButton } from "../ui/icon-button";
-import { Switch } from "../ui/switch";
 import { useUnattendedStore } from "../../stores/useUnattendedStore";
-import { ModalFrame } from "./ModalFrame";
+import { ModalFrame, type ModalAnchor } from "./ModalFrame";
 import { useChatObscuringView } from "../../hooks/useChatObscuringView";
 import { ProcessRecoveryDialog } from "./ProcessRecoveryDialog";
+import { useGroupTerminalAvailable } from "../../features/groupTerminal/groupTerminalAccess";
+import { GroupTerminalTargetDialog } from "../../features/groupTerminal/GroupTerminalTargetDialog";
 import { SettingsNotice } from "./settings/SettingsKit";
-import { VoiceProviderSelect } from "../../features/codexVoice/VoiceProviderSelect";
-import { SpeakingVoiceSelect } from "../../features/codexVoice/SpeakingVoiceSelect";
+import { structuredVoiceRuntimeLabel } from "../../features/voice/voiceRuntimeOptions";
 
 type Props = {
   isOpen: boolean;
@@ -53,15 +46,78 @@ type Props = {
   isSmallScreen: boolean;
   controller: CodexVoiceSessionController;
   chet: ChetConversation;
+  /** Chet's Runtime draft, which the edit dialog shows. */
+  settingsForm: ReturnType<typeof useCodexVoiceAnalystSettings>;
+  /** Lets the draft read the saved settings while the edit dialog is open. */
+  onSettingsActiveChange: (active: boolean) => void;
   onClose: () => void;
   onOpenSource?: (groupId: string, eventId: string) => void;
+  /** Opens a Group's terminal with a command beside it; `beforeLeave` runs once it may. */
+  onOpenGroupTerminal?: (groupId: string, command: string, beforeLeave?: () => void) => void;
 };
 
 type MobilePane = "conversation" | "analyst";
 const VOICE_CONSOLE_SPLIT_MEDIA_QUERY = "(min-width: 1024px)";
-const IN_CALL_PHASES = new Set(["listening", "responding", "speaking", "analysing"]);
+/** The anchored panel's width with the Activity shown, as its class sets it. */
+const PANEL_WIDTH = 1180;
+/** ModalFrame's 1px border on each side. */
+const PANEL_BORDERS = 2;
 const NOTICE_ROW_CLASS =
   "flex flex-none flex-wrap items-center justify-between gap-3 border-b border-[var(--glass-border-subtle)] px-5 py-2.5 sm:px-6";
+
+/**
+ * Where Chet opens on desktop: above the sidebar's tool row at its left edge, with the voice
+ * panel's 6px gap and 8px clear of the window's edges, so the row's two entries open the same
+ * way, and the row itself left live. Measured against the dialog's own overlay, which follows the
+ * visible viewport. Null when the row is not on screen; the dialog then opens centred.
+ */
+function useToolRowAnchor(
+  active: boolean,
+  panel: RefObject<HTMLDivElement | null>,
+): ModalAnchor | null {
+  const [anchor, setAnchor] = useState<ModalAnchor | null>(null);
+  useLayoutEffect(() => {
+    if (!active) return undefined;
+    const read = () => {
+      const box = panel.current?.parentElement?.getBoundingClientRect();
+      const row = document
+        .querySelector<HTMLElement>("aside [data-sidebar-tool-row]")
+        ?.getBoundingClientRect();
+      if (!box || !row || row.width <= 0 || row.height <= 0) {
+        setAnchor(null);
+        return;
+      }
+      // The voice panel's collision padding puts its left edge here, in line with the entries.
+      const left = Math.max(8, Math.round(row.left - box.left));
+      setAnchor({
+        left,
+        bottom: Math.round(box.bottom - row.top + 6),
+        maxWidth: Math.round(box.width - left - 8),
+        maxHeight: Math.round(row.top - 6 - box.top - 8),
+        // The row stays live, so one press on the voice entry switches over, as one press on
+        // Chet does from the voice panel, and the Chet entry closes Chet again.
+        passThrough: {
+          left: Math.round(row.left - box.left),
+          top: Math.round(row.top - box.top),
+          right: Math.round(row.right - box.left),
+          bottom: Math.round(row.bottom - box.top),
+        },
+      });
+    };
+    read();
+    window.addEventListener("resize", read);
+    // The sidebar's resize handle reaches into the row, so the row can change width while Chet
+    // is open; its pass-through area has to follow.
+    const row = document.querySelector<HTMLElement>("aside [data-sidebar-tool-row]");
+    const observer = row && typeof ResizeObserver !== "undefined" ? new ResizeObserver(read) : null;
+    if (row) observer?.observe(row);
+    return () => {
+      window.removeEventListener("resize", read);
+      observer?.disconnect();
+    };
+  }, [active, panel]);
+  return active ? anchor : null;
+}
 
 function analystResultSignature(analyst: CodexVoiceSessionController["analyst"]): string {
   if (!analyst) return "";
@@ -70,8 +126,9 @@ function analystResultSignature(analyst: CodexVoiceSessionController["analyst"])
 }
 
 /**
- * Chet, the global assistant: typed and spoken requests in one conversation, with the
- * shared Analyst beside it. Closing only hides the dialog; work and calls keep running.
+ * Chet, the global assistant: its conversation, with the shared Analyst beside it. The realtime
+ * voice is not here: it has its own entry and call panel, whoever it talks to. Closing only
+ * hides the dialog; Chet's work and any call keep running.
  */
 export function CodexVoiceAnalystModal({
   isOpen,
@@ -79,24 +136,54 @@ export function CodexVoiceAnalystModal({
   isSmallScreen,
   controller,
   chet,
+  settingsForm,
+  onSettingsActiveChange,
   onClose,
   onOpenSource,
+  onOpenGroupTerminal,
 }: Props) {
-  const { t } = useTranslation("modals");
+  const { t } = useTranslation(["modals", "chat"]);
   const [analystExpanded, setAnalystExpanded] = useState(false);
+  const [interrupt, setInterrupt] = useState<TerminalInterrupt | null>(null);
   const [recoveryOwners, setRecoveryOwners] = useState<ProcessRecoveryOwner[] | null>(null);
-  const openSettings = useModalStore((state) => state.openCodexVoiceSettings);
+  // A command from an answer that names no Group waits here while the reader picks one.
+  const [bringing, setBringing] = useState<string | null>(null);
+  const terminalAvailable = useGroupTerminalAvailable();
+  const hasGroups = useGroupStore((state) => state.groups.length > 0);
   const openSettingsTarget = useModalStore((state) => state.openSettingsTarget);
+  // Chet and the Group picker close only once navigation may proceed: cancelled over
+  // unsaved edits, both stay open and nothing is placed.
+  const openTerminal =
+    onOpenGroupTerminal && terminalAvailable && hasGroups
+      ? (groupId: string, command: string) =>
+          onOpenGroupTerminal(groupId, command, () => {
+            setBringing(null);
+            onClose();
+          })
+      : undefined;
+  const bringToTerminal = openTerminal
+    ? (command: string, groupId: string | null) => {
+        const listed =
+          !!groupId && useGroupStore.getState().groups.some((group) => group.group_id === groupId);
+        if (groupId && listed) openTerminal(groupId, command);
+        else setBringing(command);
+      }
+    : undefined;
   const [mobilePane, setMobilePane] = useState<MobilePane>("conversation");
-  const unattended = useUnattendedStore((state) => state.unattended);
-  const unattendedSaving = useUnattendedStore((state) => state.saving);
-  const unattendedError = useUnattendedStore((state) => state.error);
+  const [editing, setEditing] = useState(false);
   const refreshUnattended = useUnattendedStore((state) => state.refresh);
-  const setUnattended = useUnattendedStore((state) => state.setEnabled);
   useEffect(() => {
     if (isOpen) void refreshUnattended();
   }, [isOpen, refreshUnattended]);
+  // Keep the parent on the modal stack so Escape returns focus to the key that opened Edit.
   const { modalRef } = useModalA11y(isOpen, onClose);
+  const restart = useChetRestart(controller, chet);
+  // A save that applied replaces whatever a restart reported before it.
+  const savedNotice = settingsForm.saved;
+  const clearLifecycleFeedback = chet.clearLifecycleFeedback;
+  useEffect(() => {
+    if (savedNotice) clearLifecycleFeedback();
+  }, [savedNotice, clearLifecycleFeedback]);
   useChatObscuringView(isOpen);
   const [splitLayout, setSplitLayout] = useState(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -104,39 +191,40 @@ export function CodexVoiceAnalystModal({
     }
     return window.matchMedia(VOICE_CONSOLE_SPLIT_MEDIA_QUERY).matches;
   });
+  // Only the split layout sits above the sidebar's tool row. Below it, a single pane
+  // anchored there would float over the chat without a backdrop, so Chet opens centred.
+  const anchor = useToolRowAnchor(isOpen && !isSmallScreen && splitLayout, modalRef);
+  const confirmation = chetConfirmationGeneration(chet.status);
+  // Open once per prompt. Polling must not undo a user's choice to return to chat.
+  useEffect(() => {
+    if (!isOpen || !confirmation) return;
+    if (splitLayout) setAnalystExpanded(true);
+    else setMobilePane("analyst");
+  }, [confirmation, isOpen, splitLayout]);
   const analyst = controller.analyst;
-  const callStatus = codexVoiceCallStatus(controller);
-  const phaseLabel = t(callStatus.labelKey);
-  const identity = codexVoiceDisplayIdentity(controller);
-  const providerLabel = t(`codexVoiceProviders.${identity.provider}`);
   const autoRecoveringDisconnect = isAutoRecoveringAnalystDisconnect(analyst);
   const analystPhase = analyst
     ? t(`codexVoiceAnalystPhase.${autoRecoveringDisconnect ? "disconnected" : analyst.phase}`)
     : "";
+  // The status names the running Chet's Runtime; the session read stands in only while it is
+  // the same session.
+  const runningRuntime =
+    chet.status?.runtime ||
+    (analyst?.runtime && analyst.generation === chet.status?.generation ? analyst.runtime : "");
+  const runningRuntimeLabel = runningRuntime
+    ? structuredVoiceRuntimeLabel(runningRuntime, "chet")
+    : "";
   const analystVisible = isOpen && (splitLayout ? analystExpanded : mobilePane === "analyst");
   const terminalVisible = analystVisible && Boolean(analyst?.structured || analyst?.tui_ready);
-  const callProblem = codexVoiceCallReadinessProblem(t, controller.readiness);
   const analystProblem = codexVoiceAnalystReadinessProblem(t, controller.readiness);
-  const callBlocked = callStatus.blocked;
-  // A call that is not ready yet is noted beside the voice controls; the full readiness
-  // list is for an Analyst problem, which stops text as well.
-  const showReadiness =
-    callBlocked &&
-    Boolean(analystProblem) &&
-    (!controller.error ||
-      (callProblem !== controller.error && analystProblem !== controller.error));
+  // Chet's runtime problem gets its readiness row unless the same words already show as the error.
+  const showReadiness = Boolean(analystProblem) && analystProblem !== controller.analystError;
+  const openEditor = () => setEditing(true);
   const openImChannelSettings = (groupId: string) => {
     if (groupId) useGroupStore.getState().setSelectedGroupId(groupId);
     onClose();
     openSettingsTarget({ scope: "group", tab: "im", imSection: "authorized" });
   };
-  const openProblemSettings = () =>
-    openSettingsTarget({
-      scope: "global",
-      tab: "voice",
-      voiceSection: "realtime",
-      voiceAnalyst: !!analystProblem,
-    });
   const attentionCount = analyst?.permissions?.length || 0;
   const analystErrorText =
     analyst?.phase === "needs_attention" && !autoRecoveringDisconnect
@@ -152,15 +240,11 @@ export function CodexVoiceAnalystModal({
     Boolean(analyst?.last_result || analyst?.manual_tasks?.length) &&
     resultSignature !== seenResultSignature;
   const analystNeedsLook =
-    Boolean(analystProblem) || attentionCount > 0 || Boolean(analystErrorText) || hasNewResult;
-  const callAnnouncement = controller.externalCall
-    ? phaseLabel
-    : IN_CALL_PHASES.has(controller.phase)
-      ? t("codexVoiceInCall")
-      : controller.phase === "failed" || controller.checking
-        ? ""
-        : phaseLabel;
-  const touchTarget = "max-sm:min-h-11 pointer-coarse:min-h-11";
+    Boolean(confirmation) ||
+    Boolean(analystProblem) ||
+    attentionCount > 0 ||
+    Boolean(analystErrorText) ||
+    hasNewResult;
   // A message opens in its Group, behind this dialog, so the dialog steps aside.
   const openSource = onOpenSource
     ? (groupId: string, eventId: string) => {
@@ -178,117 +262,18 @@ export function CodexVoiceAnalystModal({
     return () => query.removeEventListener("change", update);
   }, []);
 
-  const dotState = callBlocked
-    ? "attention"
-    : voicePhaseDotState(controller.phase, controller.externalCall);
-  const callDot = (
-    <span
-      data-status-motion={
-        !callBlocked &&
-        voicePhaseHasLocalActivity(controller.phase, {
-          microphoneMuted: controller.microphoneMuted,
-          externalCall: controller.externalCall,
-          playbackBlocked: controller.playbackBlocked,
-        })
-          ? "working"
-          : undefined
-      }
-      data-status-dot={dotState}
-      className={`h-2 w-2 flex-none ${!callBlocked && dotState === "attention" ? "animate-pulse" : ""}`}
-      aria-hidden="true"
-    />
-  );
-
-  // Before a call: what the next call uses. During one: who is speaking and how it goes.
-  const voiceStatus = controller.isEngaged ? (
-    <div className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-      {callDot}
-      <span
-        className="min-w-0 truncate"
-        title={[providerLabel, identity.voice, phaseLabel].filter(Boolean).join(" · ")}
-      >
-        {[providerLabel, identity.voice, phaseLabel].filter(Boolean).join(" · ")}
-      </span>
-    </div>
-  ) : (
-    <>
-      {/* Phones keep these choices in Settings, so the composer stays one row. */}
-      <VoiceProviderSelect
-        controller={controller}
-        className={`min-h-9 max-w-full text-xs max-sm:hidden ${touchTarget}`}
-      />
-      <SpeakingVoiceSelect
-        controller={controller}
-        className={`min-h-9 max-w-full rounded-lg border border-[var(--color-border-secondary)] bg-[var(--color-bg-primary)] px-2 text-xs text-[var(--color-text-primary)] max-sm:hidden ${touchTarget}`}
-      />
-      {callBlocked ? (
-        <button
-          type="button"
-          className="flex min-w-0 items-center gap-1.5 rounded text-left text-xs text-amber-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] dark:text-amber-300"
-          data-status-tone="warning"
-          title={callProblem || phaseLabel}
-          onClick={openProblemSettings}
-        >
-          {callDot}
-          <span className="truncate">{phaseLabel}</span>
-        </button>
-      ) : controller.checking ? (
-        <span className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-          {callDot}
-          <span className="truncate">{phaseLabel}</span>
-        </span>
-      ) : null}
-    </>
-  );
-
-  const voiceActions = controller.isEngaged ? (
-    <>
-      {controller.owned ? (
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-lcd-key
-          className="max-sm:h-11 max-sm:w-11"
-          onClick={controller.toggleMicrophone}
-          disabled={controller.isStarting || controller.phase === "stopping"}
-          label={controller.microphoneMuted ? t("codexVoiceUnmute") : t("codexVoiceMute")}
-          aria-pressed={controller.microphoneMuted}
-        >
-          {controller.microphoneMuted ? (
-            <MicrophoneOffIcon size={17} />
-          ) : (
-            <MicrophoneIcon size={17} />
-          )}
-        </IconButton>
-      ) : null}
-      <Button
-        type="button"
-        variant="secondary"
-        size="sm"
-        data-lcd-key
-        onClick={() => void controller.disconnect()}
-        disabled={controller.phase === "stopping"}
-        className="text-rose-500 max-sm:min-h-11"
-      >
-        <StopIcon size={15} aria-hidden="true" />
-        {controller.externalCall ? t("codexVoiceStopExisting") : t("codexVoiceStop")}
-      </Button>
-    </>
-  ) : (
-    <Button
-      type="button"
-      variant="secondary"
-      size="sm"
-      data-lcd-key
-      className="max-sm:min-h-11"
-      onClick={() => void controller.start()}
-      disabled={controller.checking || controller.isStarting}
-    >
-      <VoiceWaveformIcon size={15} aria-hidden="true" />
-      {controller.isStarting ? t("codexVoiceStarting") : t("codexVoiceStart")}
-    </Button>
-  );
+  // With the Activity hidden, Chet is as wide as its conversation pane beside the Activity: the
+  // panel then holds only the conversation, and showing the Activity widens it to the right
+  // without moving a line of it.
+  const panelAnchor =
+    anchor && splitLayout && !analystExpanded
+      ? {
+          ...anchor,
+          width:
+            PANEL_BORDERS +
+            splitConversationWidth(Math.min(PANEL_WIDTH, anchor.maxWidth) - PANEL_BORDERS),
+        }
+      : anchor;
 
   return (
     <ModalFrame
@@ -298,65 +283,69 @@ export function CodexVoiceAnalystModal({
       titleId="codex-voice-analyst-title"
       closeAriaLabel={t("chet.minimize")}
       closeIcon={<ChevronDownIcon size={18} aria-hidden="true" />}
-      headerClassName="!gap-2 !px-3 !py-2 sm:!px-4 [&>div:first-child]:pr-0 [&>div:last-child]:gap-1"
-      panelClassName="h-full w-full overflow-hidden sm:h-[min(820px,92vh)] sm:w-[min(1180px,97vw)]"
+      headerClassName={`!gap-1.5 !py-2 [&>div:first-child]:pr-0 [&>div:last-child]:gap-1.5 ${splitLayout ? "!px-3.5" : "!px-2 max-[350px]:!px-1 sm:!px-4"}`}
+      panelClassName={
+        anchor
+          ? "h-[820px] w-[1180px] overflow-hidden"
+          : "h-full w-full overflow-hidden sm:h-[min(820px,92vh)] sm:w-[min(1180px,97vw)]"
+      }
+      anchor={panelAnchor}
       modalRef={modalRef}
       title={
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-          {/* Same title scale as the other dialogs: title in the base size, its context
-              line one step smaller. The head uses the sidebar entry's size; its pixel
-              grid only comes in whole sizes (16 or 32). */}
+        <div className="flex items-center gap-1.5 sm:gap-2 @container/chetTitle">
           <ChetHead
-            size={32}
+            size={isSmallScreen ? 16 : 32}
             working={chet.working || controller.analystWorking}
-            className="self-center"
+            className="max-[350px]:hidden"
           />
-          <h2 className="text-base font-semibold text-[var(--color-text-primary)]">Chet</h2>
-          <span className="truncate text-sm text-[var(--color-text-secondary)]">
-            {t("chet.subtitle")}
-          </span>
+          <h2
+            id="codex-voice-analyst-title"
+            className="text-base font-semibold text-[var(--color-text-primary)]"
+          >
+            Chet
+          </h2>
           <ChetImChannelsBadge
             channels={chet.status?.im_channels || []}
             onOpenSettings={openImChannelSettings}
             onRetried={() => void controller.refresh()}
           />
-          <span className="sr-only" aria-live="polite" aria-atomic="true">
-            {isOpen ? callAnnouncement : ""}
-          </span>
+          {splitLayout && (
+            <ChetActivitySummary
+              controller={controller}
+              analystPhase={analystPhase}
+              notReady={Boolean(analystProblem)}
+              attentionCount={attentionCount}
+              hasNewResult={hasNewResult}
+              expanded={analystExpanded}
+              lifecycle={chet.lifecycle}
+            />
+          )}
         </div>
       }
       headerActions={
         <>
-          <label
-            className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--color-text-secondary)]"
-            title={
-              unattendedError
-                ? t("chet.unattendedFailed", { error: unattendedError })
-                : t("chet.unattendedHint")
-            }
-            data-unattended={unattended?.enabled ? "on" : "off"}
-          >
-            <span className={unattendedError ? "text-rose-500" : undefined}>
-              {t("chet.unattended")}
-            </span>
-            <Switch
-              checked={Boolean(unattended?.enabled)}
-              disabled={!unattended || unattendedSaving}
-              onChange={(event) => void setUnattended(event.target.checked)}
-              aria-label={t("chet.unattended")}
-            />
-          </label>
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-lcd-key
-            className="max-sm:h-11 max-sm:w-11"
-            onClick={openSettings}
-            label={t("codexVoiceSettings")}
-          >
-            <SettingsIcon size={17} />
-          </IconButton>
+          <ChetUnattendedSwitch />
+          {splitLayout && (
+            <>
+              <span
+                aria-hidden="true"
+                className="mx-1 h-4 w-px shrink-0 bg-[var(--glass-border-subtle)]"
+              />
+              <ChetActivityToggle
+                controller={controller}
+                analystPhase={analystPhase}
+                notReady={Boolean(analystProblem)}
+                attentionCount={attentionCount}
+                hasNewResult={hasNewResult}
+                expanded={analystExpanded}
+                onToggle={() => setAnalystExpanded((expanded) => !expanded)}
+                lifecycle={chet.lifecycle}
+              />
+            </>
+          )}
+          {!splitLayout && !(confirmation && analystVisible) && (
+            <ChetHeadActions controller={controller} chet={chet} />
+          )}
         </>
       }
     >
@@ -378,34 +367,23 @@ export function CodexVoiceAnalystModal({
             </Button>
           </div>
         ) : null}
-        {controller.error ? (
+        {controller.analystError ? (
           <div className={NOTICE_ROW_CLASS} role="alert">
             <SettingsNotice tone="error" role={null} className="flex-1 basis-60 break-words">
-              {controller.error}
+              {controller.analystError}
             </SettingsNotice>
             <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
-              {callBlocked && analystProblem && !showReadiness && (
-                <Button type="button" variant="secondary" size="sm" onClick={openProblemSettings}>
+              {analystProblem && !showReadiness && (
+                <Button type="button" variant="secondary" size="sm" onClick={openEditor}>
                   {t("codexVoiceOpenSettings")}
                 </Button>
               )}
-              {controller.recoveryOwners.length > 0 ? (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  data-lcd-key
-                  onClick={() => setRecoveryOwners(controller.recoveryOwners)}
-                >
-                  {t("codexVoiceReviewRecoveryRecords")}
-                </Button>
-              ) : null}
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 data-lcd-key
-                onClick={controller.clearError}
+                onClick={controller.clearAnalystError}
               >
                 {t("codexVoiceDismissError")}
               </Button>
@@ -413,20 +391,46 @@ export function CodexVoiceAnalystModal({
           </div>
         ) : null}
 
-        {controller.playbackBlocked && controller.owned ? (
-          <div className={NOTICE_ROW_CLASS}>
-            <SettingsNotice tone="warning" className="flex-1 basis-60">
-              {t("codexVoicePlaybackBlocked")}
+        {chet.status?.restart_required ? (
+          <div className={NOTICE_ROW_CLASS} data-chet-restart-required>
+            <SettingsNotice tone="warning" className="flex-1 basis-60 break-words">
+              {t("chet.restartRequired.notice", {
+                runtime: runningRuntimeLabel || t("chet.restartRequired.unknownRuntime"),
+              })}
+            </SettingsNotice>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={
+                chet.lifecycleAction !== null || controller.isEngaged || !chet.status?.generation
+              }
+              title={controller.isEngaged ? t("chet.callHoldsChet") : undefined}
+              onClick={restart}
+            >
+              {chet.lifecycleAction === "restart" ? t("chet.restarting") : t("actors:relaunch")}
+            </Button>
+          </div>
+        ) : null}
+        {chet.restartOutcome ? (
+          <div className={NOTICE_ROW_CLASS} role="status" data-chet-restarted>
+            <SettingsNotice role={null} className="flex-1 basis-60 break-words">
+              {t(
+                chet.restartOutcome.discarded_work
+                  ? "chet.restarted.discarded"
+                  : chet.restartOutcome.started_new_session
+                    ? "chet.restarted.newSession"
+                    : "chet.restarted.sameSession",
+              )}
             </SettingsNotice>
             <Button
               type="button"
               variant="ghost"
               size="sm"
               data-lcd-key
-              onClick={controller.resumeAudio}
+              onClick={chet.clearLifecycleFeedback}
             >
-              <VolumeIcon size={15} />
-              {t("codexVoiceResumeAudio")}
+              {t("codexVoiceDismissError")}
             </Button>
           </div>
         ) : null}
@@ -436,11 +440,7 @@ export function CodexVoiceAnalystModal({
             data-codex-voice-readiness
             className="flex flex-none flex-wrap items-start gap-x-4 gap-y-2 border-b border-[var(--glass-border-subtle)] px-4 py-2.5 text-sm sm:px-6"
           >
-            <ChetReadinessRows
-              readiness={controller.readiness}
-              callProblem={callProblem}
-              analystProblem={analystProblem}
-            />
+            <ChetReadinessRows analystProblem={analystProblem} />
             <Button
               type="button"
               variant="ghost"
@@ -456,53 +456,50 @@ export function CodexVoiceAnalystModal({
               variant="secondary"
               size="sm"
               className="flex-none"
-              onClick={openProblemSettings}
+              onClick={openEditor}
             >
               {t("codexVoiceOpenSettings")}
             </Button>
           </div>
         ) : null}
 
-        {controller.notificationPaused && controller.isEngaged ? (
-          <div role="status" className={NOTICE_ROW_CLASS}>
-            <SettingsNotice tone="warning">{t("voicePreferences.paused")}</SettingsNotice>
-          </div>
-        ) : null}
         <div className="flex min-h-0 flex-1 flex-col" data-codex-voice-console="true">
-          <UnderlineTabs
-            className="flex-none lg:hidden"
-            ariaLabel="Chet"
-            fill
-            tabs={(["conversation", "analyst"] as const).map((pane) => {
-              const marked = pane === "analyst" && analystNeedsLook && mobilePane !== "analyst";
-              return {
-                id: pane,
-                // The panes keep the ids the split layout already points at.
-                panelId:
-                  pane === "conversation"
-                    ? "codex-voice-conversation-pane"
-                    : "codex-voice-analyst-pane",
-                label: (
-                  <span className="inline-flex items-center justify-center gap-1.5">
-                    {t(pane === "conversation" ? "chet.conversation" : "chet.activity")}
-                    {marked ? (
-                      <>
-                        <span
-                          data-codex-voice-analyst-dot
-                          data-status-dot="attention"
-                          className="h-1.5 w-1.5 rounded-full bg-amber-500"
-                          aria-hidden="true"
-                        />
-                        <span className="sr-only"> · {t("codexVoiceAnalystHasUpdates")}</span>
-                      </>
-                    ) : null}
-                  </span>
-                ),
-              };
-            })}
-            activeId={mobilePane}
-            onChange={(pane) => setMobilePane(pane as typeof mobilePane)}
-          />
+          {!splitLayout && (
+            <UnderlineTabs
+              className="flex-none"
+              ariaLabel="Chet"
+              fill
+              tabs={(["conversation", "analyst"] as const).map((pane) => {
+                const marked = pane === "analyst" && analystNeedsLook && mobilePane !== "analyst";
+                return {
+                  id: pane,
+                  // The panes keep the ids the split layout already points at.
+                  panelId:
+                    pane === "conversation"
+                      ? "codex-voice-conversation-pane"
+                      : "codex-voice-analyst-pane",
+                  label: (
+                    <span className="inline-flex items-center justify-center gap-1.5">
+                      {t(pane === "conversation" ? "chet.conversation" : "chet.activity")}
+                      {marked ? (
+                        <>
+                          <span
+                            data-codex-voice-analyst-dot
+                            data-status-dot="attention"
+                            className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                            aria-hidden="true"
+                          />
+                          <span className="sr-only"> · {t("codexVoiceAnalystHasUpdates")}</span>
+                        </>
+                      ) : null}
+                    </span>
+                  ),
+                };
+              })}
+              activeId={mobilePane}
+              onChange={(pane) => setMobilePane(pane as typeof mobilePane)}
+            />
+          )}
 
           <CodexVoiceSplitLayout
             enabled={splitLayout && analystExpanded}
@@ -513,60 +510,71 @@ export function CodexVoiceAnalystModal({
                 chet={chet}
                 isDark={isDark}
                 visible={splitLayout || mobilePane === "conversation"}
-                analystExpanded={analystExpanded}
-                onToggleAnalyst={() => setAnalystExpanded((expanded) => !expanded)}
+                desktopActivity={splitLayout ? (analystExpanded ? "open" : "closed") : undefined}
+                activityError={
+                  splitLayout && !analystExpanded && analystErrorText !== controller.analystError
+                    ? analystErrorText
+                    : undefined
+                }
                 onReviewRecovery={setRecoveryOwners}
                 onOpenGroupMessage={openSource}
-                voiceStatus={voiceStatus}
-                voiceActions={voiceActions}
-                analystBar={
-                  analystExpanded ? null : (
-                    <CodexVoiceAnalystSummaryBar
-                      controller={controller}
-                      analystPhase={analystPhase}
-                      notReady={Boolean(analystProblem)}
-                      attentionCount={attentionCount}
-                      errorText={analystErrorText}
-                      hasNewResult={hasNewResult}
-                      onExpand={() => setAnalystExpanded(true)}
-                      actions={
-                        controller.analystWorking ? (
-                          <ChetStopWorkButton controller={controller} />
-                        ) : null
-                      }
-                    />
-                  )
-                }
-                sources={
-                  <CodexVoiceMessageSources
-                    active={isOpen}
-                    outputStatus={controller.owned ? controller.outputStatus : undefined}
-                    onOpenSource={openSource}
-                  />
-                }
+                onBringToTerminal={bringToTerminal}
               />
             }
             analyst={
-              <div className={splitLayout && !analystExpanded ? "hidden" : "contents"}>
-                <CodexVoiceAnalystPane
-                  controller={controller}
-                  analystPhase={analystPhase}
-                  visible={mobilePane === "analyst"}
-                  terminalVisible={terminalVisible}
-                  isDark={isDark}
-                  notReady={Boolean(analystProblem)}
-                />
-              </div>
+              <CodexVoiceAnalystPane
+                controller={controller}
+                analystPhase={analystPhase}
+                visible={analystVisible}
+                terminalVisible={terminalVisible}
+                onInterruptChange={splitLayout ? setInterrupt : undefined}
+                isDark={isDark}
+                notReady={Boolean(analystProblem)}
+                chet={chet}
+                onEdit={openEditor}
+              />
             }
           />
         </div>
       </div>
+      {splitLayout && (
+        <ChetActionBar
+          controller={controller}
+          chet={chet}
+          interrupt={
+            !confirmation &&
+            terminalVisible &&
+            interrupt &&
+            interrupt.generation === chet.status?.generation &&
+            !chet.status.restart_required
+              ? interrupt.sendInterrupt
+              : undefined
+          }
+        />
+      )}
+      <ChetEditDialog
+        isOpen={isOpen && editing}
+        isDark={isDark}
+        form={settingsForm}
+        controller={controller}
+        status={chet.status}
+        onActiveChange={onSettingsActiveChange}
+        onClose={() => setEditing(false)}
+      />
       <ProcessRecoveryDialog
         isOpen={recoveryOwners !== null}
         owners={recoveryOwners || []}
         isDark={isDark}
         onClose={() => setRecoveryOwners(null)}
       />
+      {bringing !== null && openTerminal ? (
+        <GroupTerminalTargetDialog
+          command={bringing}
+          isDark={isDark}
+          onCancel={() => setBringing(null)}
+          onChoose={(groupId) => openTerminal(groupId, bringing)}
+        />
+      ) : null}
     </ModalFrame>
   );
 }

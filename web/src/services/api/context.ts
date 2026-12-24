@@ -791,6 +791,7 @@ export async function sendMessage(
   clientId = "",
   refs?: MessageRef[],
   signal?: AbortSignal,
+  quote?: { eventId: string; text: string },
 ) {
   if (files && files.length > 0) {
     const tooLarge = attachmentLimitError(files);
@@ -800,6 +801,10 @@ export async function sendMessage(
     form.append("text", text);
     form.append("to_json", JSON.stringify(to));
     form.append("path", "");
+    if (quote) {
+      form.append("reply_to", quote.eventId);
+      if (quote.text) form.append("quote_text", quote.text);
+    }
     form.append("message_mode", messageMode);
     if (clientId) form.append("client_id", clientId);
     if (refs && refs.length > 0) form.append("refs_json", JSON.stringify(refs));
@@ -816,6 +821,7 @@ export async function sendMessage(
       message_mode: messageMode,
       client_id: clientId,
       refs: refs || [],
+      ...(quote ? { reply_to: quote.eventId, quote_text: quote.text } : {}),
     }),
   });
 }

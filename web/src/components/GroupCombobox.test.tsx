@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { GroupCombobox } from "./GroupCombobox";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -63,4 +63,32 @@ it("still accepts a mouse choice in a non-searchable list", async () => {
   await act(async () => second.click());
   expect(trigger.textContent).toBe("Second");
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
+});
+it("closes an open list when it becomes disabled", async () => {
+  const items = [
+    { value: "a", label: "A" },
+    { value: "b", label: "B" },
+  ];
+  const render = (disabled: boolean) =>
+    act(async () =>
+      root.render(
+        <GroupCombobox
+          items={items}
+          value="a"
+          onChange={vi.fn()}
+          disabled={disabled}
+          placeholder="Choose"
+          searchPlaceholder="Search"
+          emptyText="No matches"
+          ariaLabel="Test choice"
+        />,
+      ),
+    );
+  await render(false);
+  await act(async () => host.querySelector<HTMLButtonElement>('button[role="combobox"]')!.click());
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  expect(document.querySelector('[cmdk-list=""]')).not.toBeNull();
+  await render(true);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  expect(document.querySelector('[cmdk-list=""]')).toBeNull();
 });

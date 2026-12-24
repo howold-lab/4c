@@ -28,9 +28,12 @@ export function createTerminalOutputController(args: {
   canControl: () => boolean;
   onDecoded: (data: string) => void;
   setWritable: (writable: boolean) => void;
+  onCollaboration?: (collaboration: Record<string, unknown>) => void;
   setServerResponseOwnership?: (owned: boolean) => void;
   resetReady: () => void;
   scheduleReady: () => void;
+  /** The host accepted this attachment; called once its bootstrap metadata is valid. */
+  onAttached?: () => void;
   fitAfterSnapshot?: () => void;
   /**
    * Whether this attachment's PTY owner reports later size changes. Called on
@@ -64,6 +67,7 @@ export function createTerminalOutputController(args: {
       args.ws.close(1002, "Invalid terminal bootstrap metadata");
       return;
     }
+    args.onAttached?.();
     if (plan.resetTerminal && !plan.snapshot) {
       try {
         args.getTerminal()?.reset();
@@ -168,6 +172,7 @@ export function createTerminalOutputController(args: {
       onAttach: handleAttachResult,
       onInputError: (message) => args.onDecoded(`\r\n[terminal] ${message}\r\n`),
       onWritable: args.setWritable,
+      onCollaboration: args.onCollaboration,
       onLegacyOutput: handleOutputPayload,
       onSize: (size) => {
         if (ptySizeUpdates) args.onServerSize?.(size, false);

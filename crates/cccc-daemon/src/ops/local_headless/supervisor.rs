@@ -90,9 +90,9 @@ pub(super) fn uses_managed_session(actor: &Actor) -> bool {
             || matches!(
                 actor.runtime,
                 ActorRuntime::Codex
-                    | ActorRuntime::Grok
                     | ActorRuntime::Opencode
                     | ActorRuntime::Kilo
+                    | ActorRuntime::Deepseek
                     | ActorRuntime::Pi
                     | ActorRuntime::Hermes
             )
@@ -118,6 +118,15 @@ fn start_managed_agent(
     }
 }
 
+/// What a managed launch prepares before it starts the provider: the adapter's
+/// configuration, the values its journal must redact and the program to run.
+/// A resume precheck builds the same thing without starting anything.
+pub(crate) struct ManagedLaunch {
+    pub(crate) config: super::super::codex_voice_analyst::ActorLaunchConfig,
+    pub(crate) private_values: Vec<String>,
+    pub(crate) preferred_executable: Option<std::path::PathBuf>,
+}
+
 pub(super) fn launch_managed(
     home: &HomeLayout,
     group: &GroupDoc,
@@ -126,85 +135,29 @@ pub(super) fn launch_managed(
 ) -> io::Result<AnalystSession> {
     let instruction_snapshot = super::super::instruction_files::Snapshot::read(cwd);
     let inherited = crate::session_owner::launch_environment(&group.group_id, &actor.id);
-    let (mut env, inherit_process_path) = managed_launch_environment(actor, inherited);
-    env.insert(
-        "CCCC_HOME".into(),
-        home.root().to_string_lossy().into_owned(),
-    );
-    env.insert("CCCC_GROUP_ID".into(), group.group_id.clone());
-    env.insert("CCCC_ACTOR_ID".into(), actor.id.clone());
-    let base_command = provider_cli::base_command(actor);
-    let uses_acp = super::super::actor_runtime::uses_acp_launch(actor);
-    let program = base_command.first().map(String::as_str);
-    let managed_program = program
-        .map(str::trim)
-        .filter(|program| !uses_acp && is_bare_runtime_program(program));
-    // The configured command and the environment given to the adapter still
-    // identify the receipt. Resolve only the actual program before MCP setup.
-    let lookup_program = if uses_acp { program } else { managed_program };
-    let preferred_executable = lookup_program
-        // An absent PATH in a captured controller environment is intentional.
-        .filter(|_| inherit_process_path || env.contains_key("PATH"))
-        .and_then(|program| {
-            cccc_runtime::resolve_launch_executable(actor.runtime, program, &env, cwd)
-        });
-    let cccc = super::super::codex_mcp::configure_actor_cli_with_process_path(
-        home,
-        &mut env,
-        inherit_process_path,
-    )?;
-    let preferred_executable = match (preferred_executable, managed_program) {
-        (None, Some(program)) => Some(
-            cccc.and_then(|cccc| {
-                if cfg!(target_os = "linux") {
-                    return super::super::codex_mcp::resolve_beside_cccc(
-                        actor.runtime,
-                        program,
-                        &cccc,
-                    );
-                }
-                let beside = cccc.parent()?.join(program);
-                cccc_runtime::resolve_launch_executable(actor.runtime, beside.to_str()?, &env, cwd)
-            })
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("runtime executable is not installed or not in PATH: {program}"),
-                )
-            })?,
-        ),
-        (preferred, _) => preferred,
-    };
-    let private_values = managed_private_values(actor, &env);
-    let config = super::super::codex_voice_analyst::ActorLaunchConfig {
-        workdir: cwd.to_path_buf(),
-        group_id: group.group_id.clone(),
-        actor_id: actor.id.clone(),
-        runtime: actor.runtime,
-        runtime_mode: actor.runtime_mode,
-        // Kimi's ACP adapter must distinguish the inherited command from an
-        // explicit override when matching an existing conversation.
-        command: if actor.runtime == ActorRuntime::Kimi {
-            actor.command.clone()
-        } else {
-            base_command
-        },
-        environment: env,
-    };
+    let ManagedLaunch {
+        config,
+        private_values,
+        preferred_executable,
+    } = managed_launch_config(home, group, actor, cwd, inherited)?;
+    // Each launch reads the resume setting its controller sent, not the
+    // owner's cleared process environment.
+    let resume = super::super::actor_resume_enabled(&group.group_id, &actor.id);
     let launch_home = home.clone();
     let app = run_managed_launch(
-        async move {
-            AnalystSession::launch_actor_with_diagnostics(
-                &launch_home,
-                config,
-                &private_values,
-                preferred_executable.as_deref(),
-            )
-            .await
-        }
-        .instrument(tracing::info_span!(
-            "actor_runtime_start", group_id = %group.group_id, actor_id = %actor.id
-        )),
+        super::super::LAUNCH_RESUME
+            .scope(resume, async move {
+                AnalystSession::launch_actor_with_diagnostics(
+                    &launch_home,
+                    config,
+                    &private_values,
+                    preferred_executable.as_deref(),
+                )
+                .await
+            })
+            .instrument(tracing::info_span!(
+                "actor_runtime_start", group_id = %group.group_id, actor_id = %actor.id
+            )),
     )?;
     if let Some(snapshot) = instruction_snapshot {
         super::super::instruction_files::record(
@@ -216,6 +169,160 @@ pub(super) fn launch_managed(
         );
     }
     Ok(app)
+}
+
+/// Builds a managed launch from the environment the owner holds for this
+/// member (`inherited`), or this process's when there is none.
+/// The launch configuration as far as it is known before anything is
+/// written: what a resume precheck compares. A launch then resolves the
+/// program and adds the CCCC program and its PATH entry.
+fn launch_config_view(
+    home: &HomeLayout,
+    group: &GroupDoc,
+    actor: &Actor,
+    cwd: &std::path::Path,
+    inherited: Option<BTreeMap<String, String>>,
+) -> (super::super::codex_voice_analyst::ActorLaunchConfig, bool) {
+    let (mut env, inherit_process_path) = managed_launch_environment(actor, inherited);
+    env.insert(
+        "CCCC_HOME".into(),
+        home.root().to_string_lossy().into_owned(),
+    );
+    env.insert("CCCC_GROUP_ID".into(), group.group_id.clone());
+    env.insert("CCCC_ACTOR_ID".into(), actor.id.clone());
+    let config = super::super::codex_voice_analyst::ActorLaunchConfig {
+        // Members inherit the controller's host environment; only what the
+        // member's own configuration sets decides whether it may resume.
+        member_environment: actor.env.clone(),
+        workdir: cwd.to_path_buf(),
+        group_id: group.group_id.clone(),
+        actor_id: actor.id.clone(),
+        runtime: actor.runtime,
+        runtime_mode: actor.runtime_mode,
+        // Kimi's ACP adapter must distinguish the inherited command from an
+        // explicit override when matching an existing conversation.
+        command: if actor.runtime == ActorRuntime::Kimi {
+            actor.command.clone()
+        } else {
+            provider_cli::base_command(actor)
+        },
+        environment: env,
+    };
+    (config, inherit_process_path)
+}
+
+/// The configuration a managed launch of `actor`, as prepared for launch,
+/// would compare with its saved conversation, built without writing
+/// anything. The controller's host environment stands in for what a session
+/// owner would receive with the Start. With it, whether that launch looks up
+/// programs in the process `PATH`.
+pub(crate) fn precheck_config(
+    home: &HomeLayout,
+    group: &GroupDoc,
+    actor: &Actor,
+    cwd: &std::path::Path,
+) -> (super::super::codex_voice_analyst::ActorLaunchConfig, bool) {
+    let inherited = super::super::actor_runtime::managed_inherited_environment(home, actor);
+    launch_config_view(home, group, actor, cwd, inherited)
+}
+
+/// The app-server command a managed Codex launch of `actor` runs, built from
+/// its precheck configuration without writing anything, for a record saved
+/// before the parts were kept. `None` when only the launch can find the
+/// program, beside the CCCC executable.
+pub(crate) fn legacy_codex_server(
+    actor: &Actor,
+    config: &super::super::codex_voice_analyst::ActorLaunchConfig,
+    inherit_process_path: bool,
+) -> Option<Vec<String>> {
+    let executable = match find_executable(
+        actor,
+        &config.environment,
+        &config.workdir,
+        inherit_process_path,
+    ) {
+        (None, Some(_)) => return None,
+        (executable, _) => executable,
+    };
+    super::super::codex_voice_analyst::codex_app_server_command(
+        &config.command,
+        &config.environment,
+        executable.as_deref(),
+    )
+    .ok()
+}
+
+/// What a managed launch finds before it configures anything: the program in
+/// the launch environment, and a bare program it then looks for beside CCCC
+/// when that lookup finds nothing.
+fn find_executable(
+    actor: &Actor,
+    env: &BTreeMap<String, String>,
+    cwd: &std::path::Path,
+    inherit_process_path: bool,
+) -> (Option<std::path::PathBuf>, Option<String>) {
+    let base_command = provider_cli::base_command(actor);
+    let uses_acp = super::super::actor_runtime::uses_acp_launch(actor);
+    let program = base_command.first().map(String::as_str);
+    let managed_program = program
+        .map(str::trim)
+        .filter(|program| !uses_acp && is_bare_runtime_program(program));
+    // The configured command and the environment given to the adapter still
+    // identify the receipt. Resolve only the actual program before MCP setup.
+    let lookup_program = if uses_acp { program } else { managed_program };
+    let preferred = lookup_program
+        // An absent PATH in a captured controller environment is intentional.
+        .filter(|_| inherit_process_path || env.contains_key("PATH"))
+        .and_then(|program| {
+            cccc_runtime::resolve_launch_executable(actor.runtime, program, env, cwd)
+        });
+    (preferred, managed_program.map(str::to_owned))
+}
+
+pub(crate) fn managed_launch_config(
+    home: &HomeLayout,
+    group: &GroupDoc,
+    actor: &Actor,
+    cwd: &std::path::Path,
+    inherited: Option<BTreeMap<String, String>>,
+) -> io::Result<ManagedLaunch> {
+    let (mut config, inherit_process_path) = launch_config_view(home, group, actor, cwd, inherited);
+    let env = &mut config.environment;
+    let (preferred_executable, managed_program) =
+        find_executable(actor, env, cwd, inherit_process_path);
+    let cccc = super::super::codex_mcp::configure_actor_cli_with_process_path(
+        home,
+        env,
+        inherit_process_path,
+    )?;
+    let preferred_executable = match (preferred_executable, managed_program) {
+        (None, Some(program)) => Some(
+            cccc.and_then(|cccc| {
+                if cfg!(target_os = "linux") {
+                    return super::super::codex_mcp::resolve_beside_cccc(
+                        actor.runtime,
+                        &program,
+                        &cccc,
+                    );
+                }
+                let beside = cccc.parent()?.join(&program);
+                cccc_runtime::resolve_launch_executable(actor.runtime, beside.to_str()?, env, cwd)
+            })
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("runtime executable is not installed or not in PATH: {program}"),
+                )
+            })?,
+        ),
+        (preferred, _) => preferred,
+    };
+    let private_values = managed_private_values(actor, env);
+    Ok(ManagedLaunch {
+        config,
+        private_values,
+        preferred_executable,
+    })
 }
 
 fn managed_launch_environment(
@@ -281,12 +388,75 @@ pub(super) fn attach_managed(
     cwd: std::path::PathBuf,
     app: AnalystSession,
 ) -> io::Result<()> {
+    let journal_private = managed_private_values(actor, &app.tui_environment());
+    attach_with_diagnostics(home, group, actor, key, cwd, app, journal_private)
+}
+
+/// DeepSeek already carries its complete environment, including the controller's
+/// inherited values. Only the member's own secrets and sensitive host values
+/// should participate in diagnostic redaction.
+pub(crate) fn start_deepseek(
+    home: &HomeLayout,
+    group: &GroupDoc,
+    actor: &Actor,
+    cwd: std::path::PathBuf,
+    mut private_values: Vec<String>,
+) -> io::Result<()> {
+    let key = (group.group_id.clone(), actor.id.clone());
+    let _guard = StartGuard::acquire(&key)?;
+    stop_locked(&key)?;
+    let snapshot = super::super::instruction_files::Snapshot::read(&cwd);
+    let generation = uuid::Uuid::new_v4().simple().to_string();
+    let (launch, env) =
+        super::super::deepseek_runtime::prepare(home, group, actor, &cwd, &generation)?;
+    private_values.extend(super::output::journal_private_values(
+        &BTreeMap::new(),
+        &env,
+        cccc_runtime::unicode_environment(),
+    ));
+    private_values.retain(|value| !value.is_empty());
+    private_values.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+    private_values.dedup();
+    let policy = super::super::deepseek_runtime::Policy {
+        home: home.clone(),
+        group_id: group.group_id.clone(),
+        actor_id: actor.id.clone(),
+        created_at: actor.created_at.clone(),
+        pinned: cccc_runtime::deepseek_managed_command(&actor.command),
+    };
+    let app = run_managed_launch(AnalystSession::launch_deepseek(
+        launch,
+        env,
+        generation.clone(),
+        policy,
+        private_values.clone(),
+    ))?;
+    if let Some(snapshot) = snapshot {
+        super::super::instruction_files::record(
+            home,
+            &group.group_id,
+            actor,
+            &format!("headless:{generation}"),
+            snapshot,
+        );
+    }
+    attach_with_diagnostics(home, group, actor, key, cwd, app, private_values)
+}
+
+fn attach_with_diagnostics(
+    home: &HomeLayout,
+    group: &GroupDoc,
+    actor: &Actor,
+    key: Key,
+    cwd: std::path::PathBuf,
+    app: AnalystSession,
+    journal_private: Vec<String>,
+) -> io::Result<()> {
     let app = Arc::new(app);
     let workspace = super::super::actor_runtime::LaunchWorkspace::capture(group, actor, &cwd);
     let scope = workspace.clone().for_actor(actor);
     let prompt =
         cccc_core::system_prompt::render_session_with_scope(home, group, actor, scope.as_ref());
-    let journal_private = managed_private_values(actor, &app.tui_environment());
     let item = Arc::new(Session {
         home: home.clone(),
         group_id: group.group_id.clone(),
@@ -318,38 +488,25 @@ pub(super) fn attach_managed(
         return Err(cleanup_failed_start(&item, error));
     }
     if app.tui_ready() {
-        let history = match super::super::actor_runtime::terminal_history::config(
+        let terminal =
+            match lifecycle_timing::run_sync("runtime.terminal_attach", || item.open_viewer()) {
+                Ok(status) => status,
+                Err(error) => {
+                    return Err(cleanup_failed_start(&item, error));
+                }
+            };
+        item.attach_terminal(terminal.pid);
+    }
+    if item.managed.runtime() == ActorRuntime::Deepseek
+        && let Err(error) = cccc_core::deepseek_restart_gate::record_running_generation(
             home,
             &group.group_id,
             &actor.id,
-        ) {
-            Ok(history) => history,
-            Err(error) => {
-                return Err(cleanup_failed_start(&item, error));
-            }
-        };
-        let terminal = match lifecycle_timing::run_sync("runtime.terminal_attach", || {
-            cccc_runtime::start_with_history(
-                cccc_runtime::LaunchSpec {
-                    group_id: group.group_id.clone(),
-                    actor_id: actor.id.clone(),
-                    runner: RunnerKind::Pty,
-                    command: app.actor_tui_command(),
-                    cwd: cwd.clone(),
-                    env: app.tui_environment(),
-                    cols: 120,
-                    rows: 40,
-                },
-                history,
-            )
-            .map_err(io::Error::other)
-        }) {
-            Ok(status) => status,
-            Err(error) => {
-                return Err(cleanup_failed_start(&item, error));
-            }
-        };
-        item.attach_terminal(terminal.pid);
+            &actor.created_at,
+            item.managed.generation(),
+        )
+    {
+        return Err(cleanup_failed_start(&item, error));
     }
     if let Err(error) = sessions()
         .write()
@@ -585,6 +742,7 @@ pub(crate) fn registered_running(group_id: &str, actor_id: &str) -> Option<bool>
                 matches!(
                     owner.identity,
                     super::super::actor_runtime::OwnerIdentity::Managed { .. }
+                        | super::super::actor_runtime::OwnerIdentity::DeepSeek { .. }
                 )
                 .then_some(owner.state == super::super::actor_runtime::OwnerState::Running)
             });
@@ -628,6 +786,7 @@ pub(crate) fn registered_workspace(
                 if matches!(
                     owner.identity,
                     super::super::actor_runtime::OwnerIdentity::Managed { .. }
+                        | super::super::actor_runtime::OwnerIdentity::DeepSeek { .. }
                 ) {
                     snapshot.workspace.map(|workspace| {
                         (
@@ -657,13 +816,13 @@ pub fn status(group_id: &str, actor_id: &str) -> Option<HeadlessStatus> {
     }
     let item = lookup(&(group_id.to_owned(), actor_id.to_owned()))?;
     let running = item.running();
-    let state = item.status.lock().ok()?;
+    let state = item.observed_status()?;
     if !running && state.status != "error" {
         return None;
     }
     // A failed teardown retains an owned job whose execution is unverified.
     // Keep its error visible instead of projecting it as successfully stopped.
-    Some(state.clone())
+    Some(state)
 }
 
 #[cfg(test)]
@@ -741,7 +900,9 @@ pub(crate) fn submit_batch_marked(
     let Some(item) = lookup(&(group.group_id.clone(), actor.id.clone())) else {
         return BatchSubmission::Deferred;
     };
-    if !item.running() {
+    if !item.running()
+        || (item.managed.runtime() == ActorRuntime::Deepseek && source_events.len() != 1)
+    {
         return BatchSubmission::Deferred;
     }
     if cancelled.load(std::sync::atomic::Ordering::Acquire) {
@@ -812,6 +973,7 @@ pub(crate) fn submit_prepared(
         return BatchSubmission::Deferred;
     };
     if item.managed.generation() != generation
+        || (item.managed.runtime() == ActorRuntime::Deepseek && source_events.len() != 1)
         || !item.running()
         || cancelled.load(Ordering::Acquire)
     {
@@ -842,6 +1004,13 @@ fn submit_prepared_admitted(
     started: &AtomicBool,
     item: &Session,
 ) -> BatchSubmission {
+    if item.managed.runtime() == ActorRuntime::Deepseek
+        && super::super::deepseek_runtime::manual_restart_required(home, group, actor)
+    {
+        // A permanent failure can close admission before the reader has
+        // observed the provider exit. This next input has not been offered.
+        return BatchSubmission::Deferred;
+    }
     let mut delivery = delivery.to_owned();
     let mut instruction_notice = item.workspace.clone().for_actor(actor).and_then(|scope| {
         super::super::instruction_files::check(
@@ -1013,9 +1182,13 @@ pub(super) fn classify_terminal_handoff(
         cccc_runtime::PtyHandoff::Accepted => {
             BatchSubmission::Accepted(Some(DeliveryEvidence::TerminalWritten))
         }
-        cccc_runtime::PtyHandoff::NotWritten(_) => {
+        cccc_runtime::PtyHandoff::NotWritten(reason) => {
             started.store(false, Ordering::Release);
-            BatchSubmission::Deferred
+            if matches!(reason, cccc_runtime::PtyHandoffReason::StartupInputPending) {
+                BatchSubmission::ViewerHeld
+            } else {
+                BatchSubmission::Deferred
+            }
         }
         cccc_runtime::PtyHandoff::Uncertain(_) => BatchSubmission::Unconfirmed,
     }
@@ -1056,6 +1229,9 @@ fn submit_managed_viewer(
 ) -> BatchSubmission {
     if !viewer.running {
         return BatchSubmission::Deferred;
+    }
+    if actor.runtime == ActorRuntime::Codex && viewer.startup_input_pending {
+        return BatchSubmission::ViewerHeld;
     }
     classify_terminal_handoff(started, || {
         super::super::actor_delivery::submit_terminal_text_for_session(
@@ -1166,9 +1342,15 @@ pub(crate) fn structured_state(group: &str, actor: &str) -> Option<serde_json::V
     // turn, or an ACP prompt CCCC wrote that the provider has not reported started.
     let working = item.active_turn.lock().is_ok_and(|turn| turn.is_some())
         || item.managed.has_cancellable_prompt();
-    Some(
-        serde_json::json!({"generation":item.managed.generation(),"runtime":item.managed.runtime(),"runtime_mode":item.managed.runtime_mode(),"runner":if item.managed.tui_ready(){"pty"}else{"headless"},"permissions":item.managed.permissions(),"running":item.running(),"working":working}),
-    )
+    Some(serde_json::json!({
+        "generation": item.managed.generation(),
+        "runtime": item.managed.runtime(),
+        "runtime_mode": item.managed.runtime_mode(),
+        "runner": if item.managed.tui_ready() { "pty" } else { "headless" },
+        "permissions": item.managed.permissions(),
+        "running": item.running(),
+        "working": working,
+    }))
 }
 
 pub(crate) fn respond_interaction(
@@ -1288,6 +1470,48 @@ mod tests {
                 .contains("project root path does not exist")
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_older_codex_record_is_prechecked_with_the_program_the_launch_finds() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let bin = temp.path().join("bin");
+        std::fs::create_dir(&bin).expect("bin");
+        let program = bin.join("codex");
+        std::fs::write(&program, "#!/bin/sh\n").expect("program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+        let mut actor = Actor::new("peer1");
+        actor.runtime = ActorRuntime::Codex;
+        actor.command = ["codex", "-m", "gpt-a"].map(str::to_owned).to_vec();
+        actor.normalize_runtime_constraints();
+        let config = crate::ops::codex_voice_analyst::ActorLaunchConfig {
+            member_environment: BTreeMap::new(),
+            workdir: temp.path().to_path_buf(),
+            group_id: "g_precheck".into(),
+            actor_id: actor.id.clone(),
+            runtime: ActorRuntime::Codex,
+            runtime_mode: actor.runtime_mode,
+            command: actor.command.clone(),
+            environment: BTreeMap::from([("PATH".into(), bin.display().to_string())]),
+        };
+        let server = legacy_codex_server(&actor, &config, false).expect("server command");
+        assert_eq!(server.first(), Some(&program.display().to_string()));
+        assert!(
+            server.ends_with(&["app-server", "--listen", "ws://127.0.0.1:0"].map(str::to_owned))
+        );
+        // Found only beside CCCC, the program is known only to the launch,
+        // which then compares the record itself.
+        let config = crate::ops::codex_voice_analyst::ActorLaunchConfig {
+            environment: BTreeMap::from([(
+                "PATH".into(),
+                temp.path().join("none").display().to_string(),
+            )]),
+            ..config
+        };
+        assert_eq!(legacy_codex_server(&actor, &config, false), None);
+    }
 }
 #[test]
 fn headless_turn_uses_complete_envelope_and_control_semantics() {
@@ -1313,7 +1537,7 @@ fn headless_turn_uses_complete_envelope_and_control_semantics() {
         "(reply:source-e)",
         "quoted",
         "spec.md",
-        "task_ref: Review",
+        "task_ref: t_1 · Review",
         "challenge the boundary",
     ] {
         assert!(

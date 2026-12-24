@@ -4,7 +4,7 @@ import { readRetryDetail } from "./useSseErrorDetailText";
 import { useEffect, useRef } from "react";
 import { useGroupStore, useUIStore, useModalStore } from "../stores";
 import { getChatSession, groupMessagesVisible } from "../stores/useUIStore";
-import { mergeStreamingActivity } from "../stores/chatStreamingSessions";
+import { mergeStreamingActivity, replySessionKey } from "../stores/chatStreamingSessions";
 import { beginContextRequest, isLatestContextRequest } from "../stores/groupStoreCore";
 import * as api from "../services/api";
 import type { FetchContextOptions } from "../services/api";
@@ -155,16 +155,31 @@ export function useSSE({ activeTabRef, chatAtBottomRef, actorsRef }: UseSSEOptio
     };
   }, [selectedGroupId]);
 
-  async function refreshGroupScope(groupId: string) {
+  async function refreshGroupScope(groupId: string, event?: LedgerEvent) {
     const epoch = ++scopeRefreshEpoch.current;
-    const response = await api.fetchGroup(groupId, { noCache: true });
-    if (
-      response.ok &&
-      response.result.group?.group_id === groupId &&
-      scopeRefreshEpoch.current === epoch &&
-      selectedGroupIdRef.current === groupId
-    ) {
-      useGroupStore.getState().setGroupDoc(response.result.group);
+    const current = () =>
+      scopeRefreshEpoch.current === epoch && selectedGroupIdRef.current === groupId;
+    // The ledger announces an imported card just before the daemon updates
+    // the recipient list. Coalesce bursts and re-read only while it lags.
+    const card =
+      event?.kind === "x.cccc.shared.agent"
+        ? (event.data as {
+            actor?: { id: string; enabled: boolean };
+            removed?: boolean;
+            sg?: { author: string };
+          })
+        : undefined;
+    for (const delay of card ? [80, 250, 1000] : [0]) {
+      if (delay) await new Promise((resolve) => window.setTimeout(resolve, delay));
+      if (!current()) return;
+      const response = await api.fetchGroup(groupId, { noCache: true });
+      if (!response.ok || response.result.group?.group_id !== groupId || !current()) return;
+      const group = response.result.group;
+      useGroupStore.getState().setGroupDoc(group);
+      const shared = group.shared_group;
+      if (!shared || !card?.actor || card.sg?.author === shared.handle) return;
+      const agent = shared.agents?.find((a) => a.id === card.actor?.id);
+      if (card.removed ? !agent : agent?.enabled === card.actor.enabled) return;
     }
   }
 
@@ -589,9 +604,7 @@ export function useSSE({ activeTabRef, chatAtBottomRef, actorsRef }: UseSSEOptio
           const stoppedSession =
             eventType === "headless.session.stopped" && actor.running === false;
           const bucket = currentGroup.chatByGroup[groupId];
-          const reply = pendingEventId
-            ? bucket?.replySessionsByPendingEventId[pendingEventId]
-            : undefined;
+          const reply = bucket?.replySessionsByKey[replySessionKey(actorId, pendingEventId)];
           // The text row may have closed at message.completed while its reply
           // session still waits for turn.completed.
           const unsettledReply =
@@ -1192,7 +1205,7 @@ export function useSSE({ activeTabRef, chatAtBottomRef, actorsRef }: UseSSEOptio
           activeTab: activeTabRef.current,
           chatAtBottom: chatAtBottomRef.current,
           onGroupScopeChanged: () => {
-            void refreshGroupScope(groupId);
+            void refreshGroupScope(groupId, event);
           },
           onContextSync: () => {
             contextRefreshTimerRef.current = scheduleContextOverviewCatchup(groupId, {

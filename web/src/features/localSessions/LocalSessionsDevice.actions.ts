@@ -62,7 +62,10 @@ export async function verifyPairingTicketFlow(open: () => Promise<void>) {
     expect(preparation).not.toBeNull();
     expect(preparation.textContent).toContain(labels.scopeHint);
     expect(preparation.textContent).toContain(labels.runtimeHint);
-    const commandPre = preparation.querySelector("pre")!;
+    // The connect command; the install command sits in its own collapsed section above it.
+    const commandPre = [...preparation.querySelectorAll("pre")].find((pre) =>
+      pre.textContent?.startsWith("cccc sessions"),
+    )!;
     expect(commandPre.textContent).toBe(
       "cccc sessions node connect --runtime codex --ticket-stdin",
     );
@@ -90,19 +93,17 @@ export async function verifyPairingTicketFlow(open: () => Promise<void>) {
     await click(button(labels.copyConnectCommand));
     expect(write).toHaveBeenLastCalledWith(command);
     expect(write.mock.calls[0][0]).not.toContain(ticket);
-    const codexNotes = Array.from(preparation.querySelectorAll("details")).find(
-      (x) => x.querySelector("summary")?.textContent === labels.codexRequirements,
-    )!;
-    await click(codexNotes.querySelector("summary"));
-    expect(codexNotes.open).toBe(true);
-    expect(preparation.querySelectorAll("pre")).toHaveLength(1);
-    expect(codexNotes.textContent).toContain(labels.codexRequirementHint);
+    // What the selected app needs on that computer is on the page, not folded away.
+    expect(preparation.textContent).toContain(labels.requirements.codex);
+    expect(preparation.textContent).toContain(labels.installTitle);
+    expect(preparation.querySelectorAll("pre")).toHaveLength(2);
     await click(button(labels.enableApp));
     await click(document.querySelector('[role="option"][data-value="claude"]'));
     await click(button(labels.copyConnectCommand));
     expect(write).toHaveBeenLastCalledWith(
       "cccc sessions node connect --runtime claude --ticket-stdin",
     );
+    expect(preparation.textContent).toContain(labels.requirements.claude);
     expect(posts()).toBe(0);
     deferredWrite.mockRejectedValueOnce(new Error("clipboard denied immediately"));
     write.mockRejectedValueOnce(new Error("clipboard denied"));

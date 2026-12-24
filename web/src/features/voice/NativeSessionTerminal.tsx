@@ -1,7 +1,15 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { RefreshIcon, TerminalIcon } from "../../components/Icons";
 import { useAgentTerminalConnection } from "../../components/agentTerminal/useAgentTerminalConnection";
@@ -10,6 +18,16 @@ import { getTerminalTheme } from "../../components/agentTerminal/terminalTheme";
 import { Button } from "../../components/ui/button";
 import { useObservabilityStore } from "../../stores";
 import { copyTextToClipboard } from "../../utils/copy";
+
+/** What a custom footer may use: the live terminal and whether it accepts input. */
+export type NativeTerminalControls = {
+  terminalRef: RefObject<Terminal | null>;
+  writable: boolean;
+  connected: boolean;
+};
+
+/** Lets a surrounding action bar host the terminal's interrupt key. */
+export type TerminalInterrupt = { generation: string; sendInterrupt(): void };
 
 type Props = {
   generation: string;
@@ -23,6 +41,15 @@ type Props = {
   rejectedHint: string;
   reconnectHint: string;
   disconnectedTitle?: string;
+  /** False: another connection keeps the keyboard until this one takes control. */
+  takeoverOnAttach?: boolean;
+  onStatusChange?: () => void;
+  transformInputRef?: { current: ((data: string) => string) | null };
+  /** A Group terminal's collaboration state, as the connection's checks report it. */
+  onCollaboration?: (collaboration: Record<string, unknown>) => void;
+  onInterruptChange?: (target: TerminalInterrupt | null) => void;
+  /** Replaces the default footer. */
+  renderFooter?: (controls: NativeTerminalControls) => ReactNode;
 };
 
 export function NativeSessionTerminal({
@@ -37,8 +64,15 @@ export function NativeSessionTerminal({
   rejectedHint,
   reconnectHint,
   disconnectedTitle,
+  takeoverOnAttach = true,
+  onStatusChange,
+  transformInputRef,
+  onCollaboration,
+  renderFooter,
+  onInterruptChange,
 }: Props) {
   const { t } = useTranslation("modals");
+  const { t: tActors } = useTranslation("actors");
   const containerRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -147,6 +181,7 @@ export function NativeSessionTerminal({
     terminalWritable,
     canSendInput,
     requestReconnect,
+    requestTakeover,
     sendInterrupt,
   } = useAgentTerminalConnection({
     activated: isVisible,
@@ -166,7 +201,25 @@ export function NativeSessionTerminal({
     setReconnectTrigger,
     buildCustomWebSocketUrl: buildWebSocketUrl,
     inspectActorTail: false,
+    takeoverOnAttach,
+    onStatusChange,
+    transformInputRef,
+    onCollaboration,
   });
+
+  // Only advertise a visible, attached writer. The connection also verifies ownership at click time.
+  const canInterrupt =
+    isVisible &&
+    isRunning &&
+    !readOnly &&
+    connectionStatus === "connected" &&
+    terminalReady &&
+    terminalWritable;
+  useLayoutEffect(() => {
+    if (!onInterruptChange || !canInterrupt) return;
+    onInterruptChange({ generation, sendInterrupt });
+    return () => onInterruptChange(null);
+  }, [onInterruptChange, canInterrupt, generation, sendInterrupt]);
 
   useEffect(() => {
     const terminal = terminalRef.current;
@@ -176,7 +229,12 @@ export function NativeSessionTerminal({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--color-chat-bg)]">
-      <div className="relative min-h-0 flex-1 bg-[#111214]">
+      {/* The terminal's own ground, as a member's terminal has it, also under the last whole
+          row and column, so no darker band frames it. */}
+      <div
+        className="relative min-h-0 flex-1"
+        style={{ backgroundColor: getTerminalTheme().background }}
+      >
         <div
           ref={containerRef}
           className="h-full w-full transition-opacity duration-100"
@@ -201,27 +259,70 @@ export function NativeSessionTerminal({
             </Button>
           </div>
         ) : null}
+        {/* After the first screen, a drop keeps that screen in view: say why the keys stopped,
+            and once retries give up, offer the way back that the overlay above gives at start.
+            The terminal is dark in both themes, so its notices keep light text. */}
+        {isRunning && terminalReady && connectionStatus !== "connected" ? (
+          <div
+            role="status"
+            className="absolute right-4 top-4 z-10 flex items-center rounded-lg border border-amber-500/30 bg-amber-500/12 px-3 py-2 text-xs font-medium text-amber-200 shadow-sm backdrop-blur"
+            data-terminal-connection-notice
+          >
+            {connectionStatus === "disconnected"
+              ? tActors("connectionLost")
+              : tActors("chat:workView.connecting")}
+            {connectionStatus === "disconnected" ? (
+              <button type="button" className="ml-2 underline" onClick={requestReconnect}>
+                {tActors("reconnect")}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {!takeoverOnAttach &&
+        !readOnly &&
+        connectionStatus === "connected" &&
+        terminalReady &&
+        !terminalWritable ? (
+          <div
+            className="absolute right-4 top-4 z-10 rounded-lg border border-amber-500/30 bg-amber-500/12 px-3 py-2 text-xs font-medium text-amber-200 shadow-sm backdrop-blur"
+            data-terminal-notice
+          >
+            {tActors("terminalReadOnlyNotice")}
+            <button type="button" className="ml-2 underline" onClick={requestTakeover}>
+              {tActors("takeControl")}
+            </button>
+          </div>
+        ) : null}
       </div>
 
-      <footer className="flex flex-none items-center justify-between gap-3 border-t border-white/10 bg-[#111214] px-3 py-2">
-        <p
-          className={`min-w-0 text-xs leading-5 text-[var(--color-text-muted)]${readOnly ? "" : " truncate"}`}
-        >
-          {lifecycleHint}
-        </p>
-        {!readOnly && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={sendInterrupt}
-            disabled={connectionStatus !== "connected" || !terminalWritable}
-            className="flex-none"
+      {renderFooter ? (
+        renderFooter({
+          terminalRef,
+          writable: terminalWritable,
+          connected: connectionStatus === "connected" && terminalReady,
+        })
+      ) : onInterruptChange ? null : (
+        // The hint and Ctrl+C belong to the pane, so they take its colours, not the terminal's.
+        <footer className="flex flex-none items-center justify-between gap-3 border-t border-[var(--glass-border-subtle)] px-3 py-2">
+          <p
+            className={`min-w-0 text-xs leading-5 text-[var(--color-text-muted)]${readOnly ? "" : " truncate"}`}
           >
-            Ctrl+C
-          </Button>
-        )}
-      </footer>
+            {lifecycleHint}
+          </p>
+          {!readOnly && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={sendInterrupt}
+              disabled={connectionStatus !== "connected" || !terminalWritable}
+              className="flex-none"
+            >
+              Ctrl+C
+            </Button>
+          )}
+        </footer>
+      )}
     </div>
   );
 }

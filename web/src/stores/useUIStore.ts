@@ -74,8 +74,8 @@ export interface ChatScrollSnapshot {
 
 export type GroupWorkView = "messages" | "terminals";
 /** Which full-screen surface a phone shows for the selected group. */
-export type MobileSurface = "messages" | "presentation" | "files";
-const MOBILE_SURFACES: MobileSurface[] = ["messages", "presentation", "files"];
+export type MobileSurface = "messages" | "presentation" | "files" | "tasks";
+const MOBILE_SURFACES: MobileSurface[] = ["messages", "presentation", "files", "tasks"];
 
 export interface ChatSessionState {
   voiceCaptureMode: VoiceSecretaryCaptureMode;
@@ -92,6 +92,7 @@ export interface ChatSessionState {
   mobileSurface: MobileSurface;
   presentationDockOpen: boolean;
   filesPanelOpen: boolean;
+  tasksPanelOpen: boolean;
   sidePanelWidth: number;
   presentationCompact: boolean;
 }
@@ -110,6 +111,7 @@ const DEFAULT_CHAT_SESSION: ChatSessionState = {
   mobileSurface: "messages",
   presentationDockOpen: false,
   filesPanelOpen: false,
+  tasksPanelOpen: false,
   sidePanelWidth: SIDE_PANEL_DEFAULT_WIDTH,
   presentationCompact: true,
 };
@@ -125,6 +127,7 @@ export function getChatSession(
 
 /** The member a sign-in refusal came from, so that member's next successful start can close it. */
 export type ErrorOrigin = { groupId: string; actorId: string };
+export type TerminalReveal = { groupId: string; actorId: string; nonce: number };
 
 interface UIState {
   // State
@@ -157,9 +160,19 @@ interface UIState {
   chatObscuringViews: number;
   sseStatus: "connected" | "connecting" | "disconnected";
   sseError: SSEErrorDetail | null;
+  /** A request to show one pane in the terminal view, waiting for the work area to place it. */
+  terminalReveal: TerminalReveal | null;
+  /** Counts every reveal and survives its consumption, so a late callback can tell that the
+   * user has chosen a member since. Never saved across page loads. */
+  terminalRevealNonce: number;
 
   // Actions
   setActiveTab: (tab: string) => void;
+  /** Shows a member or the Group terminal in that Group's terminal view: the view switches at
+   * once, and the work area turns to the pane's page and highlights it once it has a layout. */
+  revealTerminal: (groupId: string, actorId: string) => void;
+  /** Ends the request with this nonce, once placed or found to have no pane. */
+  clearTerminalReveal: (nonce: number) => void;
   setBusy: (busy: string) => void;
   changeActorBusy: (groupId: string, actorId: string, delta: 1 | -1) => void;
   setError: (msg: string) => void;
@@ -188,6 +201,7 @@ interface UIState {
   setChatMobileSurface: (groupId: string, v: MobileSurface) => void;
   setChatPresentationDockOpen: (groupId: string, v: boolean) => void;
   setChatFilesPanelOpen: (groupId: string, v: boolean) => void;
+  setChatTasksPanelOpen: (groupId: string, v: boolean) => void;
   setChatVoicePreferences: (
     groupId: string,
     patch: Partial<
@@ -302,7 +316,7 @@ function sanitizeTerminalPage(value: unknown): number {
 }
 
 function voiceCaptureMode(value: unknown): VoiceSecretaryCaptureMode {
-  return value === "document" || value === "instruction" ? value : "prompt";
+  return value === "document" ? "document" : "prompt";
 }
 
 function voiceRecognitionLanguage(value: unknown): string {
@@ -348,6 +362,7 @@ function sanitizeChatSessions(value: unknown): Record<string, ChatSessionState> 
       mobileSurface?: unknown;
       presentationDockOpen?: unknown;
       filesPanelOpen?: unknown;
+      tasksPanelOpen?: unknown;
       sidePanelWidth?: unknown;
       presentationCompact?: unknown;
     };
@@ -372,6 +387,7 @@ function sanitizeChatSessions(value: unknown): Record<string, ChatSessionState> 
         : "messages",
       presentationDockOpen: Boolean(session.presentationDockOpen),
       filesPanelOpen: Boolean(session.filesPanelOpen),
+      tasksPanelOpen: Boolean(session.tasksPanelOpen),
       sidePanelWidth: clampSidePanelWidth(Number(session.sidePanelWidth)),
       presentationCompact:
         typeof session.presentationCompact === "boolean" ? session.presentationCompact : true,
@@ -407,6 +423,7 @@ function saveChatSessions(sessions: Record<string, ChatSessionState>): void {
           mobileSurface: session.mobileSurface,
           presentationDockOpen: session.presentationDockOpen,
           filesPanelOpen: session.filesPanelOpen,
+          tasksPanelOpen: session.tasksPanelOpen,
           sidePanelWidth: session.sidePanelWidth,
           presentationCompact: session.presentationCompact,
         },
@@ -467,9 +484,32 @@ export const useUIStore = create<UIState>((set, get) => ({
   chatObscuringViews: 0,
   sseStatus: "disconnected" as const,
   sseError: null as SSEErrorDetail | null,
+  terminalReveal: null,
+  terminalRevealNonce: 0,
 
   // Actions
   setActiveTab: (tab) => set({ activeTab: tab }),
+  // The same request from every opener: the message view's member bar, the terminal view's,
+  // a confirmation or a new member. The phone shows the work area, not a side surface.
+  revealTerminal: (groupId, actorId) =>
+    set((state) => {
+      const group = String(groupId || "").trim();
+      const actor = String(actorId || "").trim();
+      if (!group || !actor) return state;
+      const nonce = state.terminalRevealNonce + 1;
+      const chatSessions = updateChatSession(state.chatSessions, group, {
+        workView: "terminals",
+        mobileSurface: "messages",
+      });
+      if (chatSessions !== state.chatSessions) saveChatSessions(chatSessions);
+      return {
+        chatSessions,
+        terminalReveal: { groupId: group, actorId: actor, nonce },
+        terminalRevealNonce: nonce,
+      };
+    }),
+  clearTerminalReveal: (nonce) =>
+    set((state) => (state.terminalReveal?.nonce === nonce ? { terminalReveal: null } : state)),
   setBusy: (busy) => set({ busy }),
   changeActorBusy: (groupId, actorId, delta) =>
     set((state) => {
@@ -604,10 +644,15 @@ export const useUIStore = create<UIState>((set, get) => ({
     }),
   setGroupWorkView: (groupId, workView) =>
     set((state) => {
+      // Going to the messages cancels a reveal of this Group's terminals not yet placed.
+      const cancel =
+        workView === "messages" && state.terminalReveal?.groupId === String(groupId || "").trim()
+          ? { terminalReveal: null }
+          : {};
       const chatSessions = updateChatSession(state.chatSessions, groupId, { workView });
-      if (chatSessions === state.chatSessions) return state;
+      if (chatSessions === state.chatSessions) return "terminalReveal" in cancel ? cancel : state;
       saveChatSessions(chatSessions);
-      return { chatSessions };
+      return { chatSessions, ...cancel };
     }),
   setGroupTerminalPage: (groupId, page) =>
     set((state) => {
@@ -635,6 +680,12 @@ export const useUIStore = create<UIState>((set, get) => ({
   setChatFilesPanelOpen: (groupId, v) =>
     set((state) => {
       const chatSessions = updateChatSession(state.chatSessions, groupId, { filesPanelOpen: v });
+      saveChatSessions(chatSessions);
+      return { chatSessions };
+    }),
+  setChatTasksPanelOpen: (groupId, v) =>
+    set((state) => {
+      const chatSessions = updateChatSession(state.chatSessions, groupId, { tasksPanelOpen: v });
       saveChatSessions(chatSessions);
       return { chatSessions };
     }),

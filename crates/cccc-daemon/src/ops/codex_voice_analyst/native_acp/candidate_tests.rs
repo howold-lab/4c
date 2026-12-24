@@ -109,6 +109,7 @@ async fn candidate_auggie_late_indexing_permission_remains_explicit_and_cancella
     let session = AnalystSession::launch_actor(
         &home,
         ActorLaunchConfig {
+            member_environment: Default::default(),
             workdir: temp.path().into(),
             group_id: group.group_id,
             actor_id: "alpha".into(),

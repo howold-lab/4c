@@ -80,6 +80,8 @@ const NO_ACTORS: Actor[] = [];
 
 interface AppModalsProps {
   codexVoice: import("../features/codexVoice/useCodexVoiceShell").CodexVoiceShellState;
+  /** The app header shows the realtime voice key, so narrow phones list Presentation in ⋮. */
+  voiceHeaderKey?: boolean;
   isDark: boolean;
   theme: Theme;
   textScale: TextScale;
@@ -139,6 +141,7 @@ function findChatMessageInLists(
 
 export function AppModals({
   codexVoice,
+  voiceHeaderKey = false,
   isDark,
   theme,
   textScale,
@@ -275,7 +278,9 @@ export function AppModals({
     })),
   );
   const editingActorSection = useModalStore((state) => state.editingActorSection);
+  const presentationAttention = useModalStore((state) => state.presentationAttention);
   const existingSessionsGroupId = useModalStore((state) => state.existingSessionsGroupId);
+  const createGroupInitialTab = useModalStore((state) => state.createGroupInitialTab);
   const openSettingsTarget = useModalStore((state) => state.openSettingsTarget);
   const contextTaskId = useModalStore((state) => state.contextTaskId);
   const capabilityCenterGroupId = useModalStore((state) => state.capabilityCenterGroupId);
@@ -430,6 +435,13 @@ export function AppModals({
   const [presentationViewerCacheByGroup, setPresentationViewerCacheByGroup] = useState<
     Record<string, string[]>
   >({});
+  const sharedGroup =
+    groupDoc?.group_id === selectedGroupId
+      ? groupDoc.shared_group
+      : groups.find((group) => group.group_id === selectedGroupId)?.shared;
+  const memberHandle = sharedGroup?.owner === false ? sharedGroup.handle : undefined;
+  // Only the owner's instance supplies the shared Group's foreman.
+  const creationRole = memberHandle ? "peer" : newActorRole;
   const {
     actorProfiles,
     actorProfilesBusy,
@@ -452,6 +464,7 @@ export function AppModals({
     handleCancelEditActor,
   } = useAppModalActorActions({
     selectedGroupId,
+    memberHandle,
     actors,
     runtimes,
     runtimeDetectionStatus,
@@ -472,7 +485,7 @@ export function AppModals({
     editActorCapabilityAutoloadText,
     setEditActorNotes,
     newActorId,
-    newActorRole,
+    newActorRole: creationRole,
     newActorRuntime,
     newActorCommand,
     newActorUseDefaultCommand,
@@ -1488,6 +1501,11 @@ export function AppModals({
             ? () => setChatMobileSurface(selectedGroupId, "files")
             : undefined
         }
+        onOpenTasks={
+          isSmallScreen && selectedGroupId && !readOnly
+            ? () => setChatMobileSurface(selectedGroupId, "tasks")
+            : undefined
+        }
         resources={
           isSmallScreen && selectedGroupId && (resourcePanel.tabs.length || lastClosedResources)
             ? {
@@ -1501,9 +1519,24 @@ export function AppModals({
               }
             : undefined
         }
+        presentation={
+          isSmallScreen && selectedGroupId && voiceHeaderKey
+            ? {
+                attention: Object.keys(presentationAttention[selectedGroupId] || {}).length > 0,
+                onOpen: () => setChatMobileSurface(selectedGroupId, "presentation"),
+              }
+            : undefined
+        }
         onThemeChange={onThemeChange}
         onTextScaleChange={onTextScaleChange}
-        onOpenSearch={() => openModal("search")}
+        onOpenSearch={() => {
+          // 从终端视图或手机全屏覆盖面板进入搜索时先切回消息视图，避免搜索被隐藏导致点击无反应。
+          if (selectedGroupId) {
+            setChatMobileSurface(selectedGroupId, "messages");
+            setGroupWorkView(selectedGroupId, "messages");
+          }
+          openModal("search");
+        }}
         onOpenContext={() => {
           openModal("context");
         }}
@@ -1849,6 +1882,7 @@ export function AppModals({
 
       <CreateGroupModal
         isOpen={modals.createGroup}
+        initialTab={createGroupInitialTab}
         isDark={isDark}
         busy={busy}
         dirSuggestions={dirSuggestions}
@@ -1898,12 +1932,12 @@ export function AppModals({
         isOpen={modals.addActor}
         isDark={isDark}
         busy={busy}
-        hasForeman={hasForeman}
+        hasForeman={!!memberHandle || hasForeman}
         runtimes={runtimes}
         suggestedActorId={suggestedActorId}
         actorId={newActorId}
         onChangeActorId={setNewActorId}
-        role={newActorRole}
+        role={creationRole}
         onChangeRole={setNewActorRole}
         useProfile={newActorUseProfile}
         onChangeUseProfile={setNewActorUseProfile}

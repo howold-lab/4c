@@ -14,6 +14,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      macos: ${{ steps.compare.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Look for changes that the macOS job tests
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_needs_macos.py | tee -a "$GITHUB_OUTPUT"
+
   quality:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -98,8 +117,9 @@ jobs:
             tests/test_verify_release_set.py
 
   tui-macos-smoke:
-    needs: web
-    runs-on: macos-15
+    needs: [changes, web]
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -149,6 +169,7 @@ jobs:
   ci-required:
     if: always()
     needs:
+      - changes
       - quality
       - web
       - package
@@ -163,8 +184,10 @@ jobs:
         run: |
           failures="$(
             jq -r '
-              to_entries[]
+              .changes.outputs.macos as $macos
+              | to_entries[]
               | select(.value.result != "success")
+              | select((.key == "tui-macos-smoke" and .value.result == "skipped" and $macos == "false") | not)
               | "\(.key)=\(.value.result)"
             ' <<<"$NEEDS_CONTEXT"
           )"

@@ -15,7 +15,7 @@ const SHUTTING_DOWN: u8 = 4;
 // Claude Agent SDK close may wait up to 11 seconds for confirmation and then
 // 10 seconds for its task. Allow those stages plus owned-child and terminal
 // cleanup, without blocking Apply indefinitely on a stuck resource.
-const CLEANUP_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const CLEANUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VoiceGateError {
@@ -141,7 +141,7 @@ impl CodexVoiceSessions {
 
     async fn cleanup_transition(self: &Arc<Self>, next: u8) -> Result<(), VoiceGateError> {
         self.reserve_cleanup(true)?;
-        self.cleanup_reserved(next).await
+        self.cleanup_reserved(next, false).await
     }
 
     /// Reserve the owner while its state lock is held, before any reset work
@@ -166,8 +166,12 @@ impl CodexVoiceSessions {
         Ok(())
     }
 
-    pub(super) async fn cleanup_reserved(self: &Arc<Self>, next: u8) -> Result<(), VoiceGateError> {
-        self.cleanup_reserved_with_timeout(next, CLEANUP_TIMEOUT)
+    pub(super) async fn cleanup_reserved(
+        self: &Arc<Self>,
+        next: u8,
+        interrupt_terminal: bool,
+    ) -> Result<(), VoiceGateError> {
+        self.cleanup_reserved_with_timeout(next, CLEANUP_TIMEOUT, interrupt_terminal)
             .await
     }
 
@@ -175,6 +179,7 @@ impl CodexVoiceSessions {
         self: &Arc<Self>,
         next: u8,
         timeout: Duration,
+        interrupt_terminal: bool,
     ) -> Result<(), VoiceGateError> {
         // A Stop may already hold the gate while an admitted Start finishes.
         // Wait for it within the same deadline as cleanup instead of reporting
@@ -195,7 +200,7 @@ impl CodexVoiceSessions {
             // This also runs if the task panics or its HTTP caller disconnects.
             // Hold the cleanup gate until the transition has been recorded.
             let _transition = PendingOnDrop(Arc::clone(&sessions));
-            sessions.cleanup_owned().await
+            sessions.cleanup_owned(interrupt_terminal).await
         });
         match tokio::time::timeout_at(deadline, task).await {
             Ok(Ok(Ok(()))) => self
@@ -347,7 +352,7 @@ mod tests {
         let waiter_sessions = Arc::clone(&sessions);
         let waiter = tokio::spawn(async move {
             waiter_sessions
-                .cleanup_reserved_with_timeout(PREPARED, Duration::from_secs(1))
+                .cleanup_reserved_with_timeout(PREPARED, Duration::from_secs(1), false)
                 .await
         });
         tokio::task::yield_now().await;
@@ -421,7 +426,7 @@ mod tests {
         sessions.reserve_cleanup(false).expect("reserve cleanup");
         assert_eq!(
             sessions
-                .cleanup_reserved_with_timeout(PREPARED, Duration::from_millis(20))
+                .cleanup_reserved_with_timeout(PREPARED, Duration::from_millis(20), false)
                 .await,
             Err(VoiceGateError::RecoveryPending)
         );
@@ -484,13 +489,15 @@ mod tests {
             verbosity: Default::default(),
             notification_paused: tokio::sync::watch::channel(false).0,
             call,
-            analyst: None,
+            analyst: Default::default(),
             client_session_id: "fixture".into(),
             offer_digest: [0; 32],
             answer_sdp: String::new(),
             provider_connection: None,
+            bridge: None,
             voice: "cove".into(),
             connection_state: std::sync::atomic::AtomicU8::new(CONNECTION_UNATTACHED),
+            realtime: None,
         })
     }
 

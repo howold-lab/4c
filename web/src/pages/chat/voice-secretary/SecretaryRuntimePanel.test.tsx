@@ -26,7 +26,11 @@ vi.mock("../../../components/modals/ProcessRecoveryDialog", () => ({
   },
 }));
 vi.mock("../../../features/voice/NativeSessionTerminal", () => ({
-  NativeSessionTerminal: (props: { generation: string; readOnly: boolean }) => {
+  NativeSessionTerminal: (props: {
+    generation: string;
+    readOnly?: boolean;
+    onInterruptChange?: (target: { generation: string; sendInterrupt(): void } | null) => void;
+  }) => {
     mocks.terminal(props);
     return <div data-terminal={props.generation} />;
   },
@@ -40,8 +44,17 @@ const response = (result: object) => ({
   ok: true,
   result: { configured: true, ready: true, readiness_code: null, readiness_error: null, ...result },
 });
-const render = (active = true) =>
-  act(async () => root.render(<SecretaryRuntimePanel active={active} isDark={false} />));
+const render = (active = true, onEdit?: () => void, runtimeSavedRevision?: number) =>
+  act(async () =>
+    root.render(
+      <SecretaryRuntimePanel
+        active={active}
+        isDark={false}
+        onEdit={onEdit}
+        runtimeSavedRevision={runtimeSavedRevision}
+      />,
+    ),
+  );
 const button = (key: string) =>
   [...host.querySelectorAll("button")].find((b) => b.textContent === key)!;
 beforeEach(() => {
@@ -186,4 +199,52 @@ it("offers the daemon's process records for review only while they are pending",
   // Reviewing starts no runtime work of its own.
   expect(mocks.reset).not.toHaveBeenCalled();
   expect(mocks.cancel).not.toHaveBeenCalled();
+});
+it("wires footer Ctrl+C to controllable native terminals and shows Edit only when provided", async () => {
+  await render();
+  expect(button("common:edit")).toBeUndefined();
+  expect(button("⌃C").disabled).toBe(true);
+  const sendInterrupt = vi.fn();
+  const onInterruptChange = mocks.terminal.mock.lastCall?.[0].onInterruptChange as (
+    target: { generation: string; sendInterrupt(): void } | null,
+  ) => void;
+  await act(async () => onInterruptChange({ generation: "session-1", sendInterrupt }));
+  expect(button("⌃C").disabled).toBe(false);
+  await act(async () => button("⌃C").click());
+  expect(sendInterrupt).toHaveBeenCalledTimes(1);
+  await act(async () => onInterruptChange(null));
+  expect(button("⌃C").disabled).toBe(true);
+  const onEdit = vi.fn();
+  await render(true, onEdit);
+  await act(async () => button("common:edit").click());
+  expect(onEdit).toHaveBeenCalledTimes(1);
+});
+it("renders ACP activity and progress on the terminal theme ground without Ctrl+C", async () => {
+  mocks.fetch.mockResolvedValue(
+    response({
+      phase: "working",
+      generation: "ACP",
+      runtime: "antigravity",
+      native_terminal: false,
+      activity: "Run mcp_cccc_cccc_voice_secretary_task",
+      progress: "Drafting summary...",
+    }),
+  );
+  await render();
+  const output = host.querySelector<HTMLElement>("[data-secretary-runtime-output]")!;
+  expect(output.style.backgroundColor).toBeTruthy();
+  expect(output.textContent).toContain("Run mcp_cccc_cccc_voice_secretary_task");
+  expect(output.textContent).toContain("Drafting summary...");
+  expect(button("⌃C")).toBeUndefined();
+});
+it("starts the new runtime session when settings are saved while the panel stays open", async () => {
+  mocks.fetch.mockResolvedValue(response({ phase: "not_started" }));
+  await render(true, undefined, 0);
+  expect(mocks.start).toHaveBeenCalledTimes(1);
+  mocks.fetch.mockResolvedValue(response(ready));
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
+  expect(host.querySelector('[data-terminal="session-1"]')).not.toBeNull();
+  mocks.fetch.mockResolvedValue(response({ phase: "not_started" }));
+  await render(true, undefined, 1);
+  expect(mocks.start).toHaveBeenCalledTimes(2);
 });

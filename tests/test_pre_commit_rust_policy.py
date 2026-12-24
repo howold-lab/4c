@@ -46,6 +46,8 @@ def _hook_env(binaries: Path, calls: Path) -> dict[str, str]:
         env.pop(key)
     env["PATH"] = str(binaries) + os.pathsep + env["PATH"]
     env["CARGO_CALLS"] = str(calls)
+    # The default follows the computer.
+    env["CCCC_CARGO_JOBS"] = "2"
     return env
 
 

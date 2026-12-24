@@ -5,6 +5,7 @@ import {
   useId,
   useLayoutEffect,
   useRef,
+  useState,
   type Dispatch,
   type ReactNode,
   type RefObject,
@@ -22,6 +23,7 @@ import {
 } from "../../../utils/taskWorkflow";
 import { SelectCombobox } from "../../SelectCombobox";
 import { CloseIcon, PlusIcon } from "../../Icons";
+import { Button } from "../../ui/button";
 import {
   alignTaskDraftTaskType,
   getWaitingOnOptions,
@@ -188,6 +190,11 @@ export function TaskEditorPanel({
     taskDraft.status && !statusChoices.some((item) => item.value === taskDraft.status)
       ? [...statusChoices, { value: taskDraft.status, label: taskDraft.status }]
       : statusChoices;
+  // Explain a new hand-off before the user saves it. Compare with the draft's
+  // base, which is what saving writes against, so a change made elsewhere
+  // while the user edits another field does not raise it.
+  const handoffUnsaved =
+    !taskGone && !!taskDraft.handoffTo && taskDraft.handoffTo !== taskDraft.base.fields.handoffTo;
   const handoffField = field(
     tr("context.handoffField", "Hand off to"),
     <SelectCombobox
@@ -199,6 +206,14 @@ export function TaskEditorPanel({
       disabled={locked}
       searchable
     />,
+    handoffUnsaved ? (
+      <span className={classNames("mt-1 block text-xs", ui.mutedTextClass)}>
+        {tr(
+          "context.handoffHint",
+          "After you save, they can edit the task. Handing off doesn't automatically send a message or change the assignee.",
+        )}
+      </span>
+    ) : null,
   );
   const blockedField = field(
     tr("context.blockedBy", "Blocked by"),
@@ -400,18 +415,29 @@ export function TaskEditorPanel({
               role="group"
               aria-label={tr("context.status", "Status")}
               data-task-editor-status=""
+              className="mt-1 grid grid-cols-2 gap-1.5 sm:grid-cols-4"
             >
-              {availableStatusChoices.map((item) => (
-                <button
-                  key={item.value}
-                  type="button"
-                  aria-pressed={taskDraft.status === item.value}
-                  disabled={locked}
-                  onClick={() => update({ status: item.value })}
-                >
-                  {item.label}
-                </button>
-              ))}
+              {availableStatusChoices.map((item) => {
+                const active = taskDraft.status === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={locked}
+                    onClick={() => update({ status: item.value })}
+                    className={classNames(
+                      "min-h-9 min-w-0 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors [overflow-wrap:anywhere] [@media(pointer:coarse)]:min-h-11",
+                      "focus-visible:outline-2 focus-visible:outline-[var(--color-border-focus)] disabled:cursor-not-allowed disabled:opacity-55",
+                      active
+                        ? "border-[var(--color-text-primary)] bg-[var(--color-text-primary)] text-[var(--color-bg-primary)]"
+                        : "border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)] text-[var(--color-text-secondary)] hover:bg-[var(--glass-tab-bg-hover)] hover:text-[var(--color-text-primary)]",
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
           {field(
@@ -697,13 +723,21 @@ function ChecklistEditor({
   locked: boolean;
   onChange: (items: TaskChecklistItem[]) => void;
 }) {
+  // Freeze the completed IDs on collapse so a new check can be undone in place.
+  const [folded, setFolded] = useState<Set<string> | null>(null);
+  const listed = items.filter((item) => item.text.trim());
+  const done = listed.filter((item) => item.status === "done");
+  const hidden = new Set(done.filter((item) => folded?.has(item.id)).map((item) => item.id));
+  if (hidden.size === items.length) hidden.clear();
+
   const inputs = useRef(new Map<string, HTMLTextAreaElement>());
-  const focusId = useRef("");
+  const addButton = useRef<HTMLButtonElement>(null);
+  const focusId = useRef<string | null>(null);
   const statusId = useId();
   useEffect(() => {
-    if (!focusId.current) return;
-    inputs.current.get(focusId.current)?.focus();
-    focusId.current = "";
+    if (focusId.current === null) return;
+    (inputs.current.get(focusId.current) ?? addButton.current)?.focus();
+    focusId.current = null;
   });
   const add = (after = items.length - 1) => {
     const id = nextChecklistItemId(items);
@@ -717,32 +751,52 @@ function ChecklistEditor({
   const change = (index: number, patch: Partial<TaskChecklistItem>) =>
     onChange(items.map((item, at) => (at === index ? { ...item, ...patch } : item)));
   const remove = (index: number) => {
-    focusId.current = items[index - 1]?.id || "";
+    const visible = items.filter((item) => !hidden.has(item.id));
+    const at = visible.indexOf(items[index]);
+    focusId.current = (visible[at - 1] ?? visible[at + 1])?.id ?? "";
+    if (visible.length === 1) setFolded(null);
     onChange(items.filter((_, at) => at !== index));
   };
-  const listed = items.filter((item) => item.text.trim());
-  const done = listed.filter((item) => item.status === "done").length;
 
   return (
     <fieldset className="min-w-0">
-      <legend className="mb-1 flex w-full items-center justify-between gap-2">
+      <legend className="mb-1 flex w-full flex-wrap items-center gap-2">
         <span
-          className={classNames("text-xs font-medium uppercase tracking-wide", ui.mutedTextClass)}
+          className={classNames(
+            "mr-auto text-xs font-medium uppercase tracking-wide",
+            ui.mutedTextClass,
+          )}
         >
           {tr("context.checklist", "Checklist")}
         </span>
         {listed.length > 0 ? (
           <span className={classNames("text-xs", ui.mutedTextClass)}>
             {tr("context.checklistDone", "{{done}} of {{total}} done", {
-              done,
+              done: done.length,
               total: listed.length,
             })}
           </span>
+        ) : null}
+        {hidden.size > 0 || (done.length > 0 && done.length < listed.length) ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="px-1 underline underline-offset-2"
+            onClick={() => setFolded(hidden.size ? null : new Set(done.map((item) => item.id)))}
+          >
+            {hidden.size
+              ? tr("context.checklistShowAll", "Show all ({{hidden}} hidden)", {
+                  hidden: hidden.size,
+                })
+              : tr("context.checklistHideDone", "Hide completed")}
+          </Button>
         ) : null}
       </legend>
       {items.length > 0 ? (
         <ul className="space-y-1.5">
           {items.map((item, index) => {
+            if (hidden.has(item.id)) return null;
             const label = tr("context.checklistItem", "Checklist item {{n}}", { n: index + 1 });
             // A status the checkbox cannot show is shown as written beside it.
             const other =
@@ -833,6 +887,7 @@ function ChecklistEditor({
         </ul>
       ) : null}
       <button
+        ref={addButton}
         type="button"
         disabled={locked}
         onClick={() => add()}

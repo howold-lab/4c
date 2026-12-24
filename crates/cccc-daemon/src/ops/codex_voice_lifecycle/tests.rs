@@ -497,7 +497,7 @@ async fn an_unreplayable_event_gap_invalidates_the_lifecycle() {
     server.await.expect("test app-server");
 }
 
-async fn test_session() -> (AnalystSession, JoinHandle<()>) {
+pub(crate) async fn test_session() -> (AnalystSession, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let endpoint = format!("ws://{}", listener.local_addr().expect("address"));
     let server = tokio::spawn(async move {

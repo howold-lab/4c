@@ -9,14 +9,18 @@ use std::path::PathBuf;
 
 use crate::dispatch::{OpError, OpResult, object, required_arg, store};
 
+/// The names of the member's own private variables. `dormant` also names those kept behind a
+/// linked Profile, so a caller can say what leaving the Profile deletes.
 pub fn keys(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
-    let (group_id, actor_id) = public_target(home, request, "access private env metadata")?;
+    let dormant = request.args.get("dormant").and_then(Value::as_bool) == Some(true);
+    let (group_id, actor_id) =
+        public_target(home, request, "access private env metadata", dormant)?;
     let keys: Vec<_> = load(home, &group_id, &actor_id)?.into_keys().collect();
     object(json!({"group_id": group_id, "actor_id": actor_id, "keys": keys}))
 }
 
 pub fn update(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
-    let (group_id, actor_id) = public_target(home, request, "update private env")?;
+    let (group_id, actor_id) = public_target(home, request, "update private env", false)?;
     super::actor_switch::refuse_pending(home, &group_id, &actor_id)?;
     let clear = request
         .args
@@ -76,6 +80,7 @@ fn public_target(
     home: &HomeLayout,
     request: &DaemonRequest,
     action: &str,
+    behind_profile: bool,
 ) -> Result<(String, String), OpError> {
     let group_id = required_arg(request, "group_id")?;
     let actor_id = required_arg(request, "actor_id")?;
@@ -116,7 +121,7 @@ fn public_target(
             "Configure native session credentials in the original runtime",
         ));
     }
-    if !actor.profile_id.trim().is_empty() {
+    if !behind_profile && !actor.profile_id.trim().is_empty() {
         return Err(OpError::new(
             "actor_profile_linked_readonly",
             "linked actor private env is profile-controlled (convert to custom first)",
@@ -249,7 +254,15 @@ fn save(
     migrate_legacy(home, group_id)?;
     let path = path(home, group_id, actor_id)?;
     let lock = lock_path(&path);
-    with_exclusive_lock(&lock, || save_unlocked(&path, values)).map_err(OpError::io)
+    with_exclusive_lock(&lock, || save_unlocked(&path, values)).map_err(OpError::io)?;
+    changed(group_id, actor_id);
+    Ok(())
+}
+
+/// The member listing does not read private values to tell whether the
+/// reason a start was refused still applies: a change forgets it.
+fn changed(group_id: &str, actor_id: &str) {
+    super::runtime_session::clear_refusal(group_id, actor_id);
 }
 
 fn mutate(
@@ -278,6 +291,7 @@ fn mutate(
             OpError::io(error)
         }
     })
+    .inspect(|_| changed(group_id, actor_id))
 }
 
 fn save_unlocked(path: &std::path::Path, values: &BTreeMap<String, String>) -> io::Result<()> {

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,6 +23,43 @@ args = sys.argv[1:]
 if runtime == "copilot" and "mcp" in args and "list" in args:
     print(json.dumps({"mcpServers": {"fixture-extra": {"type": "local"}}}))
     sys.exit(0)
+
+if runtime == "hermes":
+    # Every Hermes call, with whether it could see the task grant.
+    with open(Path(os.environ["FIXTURE_EVENTS"]) / "hermes-calls.jsonl", "a") as stream:
+        grant = any(key in os.environ for key in ("CCCC_SECRETARY_TASK_TOKEN", "CCCC_SECRETARY_TASK_TOKEN_FILE"))
+        stream.write(json.dumps({"args": args, "grant": grant}) + "\n")
+    command = args[2:] if args[:1] == ["--profile"] else args
+    if command[:1] == ["config"]:
+        # The Hermes CLI contract CCCC uses to pin the profile and retire an old entry.
+        # Only the test's own HERMES_HOME, never a real one.
+        path = Path(os.environ["HERMES_HOME"]) / "config.yaml"
+        assert str(path).startswith(os.environ["HOME"]), "fixture HERMES_HOME must be the test's"
+        if command == ["config", "path"]:
+            held = Path(os.environ["FIXTURE_EVENTS"]) / "hermes-held"
+            if os.environ.get("SECRETARY_FIXTURE_HERMES_HOLD") and not held.exists():
+                held.write_text("")
+                deadline = time.monotonic() + 10
+                while not (held.parent / "hermes-release").exists():
+                    assert time.monotonic() < deadline, "Owner fixture did not release Hermes"
+                    time.sleep(0.01)
+            print(path)
+            sys.exit(0)
+        config = json.loads(path.read_text()) if path.exists() else {}
+        servers = config.get("mcp_servers") or {}
+        if command[1:3] in (["get", "mcp_servers.cccc"], ["unset", "mcp_servers.cccc"]) and "cccc" not in servers:
+            print("Config key not set: mcp_servers.cccc", file=sys.stderr)
+            sys.exit(1)
+        if command == ["config", "get", "mcp_servers.cccc", "--json"]:
+            print(json.dumps(servers["cccc"]))
+            sys.exit(0)
+        if command == ["config", "unset", "mcp_servers.cccc"]:
+            del servers["cccc"]
+            path.write_text(json.dumps(config))
+            print(f"Unset mcp_servers.cccc from {path}")
+            sys.exit(0)
+        print("unsupported fixture command: " + " ".join(args), file=sys.stderr)
+        sys.exit(2)
 
 
 def trace(stage):
@@ -186,12 +224,14 @@ if runtime == "grok":
             "target": os.environ["CCCC_CLI"], "source": {"type": "configToml", "path": str(config)}}]
         print(json.dumps({"mcpServers": entries}))
         sys.exit(0)
-    if args[:2] == ["mcp", "add"]:
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text('[mcp_servers.cccc]\ncommand="${CCCC_CLI:-cccc}"\nargs=["mcp"]\n')
-        sys.exit(0)
     if args[:2] == ["mcp", "list"]:
-        print(json.dumps([{"name": "cccc", "command": os.environ["CCCC_CLI"], "args": ["mcp"], "enabled": True}]))
+        cccc = tomllib.loads(config.read_text())["mcp_servers"]["cccc"]
+        effective = {
+            key: os.environ.get(key, value.split(":-", 1)[1][:-1])
+            for key, value in cccc["env"].items()
+        }
+        print(json.dumps([{"name": "cccc", "command": os.environ["CCCC_CLI"], "args": ["mcp"],
+                           "enabled": True, "env": effective}]))
         sys.exit(0)
     if "leader" in args:
         while True:
@@ -367,6 +407,10 @@ for line in sys.stdin:
             env = {item["name"]: item["value"] for item in servers[0]["env"]}
             assert env["CCCC_MCP_TOOL_PROFILE"] == "secretary-task"
             assert "CCCC_SECRETARY_TASK_TOKEN" not in env
+        if runtime == "hermes":
+            # Only the task server, reaching its grant through the file pointer.
+            assert len(servers) == 1, [server["name"] for server in servers]
+            assert "CCCC_SECRETARY_TASK_TOKEN_FILE" in env
         result = {"sessionId": session_id, "configOptions": []}
     elif method == "session/load":
         raise AssertionError("A Secretary task must never resume an Actor/Analyst session")

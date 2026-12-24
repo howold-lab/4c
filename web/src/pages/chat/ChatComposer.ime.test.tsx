@@ -1,9 +1,8 @@
 // @vitest-environment happy-dom
 import { act, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { useComposerStore } from "../../stores/useComposerStore";
-import { setComposerSendKey } from "../../stores/composerSendKey";
 import { useGroupStore } from "../../stores";
 import type { LedgerEvent } from "../../types";
 import { ChatComposer } from "./ChatComposer";
@@ -93,8 +92,6 @@ function Harness({
       composerRef={composerRef}
       setComposerText={useComposerStore.getState().setComposerText}
       prefixOnlyDraft={prefixOnlyDraft}
-      messageMode="send"
-      setMessageMode={noop}
       onSendMessage={spies.send}
       showMentionMenu={mentionMenu}
       setShowMentionMenu={spies.showMentionMenu}
@@ -320,15 +317,14 @@ it("does not send or cancel a reply while composing", async () => {
   expect(spies.send).toHaveBeenCalledOnce();
 });
 
-it("shows an in-flight send without blocking draft editing or message options", async () => {
+it("shows an in-flight send without blocking draft editing", async () => {
   useComposerStore.setState({ composerText: "next draft" });
   await act(async () => root.render(<Harness sendInFlight />));
   const textarea = host.querySelector("textarea")!;
   const primary = host.querySelector<HTMLButtonElement>("[data-composer-send-primary]")!;
-  const options = host.querySelector<HTMLButtonElement>("[data-composer-send-options]")!;
   expect(primary.disabled).toBe(true);
   expect(primary.getAttribute("aria-label")).toBe("sending");
-  expect(options.disabled).toBe(false);
+  expect(host.querySelector("[data-composer-send-options]")).toBeNull();
   expect(textarea.disabled).toBe(false);
   await type(textarea, "updated draft");
   await press(textarea, "Enter", { ctrlKey: true });
@@ -352,26 +348,22 @@ it("does not recall history while composing", async () => {
   expect(composerText()).toBe("an earlier message");
 });
 
-it("sends with the shortcut when there are no mention options", async () => {
+it("sends with Enter when there are no mention options, while Shift+Enter inserts a newline", async () => {
   for (const status of [undefined, "loading", "incomplete"] as const) {
     spies.send.mockClear();
     const textarea = await render("Ask @nobody", true, true, status);
-    expect(await press(textarea, "Enter"), status).toBe(false);
+    expect(await press(textarea, "Enter", { shiftKey: true }), status).toBe(false);
+    expect(await press(textarea, "Enter"), status).toBe(true);
     expect(await press(textarea, "Enter", { ctrlKey: true }), status).toBe(true);
     expect(await press(textarea, "Enter", { metaKey: true }), status).toBe(true);
-    expect(spies.send, status).toHaveBeenCalledTimes(2);
+    expect(spies.send, status).toHaveBeenCalledTimes(3);
   }
 });
 
-describe("with Enter chosen as the send key", () => {
-  beforeEach(() => setComposerSendKey("enter"));
-  afterEach(() => setComposerSendKey("mod_enter"));
-
-  it("leaves the confirming Enter to the input method", async () => {
-    const textarea = await render("你好");
-    for (const composing of COMPOSING) {
-      expect(await press(textarea, "Enter", composing), composing.label).toBe(false);
-      expect(spies.send, composing.label).not.toHaveBeenCalled();
-    }
-  });
+it("leaves the confirming Enter to the input method", async () => {
+  const textarea = await render("你好");
+  for (const composing of COMPOSING) {
+    expect(await press(textarea, "Enter", composing), composing.label).toBe(false);
+    expect(spies.send, composing.label).not.toHaveBeenCalled();
+  }
 });

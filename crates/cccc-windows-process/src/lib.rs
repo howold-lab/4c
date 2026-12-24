@@ -5,7 +5,12 @@
 #[allow(unsafe_code)]
 mod identity;
 #[cfg(windows)]
+#[allow(unsafe_code)]
+mod rename;
+#[cfg(windows)]
 pub use identity::{creation_time, image_path, parent_pid};
+#[cfg(windows)]
+pub use rename::rename_noreplace;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]

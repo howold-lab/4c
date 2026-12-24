@@ -91,6 +91,12 @@ impl InstanceIdentity {
             .expect("instance private keys are 32-byte seeds")
     }
 
+    /// Deterministic identity constructor for seeded tests (never compiled into production).
+    #[cfg(test)]
+    pub(crate) fn from_seed_bytes(seed: [u8; 32]) -> io::Result<Self> {
+        Self::from_private_key(seed.to_vec())
+    }
+
     fn from_private_key(private_key: Vec<u8>) -> io::Result<Self> {
         let key = Ed25519KeyPair::from_seed_unchecked(&private_key)
             .map_err(|error| io::Error::other(error.to_string()))?;

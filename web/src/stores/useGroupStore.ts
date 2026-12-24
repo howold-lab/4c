@@ -43,6 +43,7 @@ import {
 import { createGroupStoreAsyncActions } from "./groupStoreAsyncActions";
 import type { GroupState } from "./groupStoreTypes";
 import { useComposerStore } from "./useComposerStore";
+import { retireGroupEditors } from "./useModalStore";
 import {
   clearEmptyStreamingEventsForActorPatch,
   clearStreamingEventsForActorPatch,
@@ -86,6 +87,8 @@ const RUNTIME_OBSERVATION_KEYS = [
   "runtime_session_last_resume_error",
   "runtime_session_replaced_at",
   "runtime_session_replaced_reasons",
+  "runtime_session_refused_reason",
+  "runtime_manual_start_required",
   "runtime_confirmation_required",
   "runtime_confirmation_paused",
   "runtime_confirmation_pause_reason",
@@ -95,6 +98,11 @@ function withoutRuntimeObservation<T extends object>(actor: T): T {
   const next = { ...actor } as Record<string, unknown>;
   for (const key of RUNTIME_OBSERVATION_KEYS) delete next[key];
   return next as T;
+}
+
+// An empty recipient set from a ledger read is authoritative too.
+function hasRecipientStatus(row: LedgerEvent): boolean {
+  return row._obligation_status !== undefined || row._read_status !== undefined;
 }
 
 // All mounted conversation projections consume the same daemon-owned receipts.
@@ -119,7 +127,9 @@ function updateChatEventLists(
         receiptRevision: bucket.senderHistory.receiptRevision + Number(receiptFact),
       };
   }
-  return Object.keys(patch).length ? patch : null;
+  // Each list was updated above. Reprojecting the entire live list here could
+  // overwrite a filtered row's receipt when an unrelated message changes.
+  return Object.keys(patch).length ? { senderHistory: bucket.senderHistory, ...patch } : null;
 }
 
 let runtimeDetectionRequest: Promise<void> | null = null;
@@ -239,7 +249,10 @@ export const useGroupStore = create<GroupState>((set, get) => ({
   setSelectedGroupId: (id) => {
     const gid = String(id || "").trim();
     const previousGroupId = get().selectedGroupId;
-    if (previousGroupId && previousGroupId !== gid) get().settleChatWindowPending(previousGroupId);
+    if (previousGroupId && previousGroupId !== gid) {
+      retireGroupEditors();
+      get().settleChatWindowPending(previousGroupId);
+    }
     syncComposerToSelectedGroup(gid);
     saveSelectedGroupId(gid);
     set((state) => {
@@ -374,13 +387,37 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       const gid = resolveChatGroupId(state, groupId);
       if (!gid) return state;
       const bucket = getGroupChatBucket(state.chatByGroup, gid);
-      if (event.id && bucket.events.some((e) => e.id === event.id)) return state;
+      const liveRecipients =
+        event.kind === "chat.message" && event.by === "user" && event._obligation_status;
+      const index = event.id ? bucket.events.findIndex((e) => e.id === event.id) : -1;
+      if (index >= 0) {
+        // The send or answer response can arrive before the live message initializes
+        // its recipients. Delivery and Mail read events only update known recipients.
+        if (!liveRecipients || (event.group_id && event.group_id !== gid)) return state;
+        const patch = updateChatEventLists(bucket, (events) => {
+          const i = events === bucket.events ? index : events.findIndex((e) => e.id === event.id);
+          const row = events[i];
+          if (!row || hasRecipientStatus(row)) return events;
+          const next = events.slice();
+          next[i] = {
+            ...row,
+            _obligation_status: liveRecipients,
+            _read_status: event._read_status,
+          };
+          return next;
+        });
+        return patch ? (buildChatBucketPatch(state, gid, patch) ?? state) : state;
+      }
       const nextEvents = projectCrossGroupReceipts(bucket.events.concat([event]));
+      // A sender search can have read the result before either live copy arrives.
+      const history = bucket.senderHistory;
+      const keepHistory =
+        liveRecipients &&
+        history?.events.some((row) => row.id === event.id && hasRecipientStatus(row));
       const patch: Partial<GroupChatBucket> = {
         events: nextEvents,
-        senderHistory: bucket.senderHistory
-          ? projectSenderHistory(bucket.senderHistory, [event], bucket.events)
-          : null,
+        senderHistory:
+          history && !keepHistory ? projectSenderHistory(history, [event], bucket.events) : history,
       };
       if (
         String(event.kind || "").trim() === "chat.message" &&
@@ -399,9 +436,9 @@ export const useGroupStore = create<GroupState>((set, get) => ({
         const pendingEventId = String(data.pending_event_id || data.reply_to || "").trim();
         const actorId = String(event.by || "").trim();
         if (pendingEventId && actorId) {
-          const { replySessionsByPendingEventId, pendingEventIdByStreamId } = upsertReplySession(
-            bucket.replySessionsByPendingEventId,
-            bucket.pendingEventIdByStreamId,
+          const { replySessionsByKey, replySessionKeyByStreamId } = upsertReplySession(
+            bucket.replySessionsByKey,
+            bucket.replySessionKeyByStreamId,
             {
               pendingEventId,
               actorId,
@@ -411,8 +448,8 @@ export const useGroupStore = create<GroupState>((set, get) => ({
               updatedAt: normalizeReplySessionTimestamp(String(event.ts || "")),
             },
           );
-          patch.replySessionsByPendingEventId = replySessionsByPendingEventId;
-          patch.pendingEventIdByStreamId = pendingEventIdByStreamId;
+          patch.replySessionsByKey = replySessionsByKey;
+          patch.replySessionKeyByStreamId = replySessionKeyByStreamId;
         }
       }
       return buildChatBucketPatch(state, gid, patch) ?? state;

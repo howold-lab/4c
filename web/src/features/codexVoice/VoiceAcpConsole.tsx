@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   controlCodexVoiceAnalyst,
-  fetchActiveCodexVoiceCall,
   type CodexVoiceAnalystInfo,
   type CodexVoiceCallInfo,
 } from "../../services/api/codexVoice";
@@ -12,6 +11,7 @@ import { Textarea } from "../../components/ui/textarea";
 import { ChevronDownIcon, SendIcon } from "../../components/Icons";
 import { LazyMarkdownRenderer } from "../../components/LazyMarkdownRenderer";
 import { newClientId } from "../../utils/clientId";
+import { useAnalystSnapshotPolling } from "./useAnalystSnapshotPolling";
 
 const RESULT_TEXT_CLASS = "whitespace-pre-wrap break-words font-sans text-sm leading-6";
 
@@ -33,6 +33,7 @@ export function VoiceAcpConsole({
   isDark,
   onAnalystSnapshot,
   showReadStatus = true,
+  inputBlocked = "",
 }: {
   analyst: CodexVoiceAnalystInfo;
   visible: boolean;
@@ -40,6 +41,8 @@ export function VoiceAcpConsole({
   isDark?: boolean;
   onAnalystSnapshot: (analyst: CodexVoiceAnalystInfo, confirmedControl?: boolean) => void;
   showReadStatus?: boolean;
+  /** Why the session takes no new input now; its text is kept and shown instead of the hint. */
+  inputBlocked?: string;
 }) {
   const { t } = useTranslation("actors");
   const [current, setCurrent] = useState(analyst);
@@ -47,7 +50,6 @@ export function VoiceAcpConsole({
   const [inputId, setInputId] = useState(() => newClientId());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [staleGeneration, setStaleGeneration] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
   const controlRevision = useRef(0);
@@ -79,51 +81,19 @@ export function VoiceAcpConsole({
         : {}),
     }));
   }, [analyst]);
-  useEffect(() => {
-    if (!pollActive) return;
-    let alive = true;
-    let failedReads = 0;
-    let failureRevision = controlRevision.current;
-    setStaleGeneration(null);
-    let timer: ReturnType<typeof setTimeout>;
-    const recordFailure = (revision: number) => {
-      if (!alive || revision !== controlRevision.current) return;
-      if (revision !== failureRevision) {
-        failureRevision = revision;
-        failedReads = 0;
-      }
-      failedReads += 1;
-      if (failedReads >= 2) setStaleGeneration(analyst.generation);
-    };
-    const poll = async () => {
-      const revision = controlRevision.current;
-      try {
-        const response = await fetchActiveCodexVoiceCall();
-        if (
-          alive &&
-          revision === controlRevision.current &&
-          response.ok &&
-          response.result.analyst?.generation === analyst.generation
-        ) {
-          failureRevision = revision;
-          failedReads = 0;
-          setStaleGeneration(null);
-          setCurrent(response.result.analyst);
-          onAnalystSnapshot(response.result.analyst);
-        } else if (!response.ok) recordFailure(revision);
-      } catch {
-        // Keep the last snapshot and distinguish persistent read failure from
-        // one transient event. Never replay inputs or restart the Analyst.
-        recordFailure(revision);
-      }
-      if (alive) timer = setTimeout(() => void poll(), 1200);
-    };
-    void poll();
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-    };
-  }, [pollActive, analyst.generation, onAnalystSnapshot]);
+  const showSnapshot = useCallback(
+    (next: CodexVoiceAnalystInfo) => {
+      setCurrent(next);
+      onAnalystSnapshot(next);
+    },
+    [onAnalystSnapshot],
+  );
+  const { staleGeneration, markFresh } = useAnalystSnapshotPolling({
+    generation: analyst.generation,
+    active: pollActive,
+    onSnapshot: showSnapshot,
+    revision: controlRevision,
+  });
   async function control(command: Parameters<typeof controlCodexVoiceAnalyst>[1]) {
     if (busy) return;
     controlRevision.current += 1;
@@ -136,7 +106,7 @@ export function VoiceAcpConsole({
         return;
       }
       if (response.result.analyst?.generation === analyst.generation) {
-        setStaleGeneration(null);
+        markFresh();
         setCurrent(response.result.analyst);
         onAnalystSnapshot(response.result.analyst, true);
       }
@@ -153,7 +123,7 @@ export function VoiceAcpConsole({
     }
   }
   function submit() {
-    if (busy || !text.trim()) return;
+    if (busy || !text.trim() || inputBlocked) return;
     // An uncertain HTTP response must not silently retarget the retry to a
     // replacement call. Editing the draft constitutes an explicit new input.
     if (submissionScope.current?.inputId !== inputId)
@@ -165,6 +135,7 @@ export function VoiceAcpConsole({
       call_generation: submissionScope.current.callGeneration,
     });
   }
+  const composerShown = Boolean(callGeneration || text.trim());
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div ref={outputRef} className="min-h-24 flex-1 space-y-4 overflow-auto px-5 py-4">
@@ -275,7 +246,7 @@ export function VoiceAcpConsole({
       </div>
       {/* Chet's composer takes typed requests; this one hands a task to this page's call, and
           stays while it holds text so nothing typed disappears when the call ends. */}
-      {callGeneration || text.trim() ? (
+      {composerShown ? (
         <form
           className="flex-none space-y-2 border-t border-[var(--glass-border-subtle)] p-3"
           onSubmit={(event) => {
@@ -283,14 +254,17 @@ export function VoiceAcpConsole({
             submit();
           }}
         >
-          <p className="text-xs text-[var(--color-text-muted)]">
-            {t(
-              submissionScope.current && submissionScope.current.callGeneration !== callGeneration
-                ? "acpControls.retryScopeHint"
-                : callGeneration
-                  ? "acpControls.currentCallHint"
-                  : "acpControls.localHint",
-            )}
+          <p
+            className={`text-xs ${inputBlocked ? "text-amber-700 dark:text-amber-300" : "text-[var(--color-text-muted)]"}`}
+          >
+            {inputBlocked ||
+              t(
+                submissionScope.current && submissionScope.current.callGeneration !== callGeneration
+                  ? "acpControls.retryScopeHint"
+                  : callGeneration
+                    ? "acpControls.currentCallHint"
+                    : "acpControls.localHint",
+              )}
           </p>
           <div className="glass-input flex min-w-0 flex-wrap items-end gap-2 rounded-xl p-2 focus-within:!border-[var(--color-border-focus)] focus-within:!shadow-[var(--focus-ring)]">
             <Textarea
@@ -323,22 +297,26 @@ export function VoiceAcpConsole({
               type="submit"
               className="ml-auto shrink-0 max-sm:min-w-11 max-sm:px-0"
               aria-label={t("acpControls.submitInvestigation")}
-              disabled={busy || !text.trim()}
+              disabled={busy || !text.trim() || Boolean(inputBlocked)}
             >
               <SendIcon size={16} className="sm:hidden" aria-hidden="true" />
               <span className="max-sm:hidden">{t("acpControls.submitInvestigation")}</span>
             </Button>
           </div>
-          {error && (
-            <p
-              role="alert"
-              data-status-tone="error"
-              className="text-xs break-words text-rose-600 dark:text-rose-400"
-            >
-              {error}
-            </p>
-          )}
         </form>
+      ) : null}
+      {/* One error line for the composer and the approvals alike, shown with or without the
+          composer: an approval answered outside a call can fail too. */}
+      {error ? (
+        <p
+          role="alert"
+          data-status-tone="error"
+          className={`flex-none px-3 pb-3 text-xs break-words text-rose-600 dark:text-rose-400 ${
+            composerShown ? "" : "border-t border-[var(--glass-border-subtle)] pt-3"
+          }`}
+        >
+          {error}
+        </p>
       ) : null}
     </div>
   );

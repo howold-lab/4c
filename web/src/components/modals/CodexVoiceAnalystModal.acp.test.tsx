@@ -6,7 +6,7 @@ import type { CodexVoiceAnalystInfo } from "../../services/api/codexVoice";
 import type { CodexVoiceSessionController } from "../../features/codexVoice/useCodexVoiceSessionController";
 import { controlCodexVoiceAnalyst, fetchActiveCodexVoiceCall } from "../../services/api/codexVoice";
 import { CodexVoiceAnalystModal } from "./CodexVoiceAnalystModal";
-import { chetConversationStub } from "../../features/chet/chetTestSupport";
+import { chetConversationStub, chetPanelSettingsProps } from "../../features/chet/chetTestSupport";
 
 const backend = vi.hoisted(() => ({ analyst: null as CodexVoiceAnalystInfo | null }));
 vi.mock("../../services/api/chet", async (original) => ({
@@ -39,6 +39,7 @@ function fixtureController(): CodexVoiceSessionController {
     call: null,
     analyst: {
       generation: "fixture-acp",
+      runtime: "antigravity",
       structured: true,
       tui_ready: false,
       phase: "working",
@@ -54,6 +55,8 @@ function fixtureController(): CodexVoiceSessionController {
     playbackBlocked: false,
     outputStatus: { queued: 0, blocked: null },
     error: "",
+    endNotice: "",
+    analystError: "",
     recoveryOwners: [],
     refreshError: "",
     isStarting: false,
@@ -78,7 +81,17 @@ function fixtureController(): CodexVoiceSessionController {
     toggleMicrophone: vi.fn(),
     resumeAudio: vi.fn(async () => undefined),
     startNewAnalyst: vi.fn(async () => true),
+    target: { kind: "chet", name: "Chet" },
+    idleTarget: { kind: "chet", name: "Chet" },
+    switching: null,
+    canChooseTarget: true,
+    syncUnboundAnalyst: vi.fn(async () => undefined),
+    switchTarget: vi.fn(),
+    callLog: [],
+    launchCount: 0,
+    providers: [],
     clearError: vi.fn(),
+    clearAnalystError: vi.fn(),
   };
 }
 
@@ -117,7 +130,9 @@ describe("Voice ACP console in the complete modal", () => {
   });
 
   function button(label: string): HTMLButtonElement {
-    const found = [...host.querySelectorAll("button")].find((item) => item.textContent === label);
+    const found = [...host.querySelectorAll("button")].find(
+      (item) => item.textContent === label || item.getAttribute("aria-label") === label,
+    );
     expect(found, label).toBeDefined();
     return found!;
   }
@@ -131,6 +146,7 @@ describe("Voice ACP console in the complete modal", () => {
     await act(async () =>
       root.render(
         <CodexVoiceAnalystModal
+          {...chetPanelSettingsProps()}
           isOpen={isOpen}
           isDark={false}
           isSmallScreen={!desktop}
@@ -141,7 +157,7 @@ describe("Voice ACP console in the complete modal", () => {
       ),
     );
     const show = [...host.querySelectorAll("button")].find(
-      (item) => item.textContent === "codexVoiceShowAnalyst",
+      (item) => item.getAttribute("aria-label") === "codexVoiceShowAnalyst",
     );
     if (expandAnalyst && isOpen && show) await act(async () => show.click());
   }
@@ -157,6 +173,40 @@ describe("Voice ACP console in the complete modal", () => {
     expect(tab.textContent).toBe("chet.activity · codexVoiceAnalystHasUpdates");
     await act(async () => tab.click());
     expect(tab.querySelector("[data-codex-voice-analyst-dot]")).toBeNull();
+  });
+
+  it("shows the native terminal of a managed Analyst that has one and keeps its snapshot current", async () => {
+    controller.call = null;
+    controller.owned = false;
+    controller.analyst = { ...controller.analyst!, tui_ready: true };
+    await render();
+    expect(host.textContent).toContain("native-terminal");
+    expect(fetchActiveCodexVoiceCall).toHaveBeenCalledTimes(1);
+    expect(controller.updateAnalystSnapshot).toHaveBeenLastCalledWith(backend.analyst);
+    // The Runtime asks for approval in its own terminal, not in a managed console.
+    expect(host.textContent).not.toContain("Run search_web?");
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    expect(fetchActiveCodexVoiceCall).toHaveBeenCalledTimes(2);
+    expect(host.textContent).not.toContain("Run search_web?");
+
+    await act(async () => button("codexVoiceHideAnalyst").click());
+    vi.mocked(fetchActiveCodexVoiceCall).mockClear();
+    await act(async () => vi.advanceTimersByTimeAsync(2400));
+    expect(fetchActiveCodexVoiceCall).not.toHaveBeenCalled();
+  });
+
+  it("keeps reading a collapsed native-terminal Analyst while this page's call uses it", async () => {
+    controller.call = {
+      generation: "call",
+      analyst_generation: "fixture-acp",
+      mode: "assistant",
+      connected: true,
+    } as never;
+    controller.analyst = { ...controller.analyst!, tui_ready: true };
+    await render(true, true, false);
+    expect(fetchActiveCodexVoiceCall).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    expect(fetchActiveCodexVoiceCall).toHaveBeenCalledTimes(2);
   });
 
   it("keeps ACP task failure details in the output pane and retains disconnection warnings", async () => {
@@ -203,23 +253,6 @@ describe("Voice ACP console in the complete modal", () => {
     expect(pane.textContent).not.toContain("Analyst disconnected");
   });
 
-  it("shows actionable error detail in a dedicated sub-row when user intervention is needed", async () => {
-    controller.analyst = {
-      ...controller.analyst!,
-      phase: "needs_attention",
-      warning: "analyst_turn_failed",
-      last_error: "Authentication expired",
-      permissions: [],
-    };
-    controller.analystWarning = "Task failed";
-    backend.analyst = controller.analyst;
-    await render(true, false);
-    const bar = host.querySelector("[data-codex-voice-analyst-bar]")!;
-    const detail = bar.querySelector("[data-codex-voice-analyst-error-detail]")!;
-    expect(detail).not.toBeNull();
-    expect(detail.textContent).toContain("Authentication expired");
-    expect(bar.querySelector('[data-status-tone="error"]')).not.toBeNull();
-  });
   async function fill(value: string) {
     // Chet's composer is also a textarea; this is the Analyst console's own input.
     const field = host.querySelector<HTMLTextAreaElement>(

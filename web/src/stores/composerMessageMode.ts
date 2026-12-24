@@ -17,15 +17,17 @@ export function normalizeReplyMessageMode(value: unknown): ReplyMessageMode {
 }
 
 /**
- * Chet has no Mail inbox, whether addressed as @chet or answered with a reply to its message;
- * preserve the user's preference for other recipients.
+ * Only agents have a Mail inbox. Preserve the user's preference for other recipients.
  */
 export function messageModeForRecipients(
   mode: ComposerMessageMode,
   recipients: readonly string[],
   replyToChet = false,
 ): ComposerMessageMode {
-  return mode === "mail" && (replyToChet || recipients.includes(CHET_SELECTOR)) ? "send" : mode;
+  return mode === "mail" &&
+    (replyToChet || recipients.some((id) => id === CHET_SELECTOR || id.startsWith("user:")))
+    ? "send"
+    : mode;
 }
 
 export function loadComposerMessageModePreference(): ComposerMessageMode {

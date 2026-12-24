@@ -479,7 +479,10 @@ export function VoiceSecretaryWorkspacePanel({
           aria-labelledby={viewTabId}
           className="voice-document-content flex min-h-0 flex-1 flex-col items-center justify-center px-6 py-10 text-center"
         >
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--glass-border-subtle)] bg-[var(--color-bg-secondary)] text-[var(--color-text-tertiary)]">
+          <div
+            data-voice-empty-icon
+            className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--glass-border-subtle)] bg-[var(--color-bg-secondary)] text-[var(--color-text-tertiary)]"
+          >
             <FileTextIcon size={22} aria-hidden="true" />
           </div>
           <p className="mt-3.5 text-sm font-semibold text-[var(--color-text-primary)]">

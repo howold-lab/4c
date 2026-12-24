@@ -28,7 +28,7 @@ import type {
 } from "../../features/pendingReplies/types";
 import { optionDisplayLabel } from "../../features/pendingReplies/model";
 import { MAX_REPLY_SCALARS } from "../../features/pendingReplies/types";
-import { isComposerSendKeystroke, useComposerSendKey } from "../../stores/composerSendKey";
+import { isComposerSendKeystroke } from "../../stores/composerSendKey";
 
 /** A controlled draft survives a virtualized message row being unmounted. */
 export function PendingReplyCard({
@@ -83,7 +83,6 @@ export function PendingReplyCard({
   dismissing?: boolean;
   onCloseRequest?: () => void;
 }) {
-  const sendKey = useComposerSendKey();
   const showError = useUIStore((state) => state.showError);
   const { t } = useTranslation("chat");
   const groupName = useId();
@@ -443,7 +442,7 @@ export function PendingReplyCard({
         const native = event.nativeEvent as KeyboardEvent & { keyCode?: number };
         if (native.isComposing || native.keyCode === 229) return;
         if (event.key !== "Enter") return;
-        if (!isComposerSendKeystroke(sendKey, event)) return;
+        if (!isComposerSendKeystroke(event)) return;
         event.preventDefault();
         send();
       }}

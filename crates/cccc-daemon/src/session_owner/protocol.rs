@@ -3,7 +3,8 @@ use cccc_core::GroupDoc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub(super) const CONTRACT: u32 = 1;
+pub(super) const CONTRACT: u32 = 3;
+pub(super) const ACCEPTED_CONTRACTS: &[u32] = &[1, 2, CONTRACT];
 pub(super) const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 /// An operation belongs to one live owner instance and one control stream.
@@ -73,6 +74,12 @@ pub(super) enum PreparedLaunch {
         group: GroupDoc,
         actor: Actor,
         host_environment: std::collections::BTreeMap<String, String>,
+        /// The controller's global resume setting (`CCCC_RUNTIME_RESUME`).
+        /// Claude's host snapshot is filtered, so it travels on its own and
+        /// never enters a provider environment or launch fingerprint. Older
+        /// controllers omit it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume: Option<bool>,
     },
     Pty {
         spec: cccc_runtime::LaunchSpec,
@@ -91,6 +98,9 @@ pub(super) enum PreparedLaunch {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Mutation {
+    Chet {
+        command: Value,
+    },
     BrowserEnsure {
         spec: super::browser::BrowserLaunchSpec,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,6 +162,10 @@ pub(super) enum Mutation {
         actor: ActorRef,
         action: TerminalAction,
     },
+    GroupTerminal {
+        target: GroupTerminalRef,
+        action: GroupTerminalAction,
+    },
     Retire,
     Recovery {
         action: super::RecoveryAction,
@@ -170,6 +184,10 @@ impl Mutation {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub(super) enum Request {
+    ChetReply {
+        epoch: u64,
+        ticket: uuid::Uuid,
+    },
     BrowserResources,
     McpRegister {
         report: cccc_core::owned_mcp::Registration,
@@ -204,6 +222,15 @@ pub(super) enum Request {
         actor: ActorRef,
         read: TerminalRead,
     },
+    GroupTerminalRead {
+        target: GroupTerminalRef,
+        read: GroupTerminalRead,
+    },
+    GroupTerminalStream {
+        target: GroupTerminalRef,
+        epoch: u64,
+        request: cccc_contracts::DaemonRequest,
+    },
     TerminalStream {
         actor: ActorRef,
         epoch: u64,
@@ -214,6 +241,14 @@ pub(super) enum Request {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub(super) enum Response {
+    ChetAdmitted {
+        epoch: u64,
+        ticket: uuid::Uuid,
+    },
+    ChetReply {
+        value: Value,
+        occupied: bool,
+    },
     BrowserResources {
         resources: Vec<super::browser::BrowserResource>,
     },
@@ -314,6 +349,81 @@ pub(super) enum TerminalAction {
     Clear,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct GroupTerminalRef {
+    pub group_id: String,
+    pub generation: String,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum GroupTerminalState {
+    Starting,
+    Running,
+    Exited,
+    Unconfirmed,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct GroupTerminalSnapshot {
+    pub target: GroupTerminalRef,
+    pub state: GroupTerminalState,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum GroupTerminalRead {
+    Status,
+    CurrentAgent,
+    Attachment { attachment_id: u64 },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum GroupTerminalAction {
+    Start {
+        launch: cccc_runtime::group_terminal::GroupTerminalLaunch,
+    },
+    Stop,
+    Control {
+        control: cccc_runtime::group_terminal::GroupTerminalControl,
+    },
+    Revoke {
+        agent: cccc_runtime::group_terminal::GroupTerminalAgent,
+    },
+    Resize {
+        attachment_id: u64,
+        cols: u16,
+        rows: u16,
+    },
+    Read {
+        agent: cccc_runtime::group_terminal::GroupTerminalAgent,
+        cursor: Option<u64>,
+        wait_ms: u64,
+        limit: usize,
+        version: String,
+    },
+    Write {
+        agent: cccc_runtime::group_terminal::GroupTerminalAgent,
+        input: cccc_runtime::group_terminal::GroupTerminalInput,
+        version: String,
+        request_id: String,
+    },
+    Receipt {
+        agent: cccc_runtime::group_terminal::GroupTerminalAgent,
+        request_id: String,
+    },
+    Lock {
+        agent: cccc_runtime::group_terminal::GroupTerminalAgent,
+        request_id: String,
+        reason: String,
+        minutes: u8,
+    },
+    Release {
+        agent: cccc_runtime::group_terminal::GroupTerminalAgent,
+    },
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct ExecutionFact {
     pub operation: OperationId,
@@ -321,10 +431,23 @@ pub(super) struct ExecutionFact {
     pub state: OperationState,
 }
 
+/// Deliberately omit private session IDs, inputs, approvals, and outcomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ChetState {
+    Empty,
+    Starting,
+    Held,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct OwnerSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chet: Option<ChetState>,
     pub actors: Vec<ActorSnapshot>,
     pub browsers: Vec<BrowserSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_terminals: Option<Vec<GroupTerminalSnapshot>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

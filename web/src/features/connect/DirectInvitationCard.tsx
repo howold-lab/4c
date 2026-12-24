@@ -79,11 +79,78 @@ export function DirectInvitationCard({
     !invitation.address && (cachedText || value) ? readDirectInvitation(cachedText || value) : null;
   const address =
     invitation.address ?? (preview?.id === invitation.id ? preview.address : undefined);
+  const actionButtons = (
+    <>
+      <Button
+        data-direct-copy
+        variant="outline"
+        size="sm"
+        disabled={unavailable}
+        className="gap-1.5"
+        onClick={async () => {
+          setPending("copy");
+          setCopy("idle");
+          const text = await read();
+          if (text && mounted.current) {
+            const ok = await copyTextToClipboard(text, revealed ? field.current : undefined);
+            if (mounted.current) {
+              setCopy(ok ? "copied" : "failed");
+              if (!ok) setRevealed(true);
+            }
+          }
+          if (mounted.current) setPending(null);
+        }}
+      >
+        <LcdIcon
+          icon={copy === "copied" ? Check : Copy}
+          glyph="copy"
+          className="h-3.5 w-3.5"
+          aria-hidden="true"
+        />
+        {t(
+          pending === "copy"
+            ? "direct.copying"
+            : copy === "copied"
+              ? "direct.copied"
+              : "direct.copy",
+        )}
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={unavailable && !revealed}
+        aria-expanded={revealed}
+        className="gap-1"
+        onClick={async () => {
+          if (revealed) {
+            setRevealed(false);
+            return;
+          }
+          setPending("show");
+          setCopy("idle");
+          if (await read()) setRevealed(true);
+          if (mounted.current) setPending(null);
+        }}
+      >
+        {t(revealed ? "direct.hideInvitation" : "direct.showInvitation")}
+        <LcdIcon
+          icon={ChevronDown}
+          glyph="chevron-down"
+          aria-hidden="true"
+          className={classNames(
+            "h-3.5 w-3.5 transition-transform motion-reduce:transition-none",
+            revealed && "rotate-180",
+          )}
+        />
+      </Button>
+    </>
+  );
   return (
     <div
       className={classNames(
-        "min-w-0 space-y-4",
-        framed && "rounded-xl border border-[var(--glass-border-subtle)] p-4",
+        "min-w-0 space-y-2.5",
+        framed &&
+          "rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)]/35 px-3.5 py-3",
       )}
     >
       <DirectInvitationSummary
@@ -92,72 +159,9 @@ export function DirectInvitationCard({
         expired={expired}
         busy={busy || !!pending}
         deleteDisabled={deleteDisabled}
+        actions={actionButtons}
         onDelete={onDelete}
       />
-      <p className="text-sm text-[var(--color-text-secondary)]">
-        {t(invitation.reusable ? "direct.reusableHint" : "direct.legacyHint")}
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          data-direct-copy
-          disabled={unavailable}
-          className="min-h-11 min-w-28 gap-2"
-          onClick={async () => {
-            setPending("copy");
-            setCopy("idle");
-            const text = await read();
-            if (text && mounted.current) {
-              const ok = await copyTextToClipboard(text, revealed ? field.current : undefined);
-              if (mounted.current) {
-                setCopy(ok ? "copied" : "failed");
-                if (!ok) setRevealed(true);
-              }
-            }
-            if (mounted.current) setPending(null);
-          }}
-        >
-          <LcdIcon
-            icon={copy === "copied" ? Check : Copy}
-            glyph="copy"
-            className="h-4 w-4"
-            aria-hidden="true"
-          />
-          {t(
-            pending === "copy"
-              ? "direct.copying"
-              : copy === "copied"
-                ? "direct.copied"
-                : "direct.copy",
-          )}
-        </Button>
-        <Button
-          variant="ghost"
-          disabled={unavailable && !revealed}
-          aria-expanded={revealed}
-          className="min-h-11 gap-1.5"
-          onClick={async () => {
-            if (revealed) {
-              setRevealed(false);
-              return;
-            }
-            setPending("show");
-            setCopy("idle");
-            if (await read()) setRevealed(true);
-            if (mounted.current) setPending(null);
-          }}
-        >
-          {t(revealed ? "direct.hideInvitation" : "direct.showInvitation")}
-          <LcdIcon
-            icon={ChevronDown}
-            glyph="chevron-down"
-            aria-hidden="true"
-            className={classNames(
-              "h-4 w-4 transition-transform motion-reduce:transition-none",
-              revealed && "rotate-180",
-            )}
-          />
-        </Button>
-      </div>
       <Textarea
         ref={field}
         hidden={!revealed}
@@ -174,7 +178,7 @@ export function DirectInvitationCard({
         </span>
       )}
       {copy === "failed" && (
-        <p role="alert" className="text-sm text-[var(--color-accent-danger)]">
+        <p role="alert" className="text-xs text-[var(--color-accent-danger)] sm:pl-[2.625rem]">
           {t(value || cachedText ? "direct.copyFailed" : "direct.actionFailed")}
         </p>
       )}

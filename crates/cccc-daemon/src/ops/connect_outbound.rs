@@ -39,7 +39,7 @@ fn send_with_reply(
     reply: Option<ReplyContext>,
     preflight: bool,
 ) -> OpResult {
-    super::messaging::reject_chet_provenance(&request.args)?;
+    super::messaging::reject_host_provenance(&request.args)?;
     reject_chet_connect(home, request)?;
     super::messaging::reply_questions::reject_fields(&request.args, "a Connect message")?;
     let group_id = connect_peer::authorize_local_source(home, request)?;
@@ -138,6 +138,7 @@ fn send_with_reply(
             json!({"accepted":true,"queued":false,"delivery_state":state,"receipt":receipt,"delivery_id":id,"source_event":event,"duplicate":true}),
         );
     }
+    require_writable(home, &group_id)?;
     let source = store.load(&group_id).map_err(OpError::io)?;
     let target = if let Some(reply) = &reply {
         if binding.remote.device_id != reply.target.device_id {
@@ -358,6 +359,24 @@ fn reject_chet_connect(home: &HomeLayout, request: &DaemonRequest) -> Result<(),
     Ok(())
 }
 
+/// Refuse new work before reservation. Idempotent reads still work in an archive.
+pub(super) fn require_writable(home: &HomeLayout, group: &str) -> Result<(), OpError> {
+    if let Some(store) =
+        cccc_core::shared_group::SharedGroupStore::for_local(home, group).map_err(OpError::io)?
+    {
+        let roster = store.roster().map_err(OpError::io)?;
+        let identity =
+            cccc_core::instance_identity::InstanceIdentity::load(home).map_err(OpError::io)?;
+        if store.read_only(&roster, roster.member_by_key(&identity.public_key_b64)) {
+            return Err(OpError::new(
+                "permission_denied",
+                "this shared Group is read-only on this instance",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_retry(event: &Event, digest: &str) -> Result<(), OpError> {
     if event
         .data
@@ -380,14 +399,36 @@ pub(crate) fn project_source(
     let path = GroupStore::new(home.clone())
         .and_then(|store| store.ledger_path(&entry.work.source().group_id))
         .map_err(OpError::io)?;
+    let (field, payload, local_only) = match &entry.work {
+        ConnectWork::Message(message) => (
+            "connect_message",
+            json!(message),
+            message.reply_to.is_some(),
+        ),
+        ConnectWork::Cancel(cancel) => ("connect_cancel", json!(cancel), true),
+    };
+    if entry.source_event.data.get(field) != Some(&payload) {
+        return Err(OpError::new(
+            "connect_delivery_conflict",
+            "source payload changed",
+        ));
+    }
     let existing = ledger::find_event(&path, &entry.source_event.id).map_err(OpError::io)?;
     if let Some(existing) = existing {
-        if existing != entry.source_event {
+        if !cccc_core::shared_group::append::matches_local_projection(
+            home,
+            existing,
+            &entry.source_event,
+        )
+        .map_err(OpError::io)?
+        {
             return Err(OpError::new(
                 "connect_delivery_conflict",
                 "source event changed",
             ));
         }
+    } else if local_only {
+        ledger::append_connect_local(&path, &entry.source_event).map_err(OpError::io)?;
     } else {
         ledger::append(&path, &entry.source_event).map_err(OpError::io)?;
     }

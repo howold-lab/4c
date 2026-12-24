@@ -31,9 +31,13 @@ type AttachmentResourceViewProps = {
   /** A document's source switch in the host bar's own key and icon sizes. */
   toggleButtonClassName?: string;
   toggleIconClassName?: string;
+  /** 预览请求确认附件 404/410 缺失时通知外层隐藏无效下载操作。 */
+  onMissingChange?: (missing: boolean) => void;
 };
 
-type SvgSource = { href: string; src: string; isSvg: boolean } | { href: string; error: true };
+type SvgSource =
+  | { href: string; src: string; isSvg: boolean }
+  | { href: string; error: "failed" | "missing" };
 
 /** Own an SVG's image URL independently of its virtualized source message. */
 function ResourceImage({
@@ -44,6 +48,7 @@ function ResourceImage({
   onBlankClick,
   onImageStep,
   imageStepEdges,
+  onMissingChange,
 }: AttachmentResourceViewProps) {
   const { t } = useTranslation("chat");
   const [svg, setSvg] = useState<SvgSource | null>(null);
@@ -52,13 +57,20 @@ function ResourceImage({
     if (!isSvg || !href) return undefined;
     const controller = new AbortController();
     let objectUrl = "";
+    onMissingChange?.(false);
     void (async () => {
       try {
         const response = await fetch(href, {
           credentials: "same-origin",
           signal: controller.signal,
         });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) {
+          if (controller.signal.aborted) return;
+          const missing = response.status === 404 || response.status === 410;
+          setSvg({ href, error: missing ? "missing" : "failed" });
+          if (missing) onMissingChange?.(true);
+          return;
+        }
         const blob = await response.blob();
         const resolved = await resolveSvgImageSource(blob);
         if (controller.signal.aborted) return;
@@ -69,14 +81,14 @@ function ResourceImage({
           setSvg({ href, src: resolved.src, isSvg: true });
         }
       } catch {
-        if (!controller.signal.aborted) setSvg({ href, error: true });
+        if (!controller.signal.aborted) setSvg({ href, error: "failed" });
       }
     })();
     return () => {
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [href, isSvg]);
+  }, [href, isSvg, onMissingChange]);
 
   if (!href) {
     return (
@@ -96,7 +108,7 @@ function ResourceImage({
     if ("error" in svg) {
       return (
         <p role="alert" className="p-4 text-sm">
-          {t("imagePreviewUnavailable")}
+          {t(svg.error === "missing" ? "attachmentNotOnDevice" : "imagePreviewUnavailable")}
         </p>
       );
     }
@@ -168,6 +180,8 @@ export function AttachmentResourceView(props: AttachmentResourceViewProps) {
       title={props.title}
       isDark={props.isDark}
       failedText={t("documentPreviewFailed")}
+      missingText={t("attachmentNotOnDevice")}
+      onMissingChange={props.onMissingChange}
       actionsTarget={props.actionsTarget}
       toggleButtonClassName={props.toggleButtonClassName}
       toggleIconClassName={props.toggleIconClassName}

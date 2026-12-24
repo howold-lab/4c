@@ -8,7 +8,7 @@ use crate::dispatch::{
 };
 
 pub(super) fn handle(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
-    super::reject_chet_provenance(&request.args)?;
+    super::reject_host_provenance(&request.args)?;
     let group_id = required_arg(request, "group_id")?.trim().to_owned();
     let by = first_non_blank_arg(request, &["by"]).unwrap_or_else(|| "user".into());
     let text = string_arg(request, "text")
@@ -70,6 +70,7 @@ pub(super) fn handle(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
             &message_by,
             &Map::from_iter([("client_id".into(), json!(client_id))]),
         )
+        .map_err(super::super::message_idempotency::not_checked)?
     {
         return replayed(event);
     }
@@ -82,7 +83,7 @@ pub(super) fn handle(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         .filter(|(key, _)| !matches!(key.as_str(), "group_id" | "by"))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    super::message_validation::normalize(home, &group, &by, &mut data)?;
+    super::message_validation::normalize(home, &group, Some(&by), &mut data)?;
     super::super::messaging_recipients::normalize_chat_data(&group, &message_by, &mut data, false)?;
     let task_assignee = assignee(request, &data, &group);
     authorize_task_create(&group, &by, &task_assignee)?;
@@ -122,11 +123,14 @@ pub(super) fn handle(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
                 "task.create succeeded but did not return a task_id",
             )
         })?;
-        (
-            task,
-            serde_json::to_value(&result).unwrap_or(Value::Null),
-            true,
-        )
+        let context_result = json!({
+            "task": task,
+            "version": result.version,
+            "changes": result.changes,
+            "dry_run": result.dry_run,
+            "review_due": result.review_due,
+        });
+        (task, context_result, true)
     };
     let task_id = task
         .get("id")
@@ -144,9 +148,9 @@ pub(super) fn handle(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     forwarded.args.insert("refs".into(), Value::Array(refs));
 
     match super::send(home, &forwarded, "chat.message") {
-        Ok(sent) => {
-            let event = sent.get("event").cloned().unwrap_or(Value::Null);
-            object(json!({
+        Ok(mut sent) => {
+            let event = sent.remove("event").unwrap_or(Value::Null);
+            let mut result = object(json!({
                 "task_id":task_id,
                 "task_ref":task_ref,
                 "context_result":context_result,
@@ -158,7 +162,13 @@ pub(super) fn handle(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
                 "partial_failure":false,
                 "replayed":false,
                 "recovered_from_partial_failure":!task_created,
-            }))
+            }))?;
+            for key in ["send_recipient_advisories", "send_advisory"] {
+                if let Some(value) = sent.remove(key) {
+                    result.insert(key.into(), value);
+                }
+            }
+            Ok(result)
         }
         Err(error) => object(json!({
             "task_id":task_id,
@@ -303,7 +313,8 @@ fn message_request(request: &DaemonRequest, client_id: &str) -> DaemonRequest {
     }
     DaemonRequest {
         v: request.v,
-        op: "send".into(),
+        // Keep tracked sends distinct from new unaddressed local chat.
+        op: request.op.clone(),
         args,
     }
 }

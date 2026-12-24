@@ -14,11 +14,13 @@ use crate::ledger;
 use crate::{GroupDoc, GroupStore, HomeLayout};
 
 mod deliveries;
+pub use deliveries::delivery_retryable;
 mod foreman;
 mod notices;
 pub(crate) mod projection;
 
 pub use foreman::ForemanTenures;
+pub use projection::{DeliveryContext, delivery_context};
 
 const MAIL_CURSOR_SCHEMA: u64 = 1;
 const PENDING_READ_SCHEMA: u64 = 1;
@@ -330,8 +332,28 @@ pub fn mail_pending_summary(
     group: &GroupDoc,
     actor_id: &str,
 ) -> io::Result<Option<Value>> {
+    pending_summary(home, group, actor_id, projection::Detail::Full)
+}
+
+/// A tool only displays unread Mail. It need not reconstruct the daemon's
+/// reminder and delivery history to count it.
+pub fn tool_mail_pending_summary(
+    home: &HomeLayout,
+    group: &GroupDoc,
+    actor_id: &str,
+) -> io::Result<Option<Value>> {
+    pending_summary(home, group, actor_id, projection::Detail::Mailboxes)
+}
+
+fn pending_summary(
+    home: &HomeLayout,
+    group: &GroupDoc,
+    actor_id: &str,
+    detail: projection::Detail,
+) -> io::Result<Option<Value>> {
     let state = load(home, &group.group_id)?;
-    let Some((count, oldest_ts)) = projection::pending(home, group, actor_id, &state)? else {
+    let Some((count, oldest_ts)) = projection::pending(home, group, actor_id, &state, detail)?
+    else {
         return Ok(None);
     };
     let oldest_age_seconds = DateTime::parse_from_rfc3339(&oldest_ts)
@@ -476,12 +498,53 @@ pub fn foreman_delivery_closed(state: &str, retryable: Option<bool>) -> bool {
         || (state == "failed" && retryable == Some(false))
 }
 
+fn joined_ms(group: &GroupDoc) -> u64 {
+    group
+        .extra
+        .get(crate::shared_group::store::SHARED_GROUP_KEY)
+        .and_then(|shared| shared.get("joined_ms"))
+        .and_then(Value::as_u64)
+        .unwrap_or_default()
+}
+
+fn shared_handle(group: &GroupDoc) -> Option<&str> {
+    group
+        .extra
+        .get(crate::shared_group::store::SHARED_GROUP_KEY)?
+        .get("handle")?
+        .as_str()
+        .filter(|handle| !handle.is_empty())
+}
+
 pub fn is_for_actor(group: &GroupDoc, event: &Event, actor_id: &str) -> bool {
     if event.by == actor_id
         || !matches!(event.kind.as_str(), "chat.message" | "system.notify")
         || is_targeted_prompt(event)
     {
         return false;
+    }
+    if let Some(sg) = event.data.get("sg") {
+        // Only the signing replica originally delivered this relay. Its local
+        // audience still matters for receipts and activity after an upgrade.
+        if crate::shared_group::chain::legacy_external_chat(event)
+            && !shared_handle(group).is_some_and(|own| sg["author"] == own)
+        {
+            return false;
+        }
+        let joined = joined_ms(group);
+        if joined != 0 && !crate::shared_group::import::authored_after(event, joined) {
+            return false;
+        }
+        // Agents outside the shared limit do not participate in broadcasts (§19.1).
+        if group
+            .extra
+            .get(crate::shared_group::store::SHARED_GROUP_KEY)
+            .and_then(|shared| shared.get("over_limit"))
+            .and_then(Value::as_array)
+            .is_some_and(|over| over.iter().any(|id| id == actor_id))
+        {
+            return false;
+        }
     }
     let to: Vec<_> = event
         .data
@@ -871,7 +934,12 @@ mod tests {
             let cursor_bytes = fs::read(&cursor_path).expect("saved cursor bytes");
             let marker_bytes = fs::read(&marker_path).expect("saved marker bytes");
 
-            // Warm actor pages under their effective cursor policy first.
+            let hint = tool_mail_pending_summary(&home, &group, "reader")
+                .expect("tool summary")
+                .expect("remaining Mail");
+            assert_eq!(hint["count"], if committed { 1 } else { 2 });
+
+            // Upgrade from mailbox-only to full under the same effective cursor.
             list_unread(&home, &group, "reader", 10).expect("warm actor inbox");
             for _ in 0..3 {
                 let scans = TEST_PENDING_FACT_CHECKS.with(std::cell::Cell::get);

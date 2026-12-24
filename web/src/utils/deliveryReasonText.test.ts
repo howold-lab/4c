@@ -11,5 +11,8 @@ describe("deliveryReasonText", () => {
       'common:daemonErrors.invalid_project_root {"code":"invalid_project_root"}',
     );
     expect(deliveryReasonText(t, "chet_wait_expired", "failed")).toBe("chat:chetRequestNotSent");
+    expect(deliveryReasonText(t, "kilo_terminal_options", "failed")).toBe(
+      "actors:kiloManagedModelHint",
+    );
   });
 });

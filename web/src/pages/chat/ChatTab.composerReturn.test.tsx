@@ -2,7 +2,7 @@
 import { act, createRef, type ReactNode, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { PresentationMessageRef, VoiceDocumentMessageRef } from "../../types";
+import type { Actor, PresentationMessageRef, VoiceDocumentMessageRef } from "../../types";
 import type { useChatTab } from "../../hooks/useChatTab";
 import { PendingSummaryContext } from "../../features/pendingReplies/context";
 import type { Summary } from "../../features/pendingReplies/usePendingSummary";
@@ -18,6 +18,11 @@ const captured = vi.hoisted(() => ({
   setQuotedVoiceDocumentRef: vi.fn(),
   setDestGroupId: vi.fn(),
   notificationOffer: vi.fn(() => ({ visible: false, dismiss: vi.fn() })),
+  busy: "",
+  composerFiles: [] as File[],
+  composerGroupSettled: true,
+  keepExpanded: false,
+  composerState: null as { current: { groupId: string; compact: boolean } } | null,
 }));
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -29,20 +34,30 @@ vi.mock("./GroupWorkArea", () => ({
   GroupWorkArea: ({
     children,
     sidePanelControls,
+    composerState,
   }: {
     children?: ReactNode;
     sidePanelControls?: ReactNode;
-  }) => (
-    <div>
-      {sidePanelControls}
-      {children}
-    </div>
+    composerState?: { current: { groupId: string; compact: boolean } };
+  }) => {
+    captured.composerState = composerState ?? null;
+    return (
+      <div>
+        {sidePanelControls}
+        {children}
+      </div>
+    );
+  },
+}));
+vi.mock("./RuntimeDock", () => ({
+  RuntimeDock: ({ onOpenRuntimeActor }: { onOpenRuntimeActor: (actorId: string) => void }) => (
+    <button data-test-dock onClick={() => onOpenRuntimeActor("actor-2")}>
+      dock
+    </button>
   ),
 }));
-vi.mock("./RuntimeDock", () => ({ RuntimeDock: () => null }));
 vi.mock("../../components/MessageSearch", () => ({ MessageSearch: () => null }));
-vi.mock("./ChatFilterTabs", () => ({ ChatFilterTabs: () => null }));
-vi.mock("./ChatSenderFilter", () => ({ ChatSenderFilter: () => null }));
+vi.mock("./ActiveFilterBanner", () => ({ ActiveFilterBanner: () => null }));
 vi.mock("./ComposerFailedSends", () => ({ ComposerFailedSends: () => null }));
 vi.mock("../../components/layout/ResizableSidePanel", () => ({
   ResizableSidePanel: ({
@@ -101,11 +116,20 @@ vi.mock("./ChatComposer", () => ({
   ChatComposer: ({
     composerRef,
     onQuoteVoiceDocumentRef,
+    onCompactChange,
+    selectedGroupId,
+    keepExpanded,
   }: {
     composerRef: RefObject<HTMLTextAreaElement | null>;
     onQuoteVoiceDocumentRef?: (ref: VoiceDocumentMessageRef) => void;
+    onCompactChange?: (state: { groupId: string; compact: boolean }) => void;
+    selectedGroupId: string;
+    keepExpanded?: boolean;
   }) => {
     captured.onQuoteVoiceDocumentRef = onQuoteVoiceDocumentRef ?? null;
+    captured.keepExpanded = Boolean(keepExpanded);
+    // A desktop composer is never the collapsed row, and says so as it renders.
+    onCompactChange?.({ groupId: selectedGroupId, compact: false });
     return <textarea ref={composerRef} data-test-composer />;
   },
 }));
@@ -154,7 +178,7 @@ function createMockUseChatTabResult(): UseChatTabResult {
     hasMoreHistory: false,
     loadMoreHistory: undefined,
     chatEmptyState: "ready",
-    busy: "",
+    busy: captured.busy,
     sendInFlight: false,
     uploadInFlight: false,
     stopUploadWaiting: vi.fn(),
@@ -174,7 +198,7 @@ function createMockUseChatTabResult(): UseChatTabResult {
     setComposerGroupMentionTokens: vi.fn(),
     composerAgentMentionTokens: [],
     setComposerAgentMentionTokens: vi.fn(),
-    composerFiles: [],
+    composerFiles: captured.composerFiles,
     setComposerFiles: vi.fn(),
     removeComposerFile: vi.fn(),
     replyTarget: null,
@@ -184,6 +208,10 @@ function createMockUseChatTabResult(): UseChatTabResult {
     clearQuotedPresentationRef: vi.fn(),
     setQuotedVoiceDocumentRef: captured.setQuotedVoiceDocumentRef,
     clearQuotedVoiceDocumentRef: vi.fn(),
+    sharedPeople: [],
+    sharedAgents: [],
+    sharedChat: false,
+    sharedDefaultRecipient: undefined,
     toTokens: [],
     unavailableRecipients: [],
     toggleRecipient: vi.fn(),
@@ -192,7 +220,7 @@ function createMockUseChatTabResult(): UseChatTabResult {
     setMessageMode: vi.fn(),
     destGroupId: "g1",
     setDestGroupId: captured.setDestGroupId,
-    composerGroupSettled: true,
+    composerGroupSettled: captured.composerGroupSettled,
     composerRouteGroups: [],
     mentionSuggestions: [],
     connectMentionStatus: undefined,
@@ -209,6 +237,7 @@ function createMockUseChatTabResult(): UseChatTabResult {
     returnToLatest: vi.fn(),
     restoreChatPlace: vi.fn(),
     handleScrollButtonClick: vi.fn(),
+    returnToLatestByButton: vi.fn(),
     handleScrollChange: vi.fn(),
     onContextReady: vi.fn(),
     onReachedContextEnd: vi.fn(),
@@ -267,7 +296,7 @@ describe("ChatTab returns from terminals view when external actions populate the
   let root: Root;
   let composerRef: RefObject<HTMLTextAreaElement | null>;
   let header: HTMLElement;
-  let renderChat: (summaries?: Record<string, Summary>) => Promise<void>;
+  let renderChat: (summaries?: Record<string, Summary>, runtimeActors?: Actor[]) => Promise<void>;
 
   beforeEach(async () => {
     vi.useFakeTimers();
@@ -279,6 +308,9 @@ describe("ChatTab returns from terminals view when external actions populate the
     captured.setQuotedVoiceDocumentRef.mockReset();
     captured.setDestGroupId.mockReset();
     captured.notificationOffer.mockClear();
+    captured.busy = "";
+    captured.composerFiles = [];
+    captured.composerGroupSettled = true;
 
     host = document.createElement("div");
     document.body.append(host);
@@ -317,7 +349,7 @@ describe("ChatTab returns from terminals view when external actions populate the
     useUIStore.getState().setGroupWorkView("g1", "terminals");
     useResourcePanelStore.getState().setOpen("g1", true);
 
-    renderChat = async (summaries) => {
+    renderChat = async (summaries, runtimeActors = []) => {
       await act(async () => {
         root.render(
           <PendingSummaryContext.Provider
@@ -332,7 +364,7 @@ describe("ChatTab returns from terminals view when external actions populate the
               selectedGroupActorStatusProvisional={false}
               groupLabelById={{ g1: "Group One" }}
               actors={[]}
-              runtimeActors={[]}
+              runtimeActors={runtimeActors}
               renderRuntimeActor={() => <div />}
               recipientActors={[]}
               scrollRef={{ current: null }}
@@ -341,7 +373,6 @@ describe("ChatTab returns from terminals view when external actions populate the
               fileInputRef={{ current: null }}
               appendComposerFiles={vi.fn()}
               onStartGroup={vi.fn()}
-              onOpenRuntimeActor={vi.fn()}
               showMentionMenu={false}
               setShowMentionMenu={vi.fn()}
               setMentionFilter={vi.fn()}
@@ -373,6 +404,37 @@ describe("ChatTab returns from terminals view when external actions populate the
     vi.useRealTimers();
   });
 
+  it("keeps the composer for the local owner but hides it in a read-only shared history", async () => {
+    const original = useGroupStore.getState().groupDoc!;
+    const composer = () => host.querySelector("[data-work-view-composer]");
+    expect(composer()).not.toBeNull();
+    await act(async () =>
+      useGroupStore.setState({
+        groupDoc: { ...original, shared_group: { handle: "bob", read_only: true, people: [] } },
+      }),
+    );
+    expect(composer()).toBeNull();
+    await act(async () => useGroupStore.setState({ groupDoc: original }));
+    expect(composer()).not.toBeNull();
+  });
+
+  it("hides the composer and omits any expand toggle in the terminals view", async () => {
+    const slot = () => host.querySelector<HTMLElement>("[data-work-view-composer]")!;
+    expect(host.querySelector("[data-terminal-composer-toggle]")).toBeNull();
+    expect(slot().dataset.workViewComposerHidden).toBe("true");
+    await renderChat(undefined, [{ id: "actor-2" } as Actor]);
+    expect(host.querySelector("[data-terminal-composer-toggle]")).toBeNull();
+    expect(slot().dataset.workViewComposerHidden).toBe("true");
+    expect(captured.composerState?.current.compact).toBe(true);
+    // Switching back to messages shows the composer again.
+    await act(async () => useUIStore.getState().setGroupWorkView("g1", "messages"));
+    expect(slot().dataset.workViewComposerHidden).toBeUndefined();
+    // Switching back to terminals hides it again without showing a toggle.
+    await act(async () => useUIStore.getState().setGroupWorkView("g1", "terminals"));
+    expect(host.querySelector("[data-terminal-composer-toggle]")).toBeNull();
+    expect(slot().dataset.workViewComposerHidden).toBe("true");
+  });
+
   it("offers notifications from this Group's pending summary even without a pending filter", async () => {
     const previous = useUIStore.getState().showPendingPrompts;
     const summaries = { g1: { state: "fresh" as const, pending: 2 } };
@@ -389,9 +451,33 @@ describe("ChatTab returns from terminals view when external actions populate the
     }
   });
 
+  it("shows a member through the same reveal from the bar under the messages and the terminals", async () => {
+    await renderChat(undefined, [{ id: "actor-2" } as Actor]);
+    const dock = () => host.querySelector<HTMLButtonElement>("[data-test-dock]")!;
+    for (const view of ["messages", "terminals"] as const) {
+      await act(async () => {
+        useUIStore.getState().setGroupWorkView("g1", view);
+        useUIStore.setState({ terminalReveal: null });
+      });
+      await act(async () => dock().click());
+      expect(useUIStore.getState().terminalReveal).toMatchObject({
+        groupId: "g1",
+        actorId: "actor-2",
+      });
+      expect(useUIStore.getState().chatSessions.g1.workView).toBe("terminals");
+      // Pressing the same member again, its terminal on screen, goes back to the messages.
+      await act(async () => {
+        useUIStore.setState({ terminalReveal: null });
+      });
+      await act(async () => dock().click());
+      expect(useUIStore.getState().chatSessions.g1.workView).toBe("messages");
+      expect(useUIStore.getState().terminalReveal).toBeNull();
+    }
+  });
+
   it("switches to messages and focuses the composer when attaching a workspace path from terminals view", async () => {
     const slot = () => host.querySelector<HTMLElement>("[data-work-view-composer]")!;
-    expect(slot().hidden).toBe(true);
+    expect(slot().dataset.workViewComposer).toBe("terminals");
     expect(captured.onAttachPath).not.toBeNull();
 
     await act(async () => {
@@ -402,7 +488,7 @@ describe("ChatTab returns from terminals view when external actions populate the
     });
 
     expect(useUIStore.getState().chatSessions.g1?.workView).toBe("messages");
-    expect(slot().hidden).toBe(false);
+    expect(slot().dataset.workViewComposer).toBe("messages");
     expect(slot().hasAttribute("inert")).toBe(false);
     expect(document.activeElement).toBe(composerRef.current);
     expect(captured.setComposerText).toHaveBeenCalledOnce();
@@ -410,7 +496,7 @@ describe("ChatTab returns from terminals view when external actions populate the
 
   it("switches to messages and focuses the composer when quoting a presentation slot from terminals view", async () => {
     const slot = () => host.querySelector<HTMLElement>("[data-work-view-composer]")!;
-    expect(slot().hidden).toBe(true);
+    expect(slot().dataset.workViewComposer).toBe("terminals");
     expect(captured.onQuoteInChat).not.toBeNull();
 
     await act(async () => {
@@ -421,14 +507,14 @@ describe("ChatTab returns from terminals view when external actions populate the
     });
 
     expect(useUIStore.getState().chatSessions.g1?.workView).toBe("messages");
-    expect(slot().hidden).toBe(false);
+    expect(slot().dataset.workViewComposer).toBe("messages");
     expect(document.activeElement).toBe(composerRef.current);
     expect(useComposerStore.getState().quotedPresentationRef?.slot_id).toBe("slot-1");
   });
 
   it("switches to messages and focuses the composer when quoting a voice document from terminals view", async () => {
     const slot = () => host.querySelector<HTMLElement>("[data-work-view-composer]")!;
-    expect(slot().hidden).toBe(true);
+    expect(slot().dataset.workViewComposer).toBe("terminals");
     expect(captured.onQuoteVoiceDocumentRef).not.toBeNull();
 
     await act(async () => {
@@ -444,12 +530,21 @@ describe("ChatTab returns from terminals view when external actions populate the
     });
 
     expect(useUIStore.getState().chatSessions.g1?.workView).toBe("messages");
-    expect(slot().hidden).toBe(false);
+    expect(slot().dataset.workViewComposer).toBe("messages");
     expect(document.activeElement).toBe(composerRef.current);
     expect(captured.setQuotedVoiceDocumentRef).toHaveBeenCalledOnce();
   });
 
   it("returns focus to the surviving toggle when closing a desktop side panel from within it", async () => {
+    await act(async () => {
+      useResourcePanelStore
+        .getState()
+        .open(
+          "g1",
+          { kind: "workspace", scopeKey: "s1", scopeUrl: "/repo", path: "README.md" },
+          "README.md",
+        );
+    });
     const resourcesToggle = host.querySelector<HTMLButtonElement>("[data-resource-panel-toggle]")!;
     const collapseResources = host.querySelector<HTMLButtonElement>("[data-test-close-resources]")!;
     await act(async () => {

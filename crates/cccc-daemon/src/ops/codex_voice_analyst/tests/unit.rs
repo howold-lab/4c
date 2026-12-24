@@ -7,7 +7,10 @@ fn resume_failure_keeps_unresolved_cleanup_owner_and_removes_private_startup_det
     let temp = tempfile::tempdir().expect("fixture");
     let home = HomeLayout::from_path(temp.path().join("cccc")).expect("home");
     home.initialize().expect("initialize");
-    let command = vec!["codex".into()];
+    let command = vec!["codex".to_owned()];
+    let environment = BTreeMap::new();
+    let launch =
+        crate::ops::runtime_session::CodexLaunch::new(temp.path(), &command, &[], &environment);
     let receipt = crate::ops::runtime_session::CodexAppThread {
         id: "retained-thread",
         resumed: true,
@@ -16,23 +19,14 @@ fn resume_failure_keeps_unresolved_cleanup_owner_and_removes_private_startup_det
         &home,
         "g_cleanup",
         "peer",
-        temp.path(),
-        &command,
-        &BTreeMap::new(),
+        &launch,
         receipt,
     )
     .expect("receipt");
-    let attempt = crate::ops::runtime_session::prepare_codex_app_thread(
-        &home,
-        "g_cleanup",
-        "peer",
-        temp.path(),
-        &command,
-        &BTreeMap::new(),
-        "",
-    )
-    .expect("lookup")
-    .expect("attempt");
+    let attempt =
+        crate::ops::runtime_session::prepare_codex_app_thread(&home, "g_cleanup", "peer", &launch)
+            .expect("lookup")
+            .expect("attempt");
     let owner = Arc::new(
         process::spawn_background(
             &["/bin/sh".into(), "-c".into(), "sleep 300".into()],
@@ -66,7 +60,7 @@ fn resume_failure_keeps_unresolved_cleanup_owner_and_removes_private_startup_det
 }
 
 #[test]
-fn default_launch_keeps_permission_overrides_on_app_server_only() {
+fn default_launch_keeps_search_and_permission_overrides_on_app_server_only() {
     let executable = std::env::current_exe().expect("test executable");
     let prepared = launch_command::prepare(
         &[executable.to_string_lossy().into_owned()],
@@ -81,6 +75,8 @@ fn default_launch_keeps_permission_overrides_on_app_server_only() {
     assert_eq!(
         &prepared.app_server[prepared.remote_tui_prefix.len()..],
         [
+            "-c",
+            "web_search=\"live\"",
             "--dangerously-bypass-approvals-and-sandbox",
             "-c",
             "shell_environment_policy.inherit=all",
@@ -93,16 +89,14 @@ fn default_launch_keeps_permission_overrides_on_app_server_only() {
             "ws://127.0.0.1:0"
         ]
     );
-    assert!(
-        prepared
-            .remote_tui_prefix
-            .windows(2)
-            .any(|pair| pair == ["-c", "web_search=\"live\""])
-    );
     assert_eq!(
-        &prepared.remote_tui_prefix[1..3],
+        &prepared.remote_tui_prefix[1..],
         ["-c", "check_for_update_on_startup=false"]
     );
+    let prefixes = launch_command::codex_prefixes(&[], &BTreeMap::new(), Some(&executable))
+        .expect("secretary command prefixes");
+    assert_eq!(prefixes.remote_tui_prefix, prepared.remote_tui_prefix);
+    assert_eq!(prefixes.app_server, prepared.app_server[..5]);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { VoiceMobileMenu } from "./VoiceMobileMenu";
@@ -32,6 +32,10 @@ describe("mobile voice options", () => {
     languageSaving = false,
     disabled = false,
     mode: VoiceSecretaryCaptureMode = "prompt",
+    modes: ComponentProps<typeof VoiceMobileMenu>["modes"] = [
+      { key: "prompt", label: "Prompt" },
+      { key: "document", label: "Document" },
+    ],
   ) {
     await act(async () => {
       root.render(
@@ -41,11 +45,7 @@ describe("mobile voice options", () => {
           promptAutoRefine={promptAutoRefine}
           onPromptAutoRefineChange={onPromptAutoRefineChange}
           mode={mode}
-          modes={[
-            { key: "prompt", label: "Prompt" },
-            { key: "document", label: "Document" },
-            { key: "instruction", label: "Ask" },
-          ]}
+          modes={modes}
           onModeChange={onModeChange}
           language="mixed"
           languageDisabled={settingsLocked || languageSaving}
@@ -71,8 +71,12 @@ describe("mobile voice options", () => {
       (b) => b.textContent === text,
     )!;
   }
-  it("changes language through the same menu", async () => {
+  it("changes language through the collapsible language section", async () => {
     await open();
+    expect(document.querySelector("[data-voice-language-grid]")).toBeNull();
+    const langToggle = document.querySelector<HTMLButtonElement>("[data-voice-language-toggle]")!;
+    await act(async () => langToggle.click());
+    expect(document.querySelector("[data-voice-language-grid]")).not.toBeNull();
     await act(async () => option("English").click());
     expect(onLanguageChange).toHaveBeenCalledWith("en-US");
   });
@@ -84,5 +88,39 @@ describe("mobile voice options", () => {
     expect(host.querySelector("button")!.disabled).toBe(true);
     expect(onWorkspace).not.toHaveBeenCalled();
     expect(onModeChange).not.toHaveBeenCalled();
+  });
+  it("supports controlled open state and exposes data-voice-menu-open", async () => {
+    const onOpenChange = vi.fn();
+    await act(async () => {
+      root.render(
+        <VoiceMobileMenu
+          disabled={false}
+          settingsLocked={false}
+          open={true}
+          onOpenChange={onOpenChange}
+          promptAutoRefine={false}
+          onPromptAutoRefineChange={onPromptAutoRefineChange}
+          mode="prompt"
+          modes={[{ key: "prompt", label: "Prompt" }]}
+          onModeChange={onModeChange}
+          language="mixed"
+          languageDisabled={false}
+          languages={[{ value: "mixed", label: "Mixed" }]}
+          onLanguageChange={onLanguageChange}
+          optimizeLabel="Optimize"
+          optimizeDisabled={false}
+          onOptimize={onOptimize}
+          workspaceLabel="Workspace"
+          onWorkspace={onWorkspace}
+        />,
+      );
+    });
+    expect(host.querySelector(".voice-mobile-only")?.getAttribute("data-voice-menu-open")).toBe(
+      "true",
+    );
+    expect(option("Workspace")).toBeDefined();
+    await act(async () => option("Workspace").click());
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onWorkspace).toHaveBeenCalledTimes(1);
   });
 });

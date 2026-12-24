@@ -14,12 +14,15 @@ mod im_runtime;
 mod ledger_event_hub;
 mod local_browser_auth;
 mod network;
+mod proxy_tunnel;
 mod readonly;
 mod request_origin;
 mod routes;
 mod security_headers;
 mod shutdown;
 mod update_hook;
+mod workspace_hook;
+pub use workspace_hook::{WorkspaceReply, register_workspace_host};
 mod web_banner;
 mod web_listener;
 mod web_push;
@@ -47,8 +50,9 @@ pub use readonly::WebMode;
 pub use update_hook::{
     AutomaticUpdateAction, AutomaticUpdateStatus, KeepPreview, KeepRefusal, LastUpdate, LocalBuild,
     LocalCandidate, ReleaseNotice, UpdateAgent, UpdateAgents, UpdateCheck, UpdateCheckHook,
-    UpdateCheckScope, UpdateChecker, UpdateHook, UpdateHost, UpdateMode, UpdatePreparation,
-    UpdateRejection, UpdateRequest, UpdateServices, UpdateSource, UpdateStatus,
+    UpdateCheckScope, UpdateChecker, UpdateGroupTerminal, UpdateGroupTerminals, UpdateHook,
+    UpdateHost, UpdateMode, UpdatePreparation, UpdateRejection, UpdateRequest, UpdateServices,
+    UpdateSource, UpdateStatus,
 };
 pub use web_banner::print as print_listening_banner;
 
@@ -764,6 +768,10 @@ where
         routes::spawn_voice_model_cleanup(app_state.home.clone());
     }
     if !web_mode.is_read_only() {
+        app_state
+            .codex_voice
+            .attach_held_chet(&app_state.home)
+            .await;
         chet_group_input::spawn(app_state.clone());
         chet_im_input::spawn(app_state.clone());
     }

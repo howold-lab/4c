@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import type { ActorProfile } from "../../../types";
+import type { Actor, ActorProfile } from "../../../types";
 
 const mocks = vi.hoisted(() => ({
   fetchWebAccessSession: vi.fn(),
@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
 }));
 const groupStore = vi.hoisted(() => ({
   groups: [] as { group_id: string }[],
+  selectedGroupId: "",
+  actors: [] as Actor[],
   refreshGroups: vi.fn(),
   refreshActors: vi.fn(),
 }));
@@ -75,6 +77,8 @@ describe("ActorProfilesTab async ownership fencing", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     groupStore.groups = [];
+    groupStore.selectedGroupId = "";
+    groupStore.actors = [];
     mocks.fetchWebAccessSession.mockResolvedValue({
       ok: true,
       result: { web_access_session: { user_id: "u1", current_browser_signed_in: true } },

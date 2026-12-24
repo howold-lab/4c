@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+mod deepseek;
 mod diagnostic;
 mod events;
 mod framing;
@@ -143,7 +144,7 @@ pub(super) enum PrivateValues {
 }
 
 impl PrivateValues {
-    fn diagnostics(&self) -> &[String] {
+    pub(super) fn diagnostics(&self) -> &[String] {
         match self {
             Self::DiagnosticsOnly(values)
             | Self::DiagnosticsAndAdmission(values)
@@ -172,11 +173,6 @@ pub(super) struct AcpLifecycleControl {
 }
 
 impl AcpLifecycleControl {
-    #[cfg(test)]
-    pub(super) async fn status(&self, session_id: &str, busy: bool) -> io::Result<()> {
-        self.session_status(session_id, busy, None).await
-    }
-
     pub(super) async fn session_status(
         &self,
         session_id: &str,
@@ -260,7 +256,8 @@ pub(super) struct AcpClient {
     pub(super) events: broadcast::Sender<AnalystEvent>,
     task: Mutex<Option<JoinHandle<()>>>,
     auxiliary_tasks: Mutex<Vec<JoinHandle<()>>>,
-    permissions: std::sync::Arc<Mutex<std::collections::BTreeMap<String, Value>>>,
+    permissions: std::sync::Arc<Mutex<permissions::Permissions>>,
+    pub(super) permission_private_values: Vec<String>,
     prompt_receipt: protocol_loop::SharedPromptReceipt,
     open_prompt: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -295,6 +292,48 @@ impl AcpClient {
         prompt_completion: PromptCompletion,
         private_values: PrivateValues,
     ) -> io::Result<Self> {
+        Self::connect(
+            stdin,
+            stdout,
+            generation,
+            runtime,
+            permission_policy,
+            prompt_completion,
+            private_values,
+            None,
+        )
+    }
+
+    pub(super) fn deepseek(
+        stdin: ChildStdin,
+        stdout: ChildStdout,
+        generation: String,
+        policy: crate::ops::deepseek_runtime::Policy,
+        private: Vec<String>,
+    ) -> io::Result<Self> {
+        Self::connect(
+            stdin,
+            stdout,
+            generation,
+            "deepseek",
+            PermissionPolicy::Reject,
+            PromptCompletion::ResponseWithActivityReceipt,
+            PrivateValues::DiagnosticsOnly(private),
+            Some(policy),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn connect(
+        stdin: ChildStdin,
+        stdout: ChildStdout,
+        generation: String,
+        runtime: &'static str,
+        permission_policy: PermissionPolicy,
+        prompt_completion: PromptCompletion,
+        private_values: PrivateValues,
+        deepseek: Option<crate::ops::deepseek_runtime::Policy>,
+    ) -> io::Result<Self> {
         let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
         let (frames, frame_receiver) = mpsc::channel(FRAME_CAPACITY);
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
@@ -302,6 +341,11 @@ impl AcpClient {
         let prompt_receipt = std::sync::Arc::new(Mutex::new(None));
         let open_prompt = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         framing::spawn_reader(stdout, frames)?;
+        let permission_private_values = if permission_policy == PermissionPolicy::Interactive {
+            private_values.diagnostics().to_vec()
+        } else {
+            Vec::new()
+        };
         let task = tokio::spawn(protocol_loop::run(
             std::sync::Arc::new(Mutex::new(stdin)),
             receiver,
@@ -315,6 +359,7 @@ impl AcpClient {
             std::sync::Arc::clone(&prompt_receipt),
             private_values,
             std::sync::Arc::clone(&open_prompt),
+            deepseek,
         ));
         Ok(Self {
             commands,
@@ -324,6 +369,7 @@ impl AcpClient {
             auxiliary_tasks: Mutex::new(Vec::new()),
             prompt_receipt,
             permissions,
+            permission_private_values,
             open_prompt,
         })
     }
@@ -368,9 +414,15 @@ impl AcpClient {
     }
 
     pub(super) fn permissions(&self) -> Vec<Value> {
-        self.permissions.lock().map(|items| items.iter().map(|(key, message)| {
-            json!({"request_id":key,"kind":"permission","title":message.pointer("/params/toolCall/title").and_then(Value::as_str).unwrap_or("Permission requested"),"details":message.pointer("/params/toolCall/rawInput")})
-        }).collect()).unwrap_or_default()
+        self.permissions
+            .lock()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|(key, request)| request.card(key, &self.permission_private_values))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub(super) async fn respond_permission(&self, request_id: &str, allow: bool) -> io::Result<()> {

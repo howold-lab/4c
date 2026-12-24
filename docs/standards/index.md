@@ -8,6 +8,7 @@ CCCC publishes its collaboration and daemon contracts as versioned standards. St
 - [CCCC Daemon IPC v1](/standards/CCCC_DAEMON_IPC_V1) defines daemon transport, request/response shapes, streaming events, and operational commands.
 - [CCCC Context Ops v1](/standards/CCCC_CONTEXT_OPS_V1) defines context operation semantics used by daemon clients and integrations.
 - [CCCC Connect v1](/standards/CCCC_CONNECT_V1) defines connections between CCCC instances: the same-account directory and Workbench, Group and Actor communication across instances, and connections between Groups owned by different members.
+- [CCCC Shared Group v1 (draft)](/standards/CCCC_SHARED_GROUP_V1) defines one Group shared by several people's instances: join keys, signed per-author event chains, replication while the owner is offline, member-hosted relays, v1 scale limits, and optional LAN project snapshots.
 
 ## Related Docs
 

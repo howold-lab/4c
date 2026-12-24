@@ -87,6 +87,53 @@ async fn grok_request_ids_are_fenced_by_call_while_projected_context_retains_raw
 }
 
 #[tokio::test]
+async fn realtime_call_rebinds_chet_without_replacing_its_recording_lease() {
+    use cccc_contracts::codex_voice::relay::VoiceRelayPrincipal;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
+    home.initialize().expect("initialize");
+    let root = temp.path().join("root");
+    std::fs::create_dir_all(&root).expect("root");
+    let call = CodexVoiceCall::start_realtime(&home, None, &VoiceRelayPrincipal::Local)
+        .await
+        .expect("realtime call");
+    let lease = call.relay_lease_id().expect("recording lease");
+    assert!(call.analyst().is_none());
+
+    for generation in ["old-chet", "new-chet"] {
+        let (endpoint, server, _, _) = fake_analyst_server().await;
+        let session = AnalystSession::connect_for_test(
+            WorkspaceBinding { root: root.clone() },
+            generation.into(),
+            endpoint,
+            PathBuf::from("codex"),
+        )
+        .await
+        .expect("test Analyst");
+        let analyst = Arc::new(CodexVoiceAnalyst::from_session(session));
+        call.bind_realtime_analyst(Arc::clone(&analyst))
+            .expect("bind");
+        assert!(!call.detach_realtime_analyst("stale-generation"));
+        if generation == "new-chet" {
+            assert!(!call.detach_realtime_analyst("old-chet"));
+        }
+        assert!(Arc::ptr_eq(&call.analyst().expect("bound"), &analyst));
+        assert!(call.bind_realtime_analyst(Arc::clone(&analyst)).is_err());
+        assert!(call.detach_realtime_analyst(generation));
+        assert!(call.analyst().is_none());
+        assert_eq!(call.relay_lease_id().expect("same recording lease"), lease);
+        call.heartbeat(call.generation())
+            .expect("call is still live");
+        analyst.shutdown().await.expect("shut down test Analyst");
+        server.await.expect("fake Analyst server");
+    }
+    call.stop(call.generation())
+        .await
+        .expect("stop realtime call");
+}
+
+#[tokio::test]
 async fn analyst_disconnect_is_generation_bound_and_call_drop_releases_the_lease() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
@@ -108,7 +155,8 @@ async fn analyst_disconnect_is_generation_bound_and_call_drop_releases_the_lease
         provider: cccc_contracts::codex_voice::VoiceProvider::Codex,
         application_context: None,
         generation: "call-d".into(),
-        analyst: Some(Arc::new(CodexVoiceAnalyst::from_session(analyst))),
+        analyst: Mutex::new(Some(Arc::new(CodexVoiceAnalyst::from_session(analyst)))),
+        realtime: false,
         lease,
         state: tokio::sync::Mutex::new(CallState::default()),
     };

@@ -481,6 +481,30 @@ it("reports a connector-read failure and allows an explicit retry", async () => 
   }
 });
 
+it("keeps completed-task details when the pane shows its full content", async () => {
+  mocks.load.mockResolvedValue(
+    state({
+      connected: true,
+      paired: true,
+      subscribed: true,
+      phase: "ready",
+      last_execution: {
+        turn_id: "finished",
+        event_ids: ["event"],
+        status: "done",
+        completed_at: "2026-10-19T00:00:00Z",
+      },
+    }),
+  );
+  await render({ compact: true });
+  expect(host.querySelectorAll("[data-step]")).toHaveLength(0);
+  expect(host.textContent).toContain("dotsActor.lastExecution.done");
+  expect(host.textContent).not.toContain("dotsActor.settings.instructionsHint");
+  await render({ compact: false });
+  expect(host.textContent).toContain("dotsActor.lastExecution.done");
+  expect(mocks.update).not.toHaveBeenCalled();
+});
+
 it("retains setup guidance and read-only restrictions in the daily pane", async () => {
   const onSettings = vi.fn();
   await render({ setup: false, onSettings });
@@ -494,11 +518,8 @@ it("retains setup guidance and read-only restrictions in the daily pane", async 
   expect(mocks.update).not.toHaveBeenCalled();
 });
 
-it("keeps compact setup and interrupted task recovery reachable without automatic writes", async () => {
-  const onExpand = vi.fn();
-  await render({ compact: true, onExpand });
-  await act(async () => button("dotsActor.openDetails").click());
-  expect(onExpand).toHaveBeenCalledOnce();
+it("keeps interrupted task recovery available in a compact pane without automatic writes", async () => {
+  await render({ compact: true });
   expect(mocks.update).not.toHaveBeenCalled();
   mocks.load.mockResolvedValue(
     state({

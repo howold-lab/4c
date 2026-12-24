@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useActorDisplayNameMap } from "../../hooks/useActorDisplayName";
+import { useGroupStore } from "../../stores";
 import type { Actor, AgentState, LedgerEvent } from "../../types";
 import { buildGroupBridgeDisplayNameMap } from "../virtualMessageListGroupBridge";
 
@@ -7,7 +8,12 @@ export function useVirtualMessageMetadata(
   messages: LedgerEvent[],
   actors: Actor[],
   agentStates: AgentState[],
+  groupId = "",
 ) {
+  // 列表级单点订阅当前组的共享成员表（严格校验 group_id 跨组隔离），避免每气泡订阅整份成员。
+  const sharedGroup = useGroupStore((state) =>
+    groupId && state.groupDoc?.group_id === groupId ? state.groupDoc.shared_group : undefined,
+  );
   const messageTextById = useMemo(() => {
     const values = new Map<string, string>();
     for (const message of messages) {
@@ -25,28 +31,20 @@ export function useVirtualMessageMetadata(
     return values;
   }, [agentStates]);
 
-  const actorById = useMemo(() => {
-    const values = new Map<string, Actor>();
-    for (const actor of actors || []) {
-      const id = String(actor.id || "").trim();
-      const title = String(actor.title || "").trim();
-      for (const key of [id, title, id.toLowerCase(), title.toLowerCase()]) {
-        if (key && !values.has(key)) values.set(key, actor);
-      }
-    }
-    return values;
-  }, [actors]);
+  // event.by is a principal ID. A title matching a departed sender must
+  // never make that sender eligible for a quick reply or terminal action.
+  const actorById = useMemo(() => new Map(actors.map((actor) => [actor.id, actor])), [actors]);
 
   const actorDisplayNames = useActorDisplayNameMap(actors);
   const displayNameMap = useMemo(() => {
-    // Every message row receives this map. Without Group Bridge aliases it is the actor map
-    // itself, so a new message no longer gives the row memo a new map on its own.
     const bridgeNames = buildGroupBridgeDisplayNameMap(messages);
-    if (bridgeNames.size === 0) return actorDisplayNames;
-    const values = new Map(actorDisplayNames);
-    for (const [id, name] of bridgeNames) values.set(id, name);
-    return values;
+    return bridgeNames.size ? new Map([...actorDisplayNames, ...bridgeNames]) : actorDisplayNames;
   }, [actorDisplayNames, messages]);
 
-  return { messageTextById, agentStateById, actorById, displayNameMap };
+  const names = useActorDisplayNameMap(actors, sharedGroup);
+  const sharedNames = useMemo(
+    () => (sharedGroup ? { wire: sharedGroup.wire_group || groupId, names } : undefined),
+    [groupId, names, sharedGroup],
+  );
+  return { messageTextById, agentStateById, actorById, displayNameMap, sharedNames };
 }

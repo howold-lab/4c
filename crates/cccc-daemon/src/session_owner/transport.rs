@@ -1,6 +1,8 @@
 use super::admission::Admissions;
 use super::backend::Backend;
-use super::protocol::{CONTRACT, Failure, MAX_FRAME_BYTES, Mutation, Request, Response};
+use super::protocol::{
+    CONTRACT, Failure, GroupTerminalAction, MAX_FRAME_BYTES, Mutation, Request, Response,
+};
 use anyhow::{Context, Result};
 use cccc_core::HomeLayout;
 pub(super) use cccc_core::unix_socket_path::SocketPath;
@@ -291,33 +293,67 @@ async fn connection(stream: UnixStream, service: Arc<Service>) -> io::Result<()>
                     .validate(&Mutation::EnsureViewer { actor })
                     .map_err(io::Error::other)?;
             }
-            let mut changed = service.epoch_changed.subscribe();
-            let (shutdown, receiver) = tokio::sync::watch::channel(false);
-            let watcher = tokio::spawn(async move {
-                loop {
-                    let current = *changed.borrow_and_update();
-                    if current != epoch {
-                        break;
-                    }
-                    if changed.changed().await.is_err() {
-                        break;
-                    }
-                }
-                shutdown.send_replace(true);
-            });
-            let guard_service = service.clone();
-            let guard: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
-                guard_service
-                    .admissions
-                    .lock()
-                    .is_ok_and(|admissions| admissions.require_current(epoch).is_ok())
-            });
+            let (receiver, watcher, guard) = watch_terminal_epoch(&service, epoch);
             let result = crate::server_terminal_attach::handle_guarded(
                 reader,
                 service.home.clone(),
                 request,
                 receiver,
                 Some(guard),
+            )
+            .await;
+            watcher.abort();
+            return result.map_err(io::Error::other);
+        }
+        if let Request::GroupTerminalStream {
+            target,
+            epoch,
+            request,
+        } = request
+        {
+            let valid = request.op == cccc_contracts::group_terminal::ATTACH_OP
+                && request
+                    .args
+                    .get("group_id")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(target.group_id.as_str())
+                && request
+                    .args
+                    .get("generation")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(target.generation.as_str());
+            if !valid {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid Group terminal stream identity",
+                ));
+            }
+            let generation = target.generation.clone();
+            let backend = service.backend.clone();
+            let attachment = tokio::task::spawn_blocking(move || {
+                backend.group_terminals.attach(epoch, &target, &request)
+            })
+            .await
+            .map_err(io::Error::other)?;
+            let attachment = match attachment {
+                Ok(attachment) => attachment,
+                Err(error) => {
+                    let response =
+                        cccc_contracts::DaemonResponse::failure(error.code, error.message);
+                    crate::server_terminal_attach::write_response(reader.get_mut(), &response)
+                        .await
+                        .map_err(io::Error::other)?;
+                    return Ok(());
+                }
+            };
+            let (receiver, watcher, guard) = watch_terminal_epoch(&service, epoch);
+            let result = crate::server_terminal_attach::send_attachment(
+                reader,
+                attachment,
+                receiver,
+                Some(guard),
+                false,
+                Some(generation),
             )
             .await;
             watcher.abort();
@@ -375,15 +411,28 @@ async fn connection(stream: UnixStream, service: Arc<Service>) -> io::Result<()>
                     let acquired = {
                         let mut admissions = service.admissions.lock().map_err(lock_error)?;
                         admissions.acquire().and_then(|epoch| {
+                            lease.epoch = Some(epoch);
+                            service.backend.group_terminals.request_epoch(epoch);
+                            service.epoch_changed.send_replace(epoch);
                             service.backend.control_acquired(epoch)?;
                             Ok(epoch)
                         })
                     };
                     match acquired {
                         Ok(epoch) => {
-                            lease.epoch = Some(epoch);
-                            service.epoch_changed.send_replace(epoch);
-                            Response::Acquired { epoch }
+                            let backend = service.backend.clone();
+                            match tokio::task::spawn_blocking(move || {
+                                backend.group_terminals.acquire(epoch)
+                            })
+                            .await
+                            {
+                                Ok(Ok(())) => Response::Acquired { epoch },
+                                Ok(Err(error)) => Response::Failed { error },
+                                Err(_) => failed(
+                                    "owner_error",
+                                    "Group terminal controller could not be established",
+                                ),
+                            }
                         }
                         Err(error) => Response::Failed { error },
                     }
@@ -394,7 +443,13 @@ async fn connection(stream: UnixStream, service: Arc<Service>) -> io::Result<()>
                 sequence,
                 mutation,
             } => {
-                if let Mutation::Recovery { action } = *mutation {
+                if let Mutation::Chet { command } = *mutation {
+                    if lease.epoch != Some(epoch) {
+                        failed("invalid_stream", "Chet requires the current control stream")
+                    } else {
+                        admit_chet(&service, epoch, sequence, command)?
+                    }
+                } else if let Mutation::Recovery { action } = *mutation {
                     let admitted = {
                         let mut admissions = service.admissions.lock().map_err(lock_error)?;
                         if lease.epoch != Some(epoch) {
@@ -450,9 +505,12 @@ async fn connection(stream: UnixStream, service: Arc<Service>) -> io::Result<()>
                                 admissions.admit_stop(epoch, sequence, frame.len(), true)
                             }
                             Mutation::Recovery { .. } => admissions.administrative(epoch, sequence),
-                            Mutation::Stop { .. } | Mutation::BrowserClose { .. } => {
-                                admissions.admit_stop(epoch, sequence, frame.len(), false)
-                            }
+                            Mutation::Stop { .. }
+                            | Mutation::BrowserClose { .. }
+                            | Mutation::GroupTerminal {
+                                action: GroupTerminalAction::Stop,
+                                ..
+                            } => admissions.admit_stop(epoch, sequence, frame.len(), false),
                             _ => admissions.admit(
                                 epoch,
                                 sequence,
@@ -512,6 +570,9 @@ async fn connection(stream: UnixStream, service: Arc<Service>) -> io::Result<()>
                     }
                 }
             }
+            Request::ChetReply { epoch, ticket } => {
+                take_chet_reply(&service, epoch, ticket).await?
+            }
             Request::Snapshot => {
                 let backend = service.backend.clone();
                 match tokio::task::spawn_blocking(move || backend.owner_snapshot()).await {
@@ -568,7 +629,21 @@ async fn connection(stream: UnixStream, service: Arc<Service>) -> io::Result<()>
                     Err(_) => failed("owner_error", "terminal observation failed"),
                 }
             }
-            Request::TerminalStream { .. } => unreachable!("terminal stream handled above"),
+            Request::GroupTerminalRead { target, read } => {
+                let backend = service.backend.clone();
+                match tokio::task::spawn_blocking(move || {
+                    backend.group_terminals.observe(target, read)
+                })
+                .await
+                {
+                    Ok(Ok(value)) => Response::Terminal { value },
+                    Ok(Err(error)) => Response::Failed { error },
+                    Err(_) => failed("owner_error", "Group terminal observation failed"),
+                }
+            }
+            Request::TerminalStream { .. } | Request::GroupTerminalStream { .. } => {
+                unreachable!("terminal stream handled above")
+            }
         };
         let retired = matches!(response, Response::Retired);
         write_one(reader.get_mut(), &response).await?;
@@ -577,6 +652,72 @@ async fn connection(stream: UnixStream, service: Arc<Service>) -> io::Result<()>
             return Ok(());
         }
     }
+}
+
+/// The existing control connection orders admission. Only a single-use,
+/// epoch-bound ticket travels on it. A long provider request leaves the
+/// control stream free for Cancel, Stop and the other resources.
+fn admit_chet(
+    service: &Arc<Service>,
+    epoch: u64,
+    sequence: u64,
+    command: serde_json::Value,
+) -> io::Result<Response> {
+    let mut admissions = service.admissions.lock().map_err(lock_error)?;
+    if !service.backend.accepting_starts() {
+        return Ok(failed("owner_stopping", "Chet holder is stopping"));
+    }
+    let (ticket, send) = match admissions.reserve_chet_reply(epoch, sequence) {
+        Ok(permit) => permit,
+        Err(error) => return Ok(Response::Failed { error }),
+    };
+    if service.backend.chet.reserve(&command).is_err() {
+        let _ = admissions.take_chet_reply(epoch, ticket);
+        return Ok(failed("chet_busy", "Chet already has a holder"));
+    }
+    drop(admissions);
+    let service = Arc::clone(service);
+    tokio::task::spawn_blocking(move || {
+        let chet = &service.backend.chet;
+        let result = match chet.execute(&service.home, command) {
+            Ok(value) => Response::ChetReply {
+                value,
+                occupied: chet.state() != super::protocol::ChetState::Empty,
+            },
+            Err(_) => failed("chet_unavailable", "Chet operation could not be confirmed"),
+        };
+        let _ = send.send(result);
+    });
+    Ok(Response::ChetAdmitted { epoch, ticket })
+}
+
+async fn take_chet_reply(
+    service: &Service,
+    epoch: u64,
+    ticket: uuid::Uuid,
+) -> io::Result<Response> {
+    let mut changed = service.epoch_changed.subscribe();
+    let claim = service
+        .admissions
+        .lock()
+        .map_err(lock_error)?
+        .take_chet_reply(epoch, ticket);
+    let receive = match claim {
+        Ok(receive) => receive,
+        Err(error) => return Ok(Response::Failed { error }),
+    };
+    let reply = tokio::select! {
+        _ = changed.changed() => None,
+        reply = receive => reply.ok(),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(120)) => None,
+    };
+    service
+        .admissions
+        .lock()
+        .map_err(lock_error)?
+        .require_current(epoch)
+        .map_err(io::Error::other)?;
+    Ok(reply.unwrap_or_else(|| failed("chet_reply_unavailable", "Chet reply is unconfirmed")))
 }
 
 async fn write_one(stream: &mut UnixStream, response: &Response) -> io::Result<()> {
@@ -591,6 +732,35 @@ async fn write_one(stream: &mut UnixStream, response: &Response) -> io::Result<(
     stream.flush().await
 }
 
+fn watch_terminal_epoch(
+    service: &Arc<Service>,
+    epoch: u64,
+) -> (
+    tokio::sync::watch::Receiver<bool>,
+    tokio::task::JoinHandle<()>,
+    crate::server_terminal_attach::AdmissionGuard,
+) {
+    let mut changed = service.epoch_changed.subscribe();
+    let (shutdown, receiver) = tokio::sync::watch::channel(false);
+    let watcher = tokio::spawn(async move {
+        loop {
+            let current = *changed.borrow_and_update();
+            if current != epoch || changed.changed().await.is_err() {
+                break;
+            }
+        }
+        shutdown.send_replace(true);
+    });
+    let guard_service = service.clone();
+    let guard = Arc::new(move || {
+        guard_service
+            .admissions
+            .lock()
+            .is_ok_and(|admissions| admissions.require_current(epoch).is_ok())
+    });
+    (receiver, watcher, guard)
+}
+
 struct StreamLease {
     service: Arc<Service>,
     epoch: Option<u64>,
@@ -598,11 +768,24 @@ struct StreamLease {
 
 impl Drop for StreamLease {
     fn drop(&mut self) {
-        if let Some(epoch) = self.epoch
-            && let Ok(mut admissions) = self.service.admissions.lock()
-            && admissions.close(epoch)
-        {
-            self.service.epoch_changed.send_replace(0);
+        if let Some(epoch) = self.epoch {
+            let closed = self.service.admissions.lock().is_ok_and(|mut admissions| {
+                if !admissions.close(epoch) {
+                    return false;
+                }
+                self.service.backend.chet.detach();
+                self.service.backend.group_terminals.request_epoch(0);
+                self.service.epoch_changed.send_replace(0);
+                true
+            });
+            if closed {
+                let backend = self.service.backend.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error) = backend.group_terminals.release(epoch) {
+                        tracing::warn!(code = %error.code, "could not retire Group terminal access");
+                    }
+                });
+            }
         }
     }
 }
@@ -635,6 +818,46 @@ fn lock_error<T>(_: std::sync::PoisonError<T>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn losing_control_fences_an_already_claimed_chet_reply() {
+        let temp = tempfile::tempdir().expect("isolated home");
+        let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
+        let mut admissions = Admissions::new("test".into());
+        let epoch = admissions.acquire().expect("control");
+        let (ticket, _reply) = admissions.reserve_chet_reply(epoch, 1).expect("claim");
+        let service = Arc::new(Service {
+            home,
+            admissions: Mutex::new(admissions),
+            backend: Arc::new(Backend::default()),
+            address: Address {
+                owner_id: "holder".into(),
+                instance: "test".into(),
+                contract: CONTRACT,
+                pid: std::process::id(),
+                socket: temp.path().join("unused"),
+            },
+            stopped: Notify::new(),
+            epoch_changed: tokio::sync::watch::channel(epoch).0,
+        });
+        let pending = take_chet_reply(&service, epoch, ticket);
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("private reply must still be pending"),
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(StreamLease {
+            service: service.clone(),
+            epoch: Some(epoch),
+        });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), pending)
+                .await
+                .expect("losing control must wake pending reads")
+                .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn mcp_registration_uses_the_native_peer_while_start_and_control_are_pending() {
@@ -679,6 +902,7 @@ mod tests {
                 group,
                 actor,
                 host_environment: BTreeMap::new(),
+                resume: None,
             }),
         };
         backend.validate(&start).expect("validate launch");

@@ -8,7 +8,7 @@ import { EMPTY_CHAT_BUCKET } from "../stores/groupStoreCore";
 import { getChatSession } from "../stores/useUIStore";
 import type { Actor, GroupMeta, LedgerEvent } from "../types";
 import { useChatTab } from "./useChatTab";
-import { ChatSenderFilter } from "../pages/chat/ChatSenderFilter";
+import { ActiveFilterBanner } from "../pages/chat/ActiveFilterBanner";
 import * as composerSendPlan from "./composerSendPlan";
 import { useAppGroupLifecycle } from "./useAppGroupLifecycle";
 
@@ -61,13 +61,18 @@ function Harness() {
     connectStream: noop,
     cleanupSSE: noop,
   });
-  return (
-    <ChatSenderFilter
-      value={chat.chatSenderFilter}
+  return chat.chatFilter !== "all" || chat.chatSenderFilter.length > 0 ? (
+    <ActiveFilterBanner
+      filter={chat.chatFilter}
+      senders={chat.chatSenderFilter}
       actors={actors}
-      onChange={chat.setChatSenderFilter}
+      pinnedCount={null}
+      onClear={() => {
+        chat.setChatFilter("all");
+        chat.setChatSenderFilter([]);
+      }}
     />
-  );
+  ) : null;
 }
 beforeEach(async () => {
   vi.resetAllMocks();
@@ -127,21 +132,20 @@ it("keeps sender history separate, then restores complete raw history on clear",
   expect(chat.hasMoreHistory).toBe(true);
 });
 
-it("clears only the sender with its close button and keeps the message type selected", async () => {
+it("clears active filters from ActiveFilterBanner and returns to all messages", async () => {
   await act(async () => {
     chat.setChatFilter("user");
     chat.setChatSenderFilter(["leader"]);
   });
-  const clear = host.querySelector<HTMLButtonElement>('button[aria-label="clearSenderFilter"]');
+  const clear = host.querySelector<HTMLButtonElement>("[data-active-filter-exit]");
   expect(clear).not.toBeNull();
   await act(async () => clear!.click());
-  expect(chat).toMatchObject({ chatSenderFilter: [], chatFilter: "user" });
+  expect(chat).toMatchObject({ chatSenderFilter: [], chatFilter: "all" });
   expect(getChatSession("a", useUIStore.getState().chatSessions)).toMatchObject({
     chatSenderFilter: [],
-    chatFilter: "user",
+    chatFilter: "all",
   });
-  expect(host.querySelector('button[aria-label="clearSenderFilter"]')).toBeNull();
-  expect(document.activeElement).toBe(host.querySelector('button[aria-haspopup="dialog"]'));
+  expect(host.querySelector("[data-active-filter-banner]")).toBeNull();
 });
 
 it("reads and displays a selected sender union without changing the raw Group cache", async () => {

@@ -663,6 +663,62 @@ fn startup_reconstructs_unclaimed_global_sources_but_never_replays_admitted_work
 }
 
 #[test]
+fn refused_document_launch_recaptures_the_document_only_after_requeue() {
+    let f = Fixture::new();
+    let target = json!({"group_id":f.group, "document_path":"notes.md", "content":"before"});
+    request(&f.home, "assistant_voice_document_save", target).unwrap();
+    let accepted = request(&f.home, "assistant_voice_document_instruction", json!({
+        "group_id":f.group, "document_path":"notes.md", "instruction":"summarize", "input_append_id":"retry"
+    })).unwrap();
+    let store = task_store(&f.home);
+    let id = accepted["secretary_task_id"].as_str().unwrap();
+    let task = store.load(id).unwrap();
+    let file = super::super::assistants::secretary_document_file(&f.home, &task).unwrap();
+    let start = || {
+        store
+            .update(id, |task| {
+                clear_queued_snapshot(task);
+                task.phase = SecretaryTaskPhase::Starting;
+                task.cleanup_confirmed = false;
+                Ok(())
+            })
+            .unwrap()
+    };
+    start();
+    store.prepare_document(id, &file).unwrap();
+    assert!(store.prepare_document(id, &file).is_err());
+    for legacy in [true, false] {
+        store
+            .update(id, |task| {
+                task.phase = SecretaryTaskPhase::Queued;
+                task.cleanup_confirmed = true;
+                if !legacy {
+                    clear_queued_snapshot(task);
+                    assert!(task.base_version.is_empty() && task.document_file.is_none());
+                }
+                Ok(())
+            })
+            .unwrap();
+        let edited = if legacy {
+            "edited while waiting"
+        } else {
+            "edited again"
+        };
+        std::fs::write(&file, edited).unwrap();
+        start();
+        store.prepare_document(id, &file).unwrap();
+        assert_eq!(
+            store.load(id).unwrap().base_version,
+            digest(edited.as_bytes())
+        );
+        assert_eq!(
+            std::fs::read_to_string(store.workspace(id).unwrap().join("document.md")).unwrap(),
+            edited
+        );
+    }
+}
+
+#[test]
 fn unchanged_document_submission_confirms_sources_without_incrementing_revision() {
     let fixture = Fixture::new();
     request(
@@ -1518,6 +1574,96 @@ fn recovered_document_sources_precede_newer_queued_batches() {
         manager.store.queued().expect("no stale queue entry").len(),
         1
     );
+}
+
+#[test]
+fn profiles_match_analyst_structured_runtimes_including_both_grok_and_hermes_modes() {
+    use cccc_contracts::RuntimeMode;
+    let fixture = Fixture::new();
+    let profiles = ProfileStore::new(fixture.home.clone()).expect("profiles");
+    let mut expected = Vec::new();
+    let structured_modes = [
+        ActorRuntime::Codex,
+        ActorRuntime::Claude,
+        ActorRuntime::Grok,
+        ActorRuntime::Hermes,
+        ActorRuntime::Opencode,
+        ActorRuntime::Kilo,
+        ActorRuntime::Antigravity,
+        ActorRuntime::Copilot,
+        ActorRuntime::Devin,
+        ActorRuntime::Auggie,
+        ActorRuntime::Kimi,
+        ActorRuntime::Pi,
+    ]
+    .into_iter()
+    .map(|runtime| {
+        let mode = if runtime.supports_acp_mode() {
+            RuntimeMode::Acp
+        } else {
+            RuntimeMode::Default
+        };
+        (runtime, mode)
+    });
+    for (runtime, mode) in structured_modes.chain([
+        (ActorRuntime::Grok, RuntimeMode::Default),
+        (ActorRuntime::Hermes, RuntimeMode::Default),
+    ]) {
+        let profile = profiles.upsert(json!({"name":format!("{runtime:?} {mode:?}"), "runtime":runtime, "runtime_mode":mode})
+            .as_object().expect("profile").clone(), None).expect("profile");
+        expected.push(profile["id"].clone());
+        settings::update(&fixture.home, |s| {
+            s.voice_secretary.profile_id = profile["id"].as_str().expect("id").into();
+            Ok(())
+        })
+        .expect("select");
+        let resolved = resolve_runtime(&fixture.home).expect("resolve all supported adapters");
+        assert_eq!(resolved.runtime, runtime);
+        let both_modes = matches!(runtime, ActorRuntime::Grok | ActorRuntime::Hermes);
+        let effective_mode = if both_modes { RuntimeMode::Acp } else { mode };
+        assert_eq!(resolved.runtime_mode, effective_mode);
+        // Reuse the existing Analyst resolver to enforce alignment.
+        let analyst = cccc_core::codex_voice_settings::resolve(
+            &fixture.home,
+            &cccc_contracts::AgentRuntimeSettings {
+                profile_id: profile["id"].as_str().expect("id").into(),
+                ..Default::default()
+            },
+            &BTreeMap::new(),
+        )
+        .expect("Analyst parity");
+        assert_eq!(analyst.runtime, resolved.runtime);
+        assert_eq!(analyst.runtime_mode, effective_mode);
+        if runtime.supports_acp_mode() && !both_modes {
+            profiles
+                .upsert(
+                    json!({"name":format!("{runtime:?} TUI"), "runtime":runtime})
+                        .as_object()
+                        .expect("profile")
+                        .clone(),
+                    None,
+                )
+                .expect("TUI profile");
+        }
+    }
+    profiles
+        .upsert(
+            json!({"name":"Amp native", "runtime":"amp"})
+                .as_object()
+                .expect("profile")
+                .clone(),
+            None,
+        )
+        .expect("native profile");
+    let state = request(&fixture.home, "voice_secretary_settings_get", json!({})).expect("list");
+    let ids: Vec<_> = state["profiles"]
+        .as_array()
+        .expect("profiles")
+        .iter()
+        .map(|p| p["id"].clone())
+        .collect();
+    assert_eq!(ids.len(), expected.len() + 1); // Original Codex fixture remains selectable.
+    assert!(expected.iter().all(|id| ids.contains(id)));
 }
 
 #[test]

@@ -8,6 +8,15 @@ import uuid
 from pathlib import Path
 
 root = Path.cwd()
+if "gateway" in sys.argv[1:]:
+    port = int(os.environ["CCCC_GATEWAY_FIXTURE_PORT"])
+    assert "attach" in sys.argv[1:]
+    print(json.dumps({
+        "url": f"ws://127.0.0.1:{port}/api/ws",
+        "protocols": ["hermes-gateway-v1", "hermes-gateway-ticket.fixture"],
+        "endpoint": {"profile_id": "fixture-profile", "instance_id": "fixture-owner", "authority_epoch": 1},
+    }))
+    sys.exit(0)
 if "--tui" in sys.argv[1:]:
     # Hermes's own terminal viewing the member's session. It reads no keys, so
     # a test can fill its input; raw mode keeps Ctrl+C an ordinary key.
@@ -87,7 +96,10 @@ def finish(reason="end_turn"):
 
 
 def session_result(new=False):
-    model = "model-" + {"kiro-cli": "kiro", "hermes": "hermes", "droid": "droid", "kimi": "kimi", "qoder": "qoder", "vibe-acp": "vibe", "copilot": "copilot"}[vendor]
+    model = "model-" + {
+        "kiro-cli": "kiro", "hermes": "hermes", "droid": "droid", "kimi": "kimi",
+        "qoder": "qoder", "vibe-acp": "vibe", "copilot": "copilot", "auggie": "auggie",
+    }[vendor]
     mode_ids = ["fixture-agent", "default", "auto-high"]
     if vendor == "kimi":
         mode_ids = ["yolo", "auto", "plan"]
@@ -156,6 +168,9 @@ for line in sys.stdin:
         else:
             result = {"sessions": [{"sessionId": key, "cwd": str(root / "wrong") if (root / "v3_list_wrong_cwd").exists() else cwd}
                                    for key, cwd in sessions.items()]}
+    elif method == "session/new" and vendor == "auggie" and (root / "v3_needs_login").exists():
+        emit(id=request["id"], error={"code": -32000, "message": "Authentication required: Run `auggie auth login` in your terminal, then retry."})
+        continue
     elif (method in ("session/new", "session/load")
           and vendor in NEEDS_LOGIN and (root / "v3_needs_login").exists()):
         emit(id=request["id"], error={"code": -32000, "message": NEEDS_LOGIN[vendor]})

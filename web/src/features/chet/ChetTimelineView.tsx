@@ -21,6 +21,7 @@ import type {
   ChetTimelineItem,
   ChetTranscriptItem,
 } from "./chetTimeline";
+import { answerGroupId } from "./chetTimeline";
 import { chetRefusalText, formatAttachmentSize, formatImPlatformLabel } from "./chetText";
 import type { ChetSendProblem } from "./useChetConversation";
 
@@ -109,13 +110,27 @@ function UserBlock({ meta, text, note }: { meta: ReactNode; text: string; note?:
   );
 }
 
-/** Chet's answer: the only entry with a rule, so it reads apart from what was said aloud. */
-function ChetBlock({ meta, children }: { meta: ReactNode; children: ReactNode }) {
+/**
+ * Chet's answer: the only entry with a rule, so it reads apart from what was said aloud. Its
+ * result records let a voice call skip notifying what the user already read here.
+ */
+function ChetBlock({
+  meta,
+  resultIds,
+  children,
+}: {
+  meta: ReactNode;
+  resultIds?: string[];
+  children: ReactNode;
+}) {
+  const viewable = resultIds?.length ? resultIds : null;
   return (
     <div
       data-chet-side={FROM_CHET["data-chet-side"]}
       className={`${FROM_CHET.className} border-l-2 border-[var(--color-text-secondary)] pl-3`}
       data-chet-answer
+      data-chet-viewable={viewable ? "true" : undefined}
+      data-chet-result-ids={viewable ? viewable.join(" ") : undefined}
     >
       <Meta>{meta}</Meta>
       <div className="mt-0.5 min-w-0 break-words text-sm leading-6 text-[var(--color-text-primary)]">
@@ -471,7 +486,15 @@ function VoiceDelegationNote({ item }: { item: ChetRequestItem }) {
   );
 }
 
-function StateLine({ item, actions }: { item: ChetRequestItem; actions: ChetRequestActions }) {
+function StateLine({
+  item,
+  actions,
+  resultIds,
+}: {
+  item: ChetRequestItem;
+  actions: ChetRequestActions;
+  resultIds?: string;
+}) {
   const { t } = useTranslation("modals");
   const state = item.state;
   const dot: DotState =
@@ -504,7 +527,11 @@ function StateLine({ item, actions }: { item: ChetRequestItem; actions: ChetRequ
             : t(`chet.state.${state}`);
   return (
     <div className="space-y-1">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--color-text-muted)]">
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--color-text-muted)]"
+        data-chet-viewable={resultIds ? "true" : undefined}
+        data-chet-result-ids={resultIds}
+      >
         <span
           aria-hidden="true"
           data-status-dot={dot}
@@ -577,11 +604,14 @@ function RequestEntry({
   isDark,
   actions,
   onOpenGroupMessage,
+  onBringToTerminal,
 }: {
   item: ChetRequestItem;
   isDark: boolean;
   actions: ChetRequestActions;
   onOpenGroupMessage?: OpenGroupMessage;
+  /** Given where a single-line command in the answer can go to a Group terminal. */
+  onBringToTerminal?: (command: string) => void;
 }) {
   const { t } = useTranslation("modals");
   const [delegationShown, setDelegationShown] = useState(false);
@@ -591,6 +621,10 @@ function RequestEntry({
   const folded = item.source === "voice" && answered;
   // A shown answer already says the request finished.
   const showState = item.state !== "completed" || !answered;
+  const stateResultIds =
+    item.source === "voice" && !answered && !item.outcomeShownLater
+      ? item.shownResultIds?.join(" ") || item.resultId
+      : undefined;
   return (
     <article className="space-y-2" data-chet-request={item.source} data-chet-state={item.state}>
       {item.sourceMissing ? (
@@ -621,6 +655,7 @@ function RequestEntry({
       )}
       {outcome && answered ? (
         <ChetBlock
+          resultIds={item.shownResultIds}
           meta={
             <>
               <span className="font-semibold text-[var(--color-text-primary)]">Chet</span>
@@ -653,6 +688,7 @@ function RequestEntry({
               content={outcome.text}
               isDark={isDark}
               className="text-sm leading-6"
+              onBringToTerminal={onBringToTerminal}
               fallback={<div className="whitespace-pre-wrap">{outcome.text}</div>}
             />
           ) : null}
@@ -666,7 +702,7 @@ function RequestEntry({
           ) : null}
         </ChetBlock>
       ) : null}
-      {showState ? <StateLine item={item} actions={actions} /> : null}
+      {showState ? <StateLine item={item} actions={actions} resultIds={stateResultIds} /> : null}
       {item.source === "group" ? <GroupReplyLine item={item} onOpen={onOpenGroupMessage} /> : null}
       {item.source === "im" ? <ImReplyLine item={item} /> : null}
     </article>
@@ -796,6 +832,7 @@ export function ChetTimeline({
   actions,
   notices,
   onOpenGroupMessage,
+  onBringToTerminal,
 }: {
   items: readonly ChetTimelineItem[];
   /** The current call's captions, until history holds them. */
@@ -810,6 +847,8 @@ export function ChetTimeline({
   actions: ChetRequestActions;
   notices?: ReactNode;
   onOpenGroupMessage?: OpenGroupMessage;
+  /** Brings a command from an answer to a terminal: to its Group when known, else the reader chooses. */
+  onBringToTerminal?: (command: string, groupId: string | null) => void;
 }) {
   const { t } = useTranslation("modals");
   // The reader's choice, kept by turn so it holds as a run grows or earlier history joins it.
@@ -965,6 +1004,11 @@ export function ChetTimeline({
               isDark={isDark}
               actions={actions}
               onOpenGroupMessage={onOpenGroupMessage}
+              onBringToTerminal={
+                onBringToTerminal
+                  ? (command) => onBringToTerminal(command, answerGroupId(items, item, hasOlder))
+                  : undefined
+              }
             />
           ) : (
             <TranscriptEntry
@@ -984,7 +1028,7 @@ export function ChetTimeline({
                       item.role === "user" && "text-[var(--color-text-primary)]",
                     )}
                   >
-                    {item.role === "user" ? t("chet.you") : "Chet"}
+                    {item.role === "user" ? t("chet.you") : t("chet.realtimeVoice")}
                   </span>
                   <VoiceMark label={t("chet.sourceTranscript")} />
                   <Time value={item.createdAt} />
@@ -998,23 +1042,16 @@ export function ChetTimeline({
             key={`live:${turn.id}`}
             role={turn.role}
             text={turn.text}
-            note={
-              turn.save === "not_saved"
-                ? t("chet.transcriptNotSaved")
-                : turn.save === "unconfirmed"
-                  ? t("chet.transcriptSaveUnconfirmed")
-                  : undefined
-            }
             meta={
               <>
-                {/* Chet's spoken line is named as quietly as a saved run of its turns. */}
+                {/* The voice's spoken line is its own speaker, not Chet. */}
                 <span
                   className={classNames(
                     "font-semibold",
                     turn.role === "user" && "text-[var(--color-text-primary)]",
                   )}
                 >
-                  {turn.role === "user" ? t("chet.you") : "Chet"}
+                  {turn.role === "user" ? t("chet.you") : t("chet.realtimeVoice")}
                 </span>
                 <VoiceMark label={t("chet.sourceTranscript")} />
               </>

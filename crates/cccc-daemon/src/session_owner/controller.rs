@@ -1,8 +1,9 @@
 use super::client::{self, Client};
-use super::facade::OwnedTerminalExit;
+use super::facade::{ExitConfirmation, OwnedProviderExit, OwnedTerminalExit};
 use super::protocol::{
-    ActorRef, ActorSnapshot, ExecutionFact, Failure, Mutation, OperationId, OperationSource,
-    OperationState, OwnerSnapshot, PreparedLaunch,
+    ActorRef, ActorSnapshot, ChetState, ExecutionFact, Failure, GroupTerminalAction,
+    GroupTerminalRead, GroupTerminalRef, GroupTerminalState, Mutation, OperationId,
+    OperationSource, OperationState, OwnerSnapshot, PreparedLaunch,
 };
 use super::receipt::{AgentIdentity, ShutdownMode, ShutdownReport};
 use super::transport::Paths;
@@ -12,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 type OwnerClients = BTreeMap<String, Arc<Client>>;
@@ -21,6 +22,8 @@ struct Controller {
     home: HomeLayout,
     clients: Mutex<OwnerClients>,
     members: Mutex<BTreeMap<(String, String), Arc<MemberRegistration>>>,
+    chet: Mutex<Option<Arc<Client>>>,
+    group_terminals: Mutex<BTreeMap<String, GroupTerminalRegistration>>,
     construction: Mutex<()>,
     revision: AtomicU64,
     deliveries: Mutex<BTreeMap<OperationSource, OperationId>>,
@@ -29,6 +32,13 @@ struct Controller {
 
 type DeliveryRecoveryKey = (String, String, String, String);
 
+// Only the Start caller keeps this alive. A confirmed Stop must not
+// let a delayed Start reply put a stopped member back into service.
+#[derive(Default)]
+struct StartWaiter {
+    stopped: AtomicBool,
+}
+
 struct MemberRegistration {
     client: Arc<Client>,
     actor: ActorRef,
@@ -36,7 +46,16 @@ struct MemberRegistration {
     // a concurrent Stop can remove this registration without removing a new one.
     start: Option<OperationId>,
     start_pending: bool,
+    waiter: Weak<StartWaiter>,
     terminal_exited: AtomicBool,
+    confirmed_exit: ExitConfirmation,
+}
+
+#[derive(Clone)]
+struct GroupTerminalRegistration {
+    client: Arc<Client>,
+    target: GroupTerminalRef,
+    start: Option<OperationId>,
 }
 
 impl MemberRegistration {
@@ -72,13 +91,16 @@ impl Controller {
         client: &Arc<Client>,
         actor: &ActorRef,
         operation: &OperationId,
+        waiter: Weak<StartWaiter>,
     ) -> io::Result<Arc<MemberRegistration>> {
         let entry = Arc::new(MemberRegistration {
             client: client.clone(),
             actor: actor.clone(),
             start: Some(operation.clone()),
             start_pending: true,
+            waiter,
             terminal_exited: AtomicBool::new(false),
+            confirmed_exit: Default::default(),
         });
         self.members
             .lock()
@@ -91,12 +113,18 @@ impl Controller {
     fn confirm_stop(&self, registration: &Arc<MemberRegistration>) -> io::Result<()> {
         let mut members = self.members.lock().map_err(poisoned)?;
         let key = member_key(&registration.actor);
-        if members.get(&key).is_some_and(|member| {
-            member.pending_start().is_none()
-                && (Arc::ptr_eq(member, registration)
-                    || (registration.start.is_some() && member.start == registration.start))
-        }) {
-            members.remove(&key);
+        if let Some(member) = members.get(&key)
+            && (Arc::ptr_eq(member, registration)
+                || (registration.start.is_some() && member.start == registration.start))
+        {
+            if let Some(waiter) = member.waiter.upgrade() {
+                // Keep the receipt reachable if the caller leaves without reading it.
+                waiter.stopped.store(true, Ordering::Release);
+            } else if member.pending_start().is_none() {
+                members.remove(&key);
+            } else {
+                return Ok(());
+            }
             self.changed();
         }
         Ok(())
@@ -110,13 +138,42 @@ fn controllers() -> &'static Mutex<BTreeMap<PathBuf, Arc<Controller>>> {
 
 /// Discovery and takeover under the home lock. Incompatible or unavailable ownership is a
 /// startup failure, never an empty registry that permits duplicate restoration.
-pub(super) fn initialize(home: &HomeLayout) -> io::Result<Vec<AgentIdentity>> {
+pub(super) fn initialize(home: &HomeLayout) -> io::Result<super::StartupRetained> {
     let clients = discover(home)?;
-    let mut retained = Vec::new();
+    let mut retained = super::StartupRetained::default();
     let mut members: BTreeMap<_, Arc<MemberRegistration>> = BTreeMap::new();
+    let mut group_terminals = BTreeMap::new();
+    let mut chet = None;
     for client in clients.values() {
         client.take_control()?;
         let observed = client.owner_snapshot()?;
+        if matches!(observed.chet, Some(ChetState::Starting | ChetState::Held))
+            && chet.replace(client.clone()).is_some()
+        {
+            return Err(io::Error::other("Chet is registered with multiple holders"));
+        }
+        for terminal in observed.group_terminals.iter().flatten() {
+            let target = terminal.target.clone();
+            if terminal.state == GroupTerminalState::Running {
+                retained
+                    .group_terminals
+                    .push(target.identity(&client.address.owner_id));
+            }
+            let registration = GroupTerminalRegistration {
+                client: client.clone(),
+                target: target.clone(),
+                start: None,
+            };
+            if group_terminals
+                .insert(target.group_id.clone(), registration)
+                .is_some()
+            {
+                return Err(io::Error::other(format!(
+                    "Group {} has a terminal in multiple session owners",
+                    target.group_id
+                )));
+            }
+        }
         for snapshot in &observed.actors {
             let actor = snapshot.actor.clone();
             let key = member_key(&actor);
@@ -136,11 +193,13 @@ pub(super) fn initialize(home: &HomeLayout) -> io::Result<Vec<AgentIdentity>> {
                     actor,
                     start: None,
                     start_pending: false,
+                    waiter: Weak::new(),
                     terminal_exited: AtomicBool::new(terminal_exited(snapshot)),
+                    confirmed_exit: Default::default(),
                 }),
             );
         }
-        retained.extend(
+        retained.agents.extend(
             observed
                 .actors
                 .iter()
@@ -149,7 +208,7 @@ pub(super) fn initialize(home: &HomeLayout) -> io::Result<Vec<AgentIdentity>> {
         );
         // Startup takeover proves resource retention, not that Web has
         // reconnected. Its current-epoch PagesSet supplies that later fact.
-        retained.extend(
+        retained.agents.extend(
             observed
                 .browsers
                 .iter()
@@ -163,6 +222,8 @@ pub(super) fn initialize(home: &HomeLayout) -> io::Result<Vec<AgentIdentity>> {
         home: home.clone(),
         clients: Mutex::new(clients),
         members: Mutex::new(members),
+        chet: Mutex::new(chet),
+        group_terminals: Mutex::new(group_terminals),
         construction: Mutex::new(()),
         revision: AtomicU64::new(0),
         deliveries: Mutex::new(BTreeMap::new()),
@@ -200,6 +261,16 @@ fn retire_unused_factory(controller: &Controller, client: &Arc<Client>) {
         clients.remove(&client.address.owner_id);
         if let Ok(mut members) = controller.members.lock() {
             members.retain(|_, member| !Arc::ptr_eq(&member.client, client));
+        }
+        if let Ok(mut chet) = controller.chet.lock()
+            && chet
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, client))
+        {
+            *chet = None;
+        }
+        if let Ok(mut terminals) = controller.group_terminals.lock() {
+            terminals.retain(|_, terminal| !Arc::ptr_eq(&terminal.client, client));
         }
         controller.changed();
     }
@@ -303,7 +374,7 @@ pub(crate) struct OwnerObservations {
     source: ObservationSource,
     snapshots: Arc<super::projection::Snapshots>,
     exited_terminals: Vec<OwnedTerminalExit>,
-    provider_exits: Vec<AgentIdentity>,
+    provider_exits: Vec<OwnedProviderExit>,
 }
 
 #[derive(Default)]
@@ -358,10 +429,10 @@ impl OwnerObservations {
         &self.exited_terminals
     }
 
-    pub(crate) fn provider_exits(&self, group_id: &str) -> Vec<AgentIdentity> {
+    pub(crate) fn provider_exits(&self, group_id: &str) -> Vec<OwnedProviderExit> {
         self.provider_exits
             .iter()
-            .filter(|exit| exit.group_id == group_id)
+            .filter(|exit| exit.actor.group_id == group_id)
             .cloned()
             .collect()
     }
@@ -370,7 +441,11 @@ impl OwnerObservations {
         self.exited_terminals
             .iter()
             .map(|exit| exit.status.group_id.clone())
-            .chain(self.provider_exits.iter().map(|exit| exit.group_id.clone()))
+            .chain(
+                self.provider_exits
+                    .iter()
+                    .map(|exit| exit.actor.group_id.clone()),
+            )
             .collect()
     }
 }
@@ -386,7 +461,20 @@ pub(super) fn observe_owners_for_maintenance(home: &HomeLayout) -> io::Result<Ow
         ..Default::default()
     };
     for client in clients_for_observation(home)? {
-        let snapshots = client.snapshots();
+        let snapshots = client.owner_snapshot().map(|snapshot| {
+            for terminal in snapshot.group_terminals.into_iter().flatten() {
+                if terminal.state == GroupTerminalState::Exited
+                    && let Ok(Some(held)) =
+                        group_terminal_registration(&controller, &terminal.target.group_id)
+                    && held.target == terminal.target
+                    && Arc::ptr_eq(&held.client, &client)
+                    && let Err(error) = change_group_terminal(&controller, &held, GroupTerminalAction::Stop)
+                {
+                    tracing::debug!(kind = ?error.kind(), "Group terminal exit cleanup remains unconfirmed");
+                }
+            }
+            snapshot.actors
+        });
         match &snapshots {
             Ok(members) => {
                 let starts = controller
@@ -404,43 +492,7 @@ pub(super) fn observe_owners_for_maintenance(home: &HomeLayout) -> io::Result<Ow
                     .iter()
                     .filter(|member| member.observation_error.is_none())
                 {
-                    if terminal_exited(snapshot)
-                        && let Some(entry) = controller
-                            .registration(&snapshot.actor.group_id, &snapshot.actor.actor_id)?
-                        && Arc::ptr_eq(&client, &entry.client)
-                        && !entry.start_pending
-                        && entry.actor == snapshot.actor
-                    {
-                        // The exact terminal cannot run again. A replacement
-                        // has its own registration, even under the same name.
-                        entry.terminal_exited.store(true, Ordering::Release);
-                    }
-                    if snapshot.provider_exited {
-                        observed
-                            .provider_exits
-                            .push(identity(&snapshot.actor, &client.address.owner_id));
-                    }
-                    if let Some(status) =
-                        snapshot.terminal.as_ref().filter(|status| !status.running)
-                    {
-                        if let Some(managed) = &snapshot.managed_status {
-                            // Losing a viewer is not a provider exit. Apply the
-                            // detachment to its original holder outside the Group permit.
-                            if managed.pid.is_some() {
-                                let detach = Mutation::DetachViewer {
-                                    actor: snapshot.actor.clone(),
-                                };
-                                if let Err(error) = wait_viewer_detach(&client, detach) {
-                                    tracing::debug!(%error, "managed terminal detachment remains unconfirmed");
-                                }
-                            }
-                        } else {
-                            observed.exited_terminals.push(OwnedTerminalExit {
-                                status: status.clone(),
-                                actor_created_at: snapshot.actor.actor_created_at.clone(),
-                            });
-                        }
-                    }
+                    observe_exit(&mut observed, &controller, &client, snapshot)?;
                 }
             }
             Err(error) => {
@@ -455,6 +507,74 @@ pub(super) fn observe_owners_for_maintenance(home: &HomeLayout) -> io::Result<Ow
     Ok(observed)
 }
 
+fn observe_exit(
+    observed: &mut OwnerObservations,
+    controller: &Controller,
+    client: &Arc<Client>,
+    snapshot: &ActorSnapshot,
+) -> io::Result<()> {
+    use crate::ops::actor_runtime::OwnerIdentity;
+
+    let stopped = snapshot.terminal.as_ref().filter(|status| !status.running);
+    if stopped.is_none() && !snapshot.provider_exited && !terminal_exited(snapshot) {
+        return Ok(());
+    }
+    let actor = &snapshot.actor;
+    let entry = controller
+        .registration(&actor.group_id, &actor.actor_id)?
+        .filter(|entry| {
+            Arc::ptr_eq(client, &entry.client)
+                && !entry.start_pending
+                && same_member(&entry.actor, actor)
+        });
+    if terminal_exited(snapshot)
+        && let Some(entry) = &entry
+        && entry.actor == *actor
+    {
+        entry.terminal_exited.store(true, Ordering::Release);
+    }
+    // A setup terminal can acquire a managed generation without another Start.
+    // Reconciliation compares the full event ID before sharing a confirmation.
+    let confirmed = entry
+        .filter(|entry| {
+            entry.actor.generation.is_none() || entry.actor.generation == actor.generation
+        })
+        .map(|entry| Arc::clone(&entry.confirmed_exit));
+    if snapshot.provider_exited {
+        observed.provider_exits.push(OwnedProviderExit {
+            actor: identity(actor, &client.address.owner_id),
+            confirmed: confirmed.clone(),
+        });
+    }
+    if let Some(status) = stopped {
+        if let Some(managed) = &snapshot.managed_status {
+            // Detach at the original holder outside the Group permit.
+            if managed.pid.is_some() {
+                let detach = Mutation::DetachViewer {
+                    actor: actor.clone(),
+                };
+                if let Err(error) = wait_viewer_detach(client, detach) {
+                    tracing::debug!(%error, "managed terminal detachment remains unconfirmed");
+                }
+            }
+        } else if !matches!(
+            snapshot.owner.as_ref().map(|owner| &owner.identity),
+            Some(OwnerIdentity::Managed {
+                generation: Some(_)
+            })
+        ) {
+            // A detached viewer can outlive managed_status. Only the provider
+            // reports that generation's exit, even before provider_exited arrives.
+            observed.exited_terminals.push(OwnedTerminalExit {
+                status: status.clone(),
+                actor_created_at: actor.actor_created_at.clone(),
+                confirmed,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn wait_viewer_detach(client: &Client, detach: Mutation) -> io::Result<()> {
     let operation = client.mutate(detach)?;
     let result = client.wait(&operation, Duration::from_secs(5));
@@ -465,6 +585,75 @@ fn wait_viewer_detach(client: &Client, detach: Mutation) -> io::Result<()> {
         client.acknowledge(&operation)?;
     }
     result.map(drop)
+}
+
+/// Choose a holder only on an explicit Launch. The selection survives an
+/// uncertain exchange. A subsequent Launch must first fence the lost stream
+/// and see that the original holder has neither a session nor a pending start.
+pub(super) fn route_chet(
+    home: &HomeLayout,
+    command: serde_json::Value,
+) -> io::Result<serde_json::Value> {
+    let controller = for_home(home)?;
+    let query = super::chet::is_query(&command);
+    let (client, pending, created) = if super::chet::is_launch(&command) {
+        let _permit = super::chet_routing::launch_permit(home)?;
+        let _construction = controller.construction.lock().map_err(poisoned)?;
+        let previous = controller.chet.lock().map_err(poisoned)?.clone();
+        if let Some(previous) = previous {
+            previous.take_control()?;
+            if previous.owner_snapshot()?.chet != Some(ChetState::Empty) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Chet already has a holder",
+                ));
+            }
+        }
+        let (client, created) = current_factory(&controller)?;
+        *controller.chet.lock().map_err(poisoned)? = Some(client.clone());
+        let pending = client.submit_chet(command)?;
+        (client, pending, created)
+    } else {
+        let client = controller.chet.lock().map_err(poisoned)?.clone();
+        let Some(client) = client else {
+            return if super::chet::is_discover(&command) {
+                Ok(serde_json::Value::Null)
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Chet has no holder",
+                ))
+            };
+        };
+        let pending = client.submit_chet(command)?;
+        (client, pending, false)
+    };
+    // The provider may still be starting or waiting for its receipt. This
+    // wait holds neither the construction mutex nor the control stream.
+    let (reply, occupied) = client.receive_chet(pending)?;
+    if created {
+        retire_unused_factories(&controller);
+    } else if !occupied && !query {
+        retire_unused_factory(&controller, &client);
+    }
+    Ok(reply)
+}
+
+pub(super) fn drain_chet(home: &HomeLayout) -> io::Result<()> {
+    // The daemon has closed the same start gate held through launch
+    // admission. No later launch can create or replace this holder.
+    let controller = for_home(home)?;
+    let Some(client) = controller.chet.lock().map_err(poisoned)?.clone() else {
+        return Ok(());
+    };
+    let pending = client.submit_chet(serde_json::json!({
+        "op": super::chet_routing::STOP_ALL_CHET
+    }))?;
+    let (_, occupied) = client.receive_chet(pending)?;
+    if occupied {
+        return Err(io::Error::other("Chet shutdown is unconfirmed"));
+    }
+    Ok(())
 }
 
 pub(super) fn browser_resources(
@@ -762,10 +951,261 @@ fn current_factory(controller: &Controller) -> io::Result<(Arc<Client>, bool)> {
     Ok((client, created_factory))
 }
 
+fn group_terminal_registration(
+    controller: &Controller,
+    group: &str,
+) -> io::Result<Option<GroupTerminalRegistration>> {
+    Ok(controller
+        .group_terminals
+        .lock()
+        .map_err(poisoned)?
+        .get(group)
+        .cloned())
+}
+
+fn remove_group_terminal(
+    controller: &Controller,
+    held: &GroupTerminalRegistration,
+) -> io::Result<()> {
+    let mut terminals = controller.group_terminals.lock().map_err(poisoned)?;
+    if terminals.get(&held.target.group_id).is_some_and(|current| {
+        current.target == held.target && Arc::ptr_eq(&current.client, &held.client)
+    }) {
+        terminals.remove(&held.target.group_id);
+        controller.changed();
+    }
+    Ok(())
+}
+
+fn group_terminal_error(code: &str, message: &str) -> io::Error {
+    io::Error::other(Failure::new(code, message))
+}
+
+fn group_terminal_status(
+    controller: &Controller,
+    held: &GroupTerminalRegistration,
+) -> io::Result<Option<cccc_contracts::group_terminal::GroupTerminalStatus>> {
+    match held
+        .client
+        .group_terminal_read(held.target.clone(), GroupTerminalRead::Status)
+    {
+        Ok(value) => serde_json::from_value(value)
+            .map(Some)
+            .map_err(io::Error::other),
+        Err(error) if super::runtime::failure_code(&error) == Some("group_terminal_closed") => {
+            if let Some(start) = held.start.as_ref() {
+                match held.client.query(start)? {
+                    OperationState::Pending | OperationState::Unknown => {
+                        return Err(group_terminal_error(
+                            "group_terminal_start_pending",
+                            "The original Group terminal start remains unconfirmed.",
+                        ));
+                    }
+                    OperationState::Finished { .. } | OperationState::NotAdmitted => {}
+                }
+            } else {
+                remove_group_terminal(controller, held)?;
+            }
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn read_group_terminal(
+    home: &HomeLayout,
+    group: &str,
+    generation: Option<&str>,
+    read: GroupTerminalRead,
+) -> io::Result<Option<serde_json::Value>> {
+    let controller = for_home(home)?;
+    let Some(held) = group_terminal_registration(&controller, group)? else {
+        return Ok(None);
+    };
+    check_group_terminal_generation(&held, generation)?;
+    if matches!(read, GroupTerminalRead::Status) {
+        return group_terminal_status(&controller, &held)
+            .map(|value| value.map(|status| serde_json::json!(status)));
+    }
+    held.client.group_terminal_read(held.target, read).map(Some)
+}
+
+fn check_group_terminal_generation(
+    held: &GroupTerminalRegistration,
+    generation: Option<&str>,
+) -> io::Result<()> {
+    if generation.is_some_and(|expected| expected != held.target.generation) {
+        return Err(group_terminal_error(
+            "group_terminal_changed",
+            "The Group terminal was reopened.",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn group_terminal_attachment(
+    home: &HomeLayout,
+    group: &str,
+    generation: &str,
+) -> io::Result<(Arc<Client>, GroupTerminalRef)> {
+    let controller = for_home(home)?;
+    let held = group_terminal_registration(&controller, group)?.ok_or_else(|| {
+        group_terminal_error("group_terminal_closed", "The Group terminal is closed.")
+    })?;
+    check_group_terminal_generation(&held, Some(generation))?;
+    Ok((held.client, held.target))
+}
+
+pub(crate) fn group_terminal_groups(home: &HomeLayout) -> io::Result<Vec<String>> {
+    let controller = for_home(home)?;
+    let terminals = controller.group_terminals.lock().map_err(poisoned)?;
+    Ok(terminals.keys().cloned().collect())
+}
+
+pub(crate) fn start_group_terminal(
+    home: &HomeLayout,
+    target: GroupTerminalRef,
+    launch: cccc_runtime::group_terminal::GroupTerminalLaunch,
+) -> io::Result<serde_json::Value> {
+    let controller = for_home(home)?;
+    let construction = controller.construction.lock().map_err(poisoned)?;
+    if let Some(previous) = group_terminal_registration(&controller, &target.group_id)? {
+        let status = group_terminal_status(&controller, &previous)?;
+        acknowledge_group_terminal_start(&controller, &previous)?;
+        if let Some(status) = status {
+            if status.running {
+                return Ok(serde_json::json!(status));
+            }
+            change_group_terminal(&controller, &previous, GroupTerminalAction::Stop)?;
+        } else {
+            remove_group_terminal(&controller, &previous)?;
+        }
+    }
+    let (client, _) = current_factory(&controller)?;
+    let mut pending = None;
+    let admission = client.mutate_tracked(
+        Mutation::GroupTerminal {
+            target: target.clone(),
+            action: GroupTerminalAction::Start { launch },
+        },
+        |operation| {
+            let held = GroupTerminalRegistration {
+                client: client.clone(),
+                target: target.clone(),
+                start: Some(operation.clone()),
+            };
+            controller
+                .group_terminals
+                .lock()
+                .map_err(poisoned)?
+                .insert(target.group_id.clone(), held.clone());
+            pending = Some(held);
+            controller.changed();
+            Ok(())
+        },
+    );
+    if let Err(error) = &admission
+        && super::runtime::failure_code(error).is_some()
+        && let Some(held) = pending.as_ref()
+    {
+        remove_group_terminal(&controller, held)?;
+    }
+    let operation = admission?;
+    drop(construction);
+    let result = client.wait(&operation, Duration::from_secs(60))?;
+    if let Some(held) = controller
+        .group_terminals
+        .lock()
+        .map_err(poisoned)?
+        .get_mut(&target.group_id)
+        .filter(|held| held.start.as_ref() == Some(&operation))
+    {
+        held.start = None;
+    }
+    let _ = client.acknowledge(&operation);
+    retire_unused_factories(&controller);
+    Ok(result)
+}
+
+fn acknowledge_group_terminal_start(
+    controller: &Controller,
+    held: &GroupTerminalRegistration,
+) -> io::Result<()> {
+    if let Some(operation) = held.start.as_ref()
+        && matches!(
+            held.client.query(operation)?,
+            OperationState::Finished { .. }
+        )
+    {
+        held.client.acknowledge(operation)?;
+        if let Some(current) = controller
+            .group_terminals
+            .lock()
+            .map_err(poisoned)?
+            .get_mut(&held.target.group_id)
+            .filter(|current| current.start.as_ref() == Some(operation))
+        {
+            current.start = None;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn perform_group_terminal(
+    home: &HomeLayout,
+    group: &str,
+    generation: Option<&str>,
+    action: GroupTerminalAction,
+) -> io::Result<Option<serde_json::Value>> {
+    let controller = for_home(home)?;
+    let Some(held) = group_terminal_registration(&controller, group)? else {
+        return Ok(None);
+    };
+    check_group_terminal_generation(&held, generation)?;
+    change_group_terminal(&controller, &held, action).map(Some)
+}
+
+fn change_group_terminal(
+    controller: &Controller,
+    held: &GroupTerminalRegistration,
+    action: GroupTerminalAction,
+) -> io::Result<serde_json::Value> {
+    let stopping = matches!(action, GroupTerminalAction::Stop);
+    let operation = held.client.mutate(Mutation::GroupTerminal {
+        target: held.target.clone(),
+        action,
+    })?;
+    let result = held.client.wait(&operation, Duration::from_secs(60));
+    if result
+        .as_ref()
+        .err()
+        .is_none_or(|error| super::runtime::failure_code(error).is_some())
+    {
+        let _ = held.client.acknowledge(&operation);
+    }
+    if stopping && result.is_ok() {
+        acknowledge_group_terminal_start(controller, held)?;
+        remove_group_terminal(controller, held)?;
+        retire_unused_factory(controller, &held.client);
+    }
+    result
+}
+
 pub(super) fn start(
     home: &HomeLayout,
     actor: ActorRef,
     launch: PreparedLaunch,
+) -> io::Result<ActorSnapshot> {
+    start_with_wait(home, actor, launch, |client, operation| {
+        client.wait(operation, Duration::from_secs(60))
+    })
+}
+
+fn start_with_wait(
+    home: &HomeLayout,
+    actor: ActorRef,
+    launch: PreparedLaunch,
+    wait: impl FnOnce(&Client, &OperationId) -> io::Result<serde_json::Value>,
 ) -> io::Result<ActorSnapshot> {
     let controller = for_home(home)?;
     let _construction = controller.construction.lock().map_err(poisoned)?;
@@ -789,13 +1229,19 @@ pub(super) fn start(
     // this factory non-default and retire it as empty. Only admission is under
     // this lock; provider initialization still waits outside it.
     let mut tracked = None;
+    let waiter = Arc::new(StartWaiter::default());
     let admission = client.mutate_tracked(
         Mutation::Start {
             actor: actor.clone(),
             launch: Box::new(launch),
         },
         |operation| {
-            tracked = Some(controller.remember_start(&client, &actor, operation)?);
+            tracked = Some(controller.remember_start(
+                &client,
+                &actor,
+                operation,
+                Arc::downgrade(&waiter),
+            )?);
             Ok(())
         },
     );
@@ -807,7 +1253,7 @@ pub(super) fn start(
     }
     let operation = admission?;
     drop(_construction);
-    let result = client.wait(&operation, Duration::from_secs(60));
+    let result = wait(&client, &operation);
     if let Some(registration) = &tracked {
         if let Ok(value) = &result {
             let snapshot: ActorSnapshot =
@@ -819,6 +1265,7 @@ pub(super) fn start(
         } else {
             // An execution error can leave an occupied reservation. Resolve
             // what the original owner can prove without replaying the Start.
+            drop(waiter);
             let _ = settle_start(&controller, registration);
         }
     }
@@ -852,7 +1299,11 @@ fn replace_start(
         .get(&key)
         .is_some_and(|current| Arc::ptr_eq(current, previous))
     {
-        if let Some(actor) = actor {
+        let stopped = previous
+            .waiter
+            .upgrade()
+            .is_some_and(|w| w.stopped.load(Ordering::Acquire));
+        if let Some(actor) = actor.filter(|_| !stopped) {
             members.insert(
                 key,
                 Arc::new(MemberRegistration {
@@ -860,7 +1311,9 @@ fn replace_start(
                     actor,
                     start: previous.start.clone(),
                     start_pending: false,
+                    waiter: Weak::new(),
                     terminal_exited: AtomicBool::new(false),
+                    confirmed_exit: Default::default(),
                 }),
             );
         } else {
@@ -875,10 +1328,20 @@ fn resolve_start(controller: &Controller, actor: &ActorRef) -> io::Result<()> {
     if let Some(registration) = controller.registration(&actor.group_id, &actor.actor_id)?
         && registration.start_pending
     {
+        if registration.waiter.upgrade().is_some() {
+            return Err(unresolved_start());
+        }
         registration.client.take_control()?;
         settle_start(controller, &registration)?;
     }
     Ok(())
+}
+
+fn unresolved_start() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "previous member start is unconfirmed",
+    )
 }
 
 fn settle_start(controller: &Controller, registration: &Arc<MemberRegistration>) -> io::Result<()> {
@@ -886,12 +1349,11 @@ fn settle_start(controller: &Controller, registration: &Arc<MemberRegistration>)
         return Ok(());
     };
     let client = &registration.client;
-    let unresolved = || {
-        io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "previous member start is unconfirmed",
-        )
-    };
+    // Acknowledging a finished operation removes the result from the owner.
+    // Recovery can take over only when the original caller has left.
+    if registration.waiter.upgrade().is_some() {
+        return Err(unresolved_start());
+    }
     let (resolved, finished) = match client.query(operation)? {
         OperationState::NotAdmitted => (None, false),
         OperationState::Finished { .. } => {
@@ -905,10 +1367,10 @@ fn settle_start(controller: &Controller, registration: &Arc<MemberRegistration>)
                     (Some(snapshot.actor), true)
                 }
                 None => (None, true),
-                _ => return Err(unresolved()),
+                _ => return Err(unresolved_start()),
             }
         }
-        OperationState::Pending | OperationState::Unknown => return Err(unresolved()),
+        OperationState::Pending | OperationState::Unknown => return Err(unresolved_start()),
     };
     let released = resolved.is_none();
     replace_start(controller, registration, resolved)?;
@@ -1103,6 +1565,23 @@ pub(super) fn perform(actor: &ActorRef, mutation: Mutation) -> io::Result<serde_
     result
 }
 
+fn pty_snapshot_matches(
+    snapshot: &ActorSnapshot,
+    actor_created_at: &str,
+    expected: &cccc_runtime::SessionStatus,
+) -> bool {
+    expected.running
+        && snapshot.actor.group_id == expected.group_id
+        && snapshot.actor.actor_id == expected.actor_id
+        && snapshot.actor.actor_created_at == actor_created_at
+        && snapshot.actor.generation.as_deref() == Some(expected.started_at.as_str())
+        && snapshot.terminal.as_ref().is_some_and(|terminal| {
+            terminal.running
+                && terminal.pid == expected.pid
+                && terminal.started_at == expected.started_at
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn submit(
     home: &HomeLayout,
@@ -1113,6 +1592,7 @@ pub(super) fn submit(
     cancelled: &std::sync::atomic::AtomicBool,
     started: &std::sync::atomic::AtomicBool,
     target: Option<&OwnedTarget>,
+    expected_pty: Option<&cccc_runtime::SessionStatus>,
 ) -> io::Result<serde_json::Value> {
     let controller = for_home(home)?;
     let (client, snapshot) = match target {
@@ -1132,6 +1612,15 @@ pub(super) fn submit(
         None => observe_member(clients_for_observation(home)?, &group.group_id, &actor.id)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "member has no owner"))?,
     };
+    if let Some(expected) = expected_pty
+        && !pty_snapshot_matches(&snapshot, &actor.created_at, expected)
+    {
+        return Ok(serde_json::json!({
+            "backend": "pty",
+            "outcome": "not_written",
+            "reason": cccc_runtime::PtyHandoffReason::SessionChanged.to_string(),
+        }));
+    }
     let source = OperationSource {
         actor: snapshot.actor.clone(),
         event_ids: events.iter().map(|event| event.id.clone()).collect(),
@@ -1185,7 +1674,13 @@ pub(super) fn submit(
                 if snapshot
                     .terminal
                     .as_ref()
-                    .is_some_and(|terminal| terminal.running && terminal.startup_input_pending)
+                    // Managed viewers report a zero-input result through their
+                    // own submission, including its durable acknowledgement.
+                    .is_some_and(|terminal| {
+                        terminal.launch.is_some()
+                            && terminal.running
+                            && terminal.startup_input_pending
+                    })
                 {
                     return Ok(
                         serde_json::json!({"backend":"pty","outcome":"not_written","reason":"waiting for terminal startup input"}),
@@ -1525,15 +2020,7 @@ fn finish_clients(
     request_id: String,
     held: &mut BTreeSet<super::remote::MemberKey>,
 ) -> io::Result<ShutdownReport> {
-    let mut report = ShutdownReport {
-        v: 1,
-        daemon_pid: std::process::id(),
-        request_id,
-        mode,
-        confirmed_stopped: Vec::new(),
-        retained: Vec::new(),
-        unconfirmed: Vec::new(),
-    };
+    let mut report = ShutdownReport::new(std::process::id(), request_id, mode);
     // Allow up to one owner's StopAll cleanup window for these checks together.
     // The ordinary stop and query paths keep their existing waits.
     let retirement_deadline = Instant::now() + Duration::from_secs(10);
@@ -1576,6 +2063,18 @@ fn finish_clients(
                             }
                             super::browser::BrowserResourceState::Exited => {}
                             _ => report.unconfirmed.extend(browser.identities()),
+                        }
+                    }
+                    for terminal in observed.group_terminals.into_iter().flatten() {
+                        let identity = terminal.target.identity(&client.address.owner_id);
+                        match terminal.state {
+                            GroupTerminalState::Running => {
+                                report.retained_group_terminals.push(identity)
+                            }
+                            GroupTerminalState::Exited => {}
+                            GroupTerminalState::Starting | GroupTerminalState::Unconfirmed => {
+                                report.unconfirmed_group_terminals.push(identity);
+                            }
                         }
                     }
                 }
@@ -1630,10 +2129,47 @@ fn finish_clients(
                                     "browser resources remain unconfirmed; the owner retains their handles",
                                 ));
                             }
+                            if client.address.contract >= 3
+                                && result
+                                    .get("chet_stopped")
+                                    .and_then(serde_json::Value::as_bool)
+                                    != Some(true)
+                            {
+                                return Err(io::Error::other("Chet shutdown is unconfirmed"));
+                            }
+                            if client.address.contract >= 2 {
+                                let terminals: super::group_terminals::StoppedGroupTerminals =
+                                    serde_json::from_value(
+                                        result.get("group_terminals").cloned().ok_or_else(
+                                            || {
+                                                io::Error::other(
+                                                    "missing Group terminal stop result",
+                                                )
+                                            },
+                                        )?,
+                                    )
+                                    .map_err(io::Error::other)?;
+                                report.stopped_group_terminals.extend(
+                                    terminals
+                                        .stopped
+                                        .iter()
+                                        .map(|target| target.identity(&client.address.owner_id)),
+                                );
+                                report.unconfirmed_group_terminals.extend(
+                                    terminals
+                                        .unconfirmed
+                                        .iter()
+                                        .map(|target| target.identity(&client.address.owner_id)),
+                                );
+                            }
                             if let Err(error) = client.acknowledge(&operation) {
                                 tracing::debug!(pid = client.address.pid, kind = ?error.kind(), "stopped owner result acknowledgement is pending");
                             }
                             if unconfirmed.is_empty()
+                                && !report
+                                    .unconfirmed_group_terminals
+                                    .iter()
+                                    .any(|target| target.owner_id == client.address.owner_id)
                                 && let Err(error) = client.retire()
                             {
                                 tracing::warn!(pid = client.address.pid, kind = ?error.kind(), "members stopped; empty owner retirement is pending");
@@ -1696,7 +2232,10 @@ fn record_unconfirmed_stop(
         return Err(error);
     };
     // An empty result cannot describe a failed stop of a login-only browser.
-    if (before.actors.is_empty() && before.browsers.is_empty())
+    if matches!(before.chet, Some(ChetState::Starting | ChetState::Held))
+        || (before.actors.is_empty()
+            && before.browsers.is_empty()
+            && before.group_terminals.as_ref().is_none_or(Vec::is_empty))
         || before.browsers.iter().any(|browser| {
             browser.resource.state != super::browser::BrowserResourceState::Exited
                 && browser.identities().next().is_none()
@@ -1705,6 +2244,9 @@ fn record_unconfirmed_stop(
         return Err(error);
     }
     report.unconfirmed.extend(observed_members(&before, client));
+    report
+        .unconfirmed_group_terminals
+        .extend(observed_group_terminals(&before, client));
     Ok(())
 }
 
@@ -1722,7 +2264,21 @@ fn record_retired_owner(
         report
             .confirmed_stopped
             .extend(observed_members(&before, client));
+        report
+            .stopped_group_terminals
+            .extend(observed_group_terminals(&before, client));
     }
+}
+
+fn observed_group_terminals<'a>(
+    snapshot: &'a OwnerSnapshot,
+    client: &'a Client,
+) -> impl Iterator<Item = super::GroupTerminalIdentity> + 'a {
+    snapshot
+        .group_terminals
+        .iter()
+        .flatten()
+        .map(|terminal| terminal.target.identity(&client.address.owner_id))
 }
 
 fn observed_members<'a>(
@@ -1985,6 +2541,202 @@ mod tests {
     }
 
     #[test]
+    fn a_setup_exit_and_a_later_managed_exit_share_only_the_registration() {
+        use crate::ops::actor_runtime::{OwnerIdentity, OwnerState, RegisteredOwner};
+
+        let temp = tempfile::tempdir().expect("fixture directory");
+        let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
+        home.initialize().expect("initialize");
+        let _home = cccc_core::fs::try_exclusive_lock(&home.daemon_dir().join("ccccd.lock"))
+            .expect("lock")
+            .expect("fixture home exclusive");
+        initialize(&home).expect("controller");
+        let controller = for_home(&home).expect("fixture controller");
+        let client = Arc::new(Client::disconnected(super::super::transport::Address {
+            owner_id: "owner".into(),
+            instance: "fixture".into(),
+            contract: super::super::protocol::CONTRACT,
+            pid: std::process::id(),
+            socket: temp.path().join("unused.sock"),
+        }));
+        let mut owner: OwnerSnapshot =
+            serde_json::from_str(include_str!("fixtures/contract1/snapshot.json"))
+                .expect("snapshot");
+        let mut snapshot = owner.actors.remove(0);
+        let generation = snapshot
+            .actor
+            .generation
+            .take()
+            .expect("managed generation");
+        snapshot.owner = Some(RegisteredOwner {
+            identity: OwnerIdentity::Managed { generation: None },
+            state: OwnerState::Holding,
+        });
+        snapshot.managed_status = None;
+        let terminal = snapshot.terminal.as_mut().expect("terminal");
+        terminal.running = false;
+        terminal.exit_code = Some(0);
+        let operation = OperationId {
+            instance: client.address.instance.clone(),
+            epoch: 1,
+            sequence: 1,
+        };
+        let observe = |snapshot: &ActorSnapshot| {
+            let mut observed = OwnerObservations::default();
+            observe_exit(&mut observed, &controller, &client, snapshot).expect("observe");
+            observed
+        };
+        let pending = controller
+            .remember_start(&client, &snapshot.actor, &operation, Weak::new())
+            .expect("pending setup");
+        assert!(observe(&snapshot).exited_terminals[0].confirmed.is_none());
+        replace_start(&controller, &pending, Some(snapshot.actor.clone())).expect("register setup");
+        let setup = observe(&snapshot);
+        let slot = setup.exited_terminals[0]
+            .confirmed
+            .as_ref()
+            .expect("registered setup");
+        assert!(setup.provider_exits.is_empty());
+
+        // A detached viewer can remain after the managed status disappears,
+        // including the interval before the reader confirms a provider exit.
+        snapshot.actor.generation = Some(generation.clone());
+        let viewer = snapshot.terminal.as_mut().expect("viewer");
+        viewer.started_at = "2026-11-19T01:04:00Z".into();
+        viewer.exit_code = Some(1);
+        snapshot.owner.as_mut().expect("owner").identity = OwnerIdentity::Managed {
+            generation: Some(generation),
+        };
+        assert!(observe(&snapshot).exit_group_ids().is_empty());
+        snapshot.provider_exited = true;
+        let exited = observe(&snapshot);
+        assert!(exited.exited_terminals.is_empty());
+        assert_eq!(exited.provider_exits.len(), 1);
+        assert!(Arc::ptr_eq(
+            slot,
+            exited.provider_exits[0]
+                .confirmed
+                .as_ref()
+                .expect("provider")
+        ));
+        snapshot.actor.actor_created_at.push_str("-replacement");
+        assert!(observe(&snapshot).provider_exits[0].confirmed.is_none());
+        controller
+            .confirm_stop(&pending)
+            .expect("release registration");
+        finish(&home, ShutdownMode::Stop, "fixture-shutdown".into()).expect("clean fixture owner");
+    }
+
+    #[test]
+    fn maintenance_leaves_a_completed_start_to_the_waiting_caller() {
+        let temp = tempfile::tempdir().expect("fixture directory");
+        let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
+        home.initialize().expect("initialize");
+        let _home = cccc_core::fs::try_exclusive_lock(&home.daemon_dir().join("ccccd.lock"))
+            .expect("lock")
+            .expect("fixture home exclusive");
+        initialize(&home).expect("controller");
+        let controller = for_home(&home).expect("fixture controller");
+        enum Reply {
+            Read,
+            Lost,
+            Invalid,
+        }
+        for (index, stop, reply) in [
+            (0, false, Reply::Read),
+            (1, true, Reply::Read),
+            (2, true, Reply::Lost),
+            (3, true, Reply::Invalid),
+        ] {
+            let actor = ActorRef {
+                group_id: format!("g_waiting_{index}"),
+                actor_id: "peer".into(),
+                actor_created_at: "created".into(),
+                generation: None,
+            };
+            let route = || {
+                controller
+                    .registration(&actor.group_id, &actor.actor_id)
+                    .expect("route")
+            };
+            let mut observed = None;
+            let result = start_with_wait(
+                &home,
+                actor.clone(),
+                test_pty(temp.path(), &actor),
+                |client, id| {
+                    let finished = client.wait(id, Duration::from_secs(10))?;
+                    let live: ActorSnapshot =
+                        serde_json::from_value(finished).expect("finished Start");
+                    let pending = route().expect("pending registration");
+                    assert_eq!(pending.pending_start(), Some(id));
+                    observe_owners_for_maintenance(&home)?;
+                    assert!(route().is_some_and(|r| Arc::ptr_eq(&r, &pending)));
+                    assert_eq!(
+                        resolve_start(&controller, &actor)
+                            .expect_err("the original caller is waiting")
+                            .kind(),
+                        io::ErrorKind::WouldBlock
+                    );
+                    if stop {
+                        perform(
+                            &live.actor,
+                            Mutation::Stop {
+                                actor: live.actor.clone(),
+                            },
+                        )?;
+                        assert!(route().is_some_and(|r| Arc::ptr_eq(&r, &pending)));
+                        assert!(snapshot(&actor.group_id, &actor.actor_id)?.is_none());
+                    }
+                    observed = Some((pending.client.clone(), id.clone()));
+                    match reply {
+                        Reply::Read => client.wait(id, Duration::from_secs(1)),
+                        Reply::Lost => Err(io::Error::other("fixture lost Start reply")),
+                        Reply::Invalid => Ok(serde_json::json!({})),
+                    }
+                },
+            );
+            let (client, id) = observed.expect("observed Start");
+            match reply {
+                Reply::Read => {
+                    result.expect("the original caller receives its reply");
+                }
+                Reply::Lost => assert!(
+                    matches!(result, Err(ref error) if error.to_string() == "fixture lost Start reply")
+                ),
+                Reply::Invalid => {
+                    // Decoding a malformed result exits before the caller can settle it.
+                    assert!(result.is_err());
+                    assert!(route().is_some_and(|entry| entry.pending_start() == Some(&id)));
+                    assert!(matches!(
+                        client.query(&id).expect("unread result"),
+                        OperationState::Finished { result: Ok(_) }
+                    ));
+                    observe_owners_for_maintenance(&home).expect("recover abandoned Start");
+                }
+            }
+            assert_eq!(
+                client.query(&id).expect("receipt after settlement"),
+                OperationState::Unknown
+            );
+            if stop {
+                assert!(route().is_none());
+            } else {
+                let registered = route().expect("registered member");
+                assert!(!registered.start_pending && registered.actor.generation.is_some());
+                perform(
+                    &registered.actor,
+                    Mutation::Stop {
+                        actor: registered.actor.clone(),
+                    },
+                )
+                .expect("stop fixture");
+            }
+        }
+        finish(&home, ShutdownMode::Stop, "fixture-shutdown".into()).expect("clean fixture owner");
+    }
+
+    #[test]
     fn uncertain_start_is_released_only_by_fenced_non_admission_or_retained_registration() {
         let temp = tempfile::tempdir().expect("fixture directory");
         let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
@@ -2012,7 +2764,7 @@ mod tests {
         };
 
         let blocked = client.mutate_tracked(mutation(), |operation| {
-            controller.remember_start(&client, &actor, operation)?;
+            controller.remember_start(&client, &actor, operation, Weak::new())?;
             Err(io::Error::new(
                 io::ErrorKind::Interrupted,
                 "fixture before writing the frame",
@@ -2027,7 +2779,7 @@ mod tests {
 
         let first = client
             .mutate_tracked(mutation(), |operation| {
-                controller.remember_start(&client, &actor, operation)?;
+                controller.remember_start(&client, &actor, operation, Weak::new())?;
                 Ok(())
             })
             .expect("admit Start");
@@ -2335,11 +3087,11 @@ mod tests {
         );
         first.retire().expect("retire empty owner");
         let first_path = Paths::new(&home, &first.address.owner_id).expect("resolve owner paths");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while first_path.address.exists() {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        // Discovery still treats a locked owner as live after it removes its address.
+        assert!(
+            first.confirm_retirement(Instant::now() + Duration::from_secs(5)),
+            "the first fixture owner must finish retiring before discovery"
+        );
         initialize(&home).expect("initialize fixture state");
         let controller = for_home(&home).expect("registered home controller");
         controller
@@ -2618,16 +3370,11 @@ mod tests {
                 },
                 reattached: false,
             }],
+            group_terminals: None,
+            chet: None,
         };
-        let mut report = ShutdownReport {
-            v: 1,
-            daemon_pid: std::process::id(),
-            request_id: "request".into(),
-            mode: ShutdownMode::Stop,
-            confirmed_stopped: Vec::new(),
-            retained: Vec::new(),
-            unconfirmed: Vec::new(),
-        };
+        let mut report =
+            ShutdownReport::new(std::process::id(), "request".into(), ShutdownMode::Stop);
         record_retired_owner(&mut report, &client, Ok(before));
         assert_eq!(
             report.confirmed_stopped,

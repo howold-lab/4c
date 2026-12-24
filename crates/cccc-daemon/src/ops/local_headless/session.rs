@@ -5,13 +5,6 @@ use std::io;
 use std::sync::atomic::Ordering;
 use tracing::Instrument;
 
-/// Hermes forwarded a terminal Ctrl+C even when the terminal stopped 7 ms
-/// later; this fixed pause leaves margin without reading the screen.
-const HERMES_TERMINAL_INTERRUPT_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
-/// A terminal that stopped reading, or input already holding it, gets no
-/// longer than this to take the Ctrl+C; stop then closes it anyway.
-const HERMES_TERMINAL_INTERRUPT_WRITE: std::time::Duration = std::time::Duration::from_millis(500);
-
 impl Session {
     pub(super) fn running(&self) -> bool {
         if self.stopped.load(Ordering::Acquire) {
@@ -23,14 +16,13 @@ impl Session {
     }
 
     pub(super) fn stop(&self) -> io::Result<bool> {
+        self.stop_with_terminal_interrupt(true)
+    }
+
+    fn stop_with_terminal_interrupt(&self, interrupt_terminal: bool) -> io::Result<bool> {
         let _guard = self.stop_lock.lock().map_err(|_| super::poisoned())?;
         if self.stopped.load(Ordering::Acquire) {
             return Ok(false);
-        }
-        // Grok's viewer can start a replacement leader when its leader goes away.
-        if self.managed.runtime() == ActorRuntime::Grok && self.has_terminal.load(Ordering::Acquire)
-        {
-            self.stop_grok_viewer()?;
         }
         let acp_interrupt = block_on_managed(
             self.managed
@@ -48,7 +40,8 @@ impl Session {
         if let Some(acp) = acp_interrupt.as_str() {
             interrupt.insert("acp".into(), acp.into());
         }
-        if self.managed.runtime() == ActorRuntime::Hermes
+        if interrupt_terminal
+            && self.managed.runtime() == ActorRuntime::Hermes
             && self.has_terminal.load(Ordering::Acquire)
         {
             // A turn typed in Hermes's terminal belongs to the terminal, not to
@@ -59,20 +52,9 @@ impl Session {
             // time, so a stuck terminal cannot hold up the stop.
             let written =
                 cccc_runtime::status(&self.group_id, &self.actor_id).is_ok_and(|viewer| {
-                    viewer.running
-                        && cccc_runtime::write_to_session_within(
-                            &viewer,
-                            b"\x03",
-                            HERMES_TERMINAL_INTERRUPT_WRITE,
-                        )
-                        .unwrap_or(false)
+                    super::super::hermes_runtime::request_terminal_interrupt(&viewer)
                 });
-            let terminal = if written {
-                std::thread::sleep(HERMES_TERMINAL_INTERRUPT_GRACE);
-                "requested"
-            } else {
-                "unconfirmed"
-            };
+            let terminal = if written { "requested" } else { "unconfirmed" };
             interrupt.insert("terminal".into(), terminal.into());
         }
         if self.has_terminal.load(Ordering::Acquire) {
@@ -91,38 +73,10 @@ impl Session {
         Ok(true)
     }
 
-    fn stop_grok_viewer(&self) -> io::Result<()> {
-        match cccc_runtime::status(&self.group_id, &self.actor_id) {
-            Ok(viewer) => {
-                // Keep the registration if this terminal cannot be stopped.
-                let stopped = cccc_runtime::stop_if_started_at(
-                    &self.group_id,
-                    &self.actor_id,
-                    &viewer.started_at,
-                )
-                .map_err(io::Error::other)?;
-                if stopped.is_none()
-                    && !matches!(
-                        cccc_runtime::status(&self.group_id, &self.actor_id),
-                        Err(cccc_runtime::RuntimeError::NotFound(..)),
-                    )
-                {
-                    return Err(io::Error::other(
-                        "could not confirm Grok's terminal stopped",
-                    ));
-                }
-            }
-            Err(cccc_runtime::RuntimeError::NotFound(..)) => {}
-            Err(error) => return Err(io::Error::other(error)),
-        }
-        self.record_viewer_detached();
-        Ok(())
-    }
-
     pub(super) fn stop_after_process_exit(&self) -> bool {
         // A dead observer is not proof that the provider job stopped. Use the
         // same confirmed stop path as actor_stop and retain ownership on error.
-        match self.stop() {
+        match self.stop_with_terminal_interrupt(!self.managed.uses_hermes_gateway()) {
             Ok(first) => first,
             Err(error) => {
                 self.set_status("error", None);
@@ -135,6 +89,23 @@ impl Session {
                 false
             }
         }
+    }
+
+    /// A turn typed in the shared Hermes terminal occupies the session
+    /// without belonging to a CCCC task. Keep the underlying task state
+    /// intact so completion or a new Gateway snapshot restores it.
+    pub(super) fn observed_status(&self) -> Option<super::HeadlessStatus> {
+        let mut state = self.status.lock().ok()?.clone();
+        if state.status == "idle"
+            && let Some((active, observed_at)) = self.managed.hermes_execution()
+        {
+            if active {
+                state.status = "working".into();
+            }
+            // Both timestamps are produced by utc_now, with fixed precision.
+            state.updated_at = state.updated_at.max(observed_at);
+        }
+        Some(state)
     }
 
     pub(super) fn set_status(&self, status: &str, task_id: Option<String>) {
@@ -202,6 +173,41 @@ impl Session {
         detached
     }
 
+    pub(super) fn open_viewer(&self) -> io::Result<cccc_runtime::SessionStatus> {
+        let viewer = self
+            .viewer
+            .lock()
+            .map_err(|_| super::poisoned())?
+            .clone()
+            .ok_or_else(|| io::Error::other("managed viewer launch configuration is missing"))?;
+        let history = super::super::actor_runtime::terminal_history::config(
+            &self.home,
+            &self.group_id,
+            &self.actor_id,
+        )?;
+        let start = if self.managed.runtime() == ActorRuntime::Codex
+            && block_on_managed(self.managed.hold_codex_viewer())
+        {
+            cccc_runtime::start_held_codex_viewer
+        } else {
+            cccc_runtime::start_with_history
+        };
+        start(
+            cccc_runtime::LaunchSpec {
+                group_id: self.group_id.clone(),
+                actor_id: self.actor_id.clone(),
+                runner: cccc_contracts::RunnerKind::Pty,
+                command: viewer.command,
+                cwd: viewer.cwd,
+                env: viewer.env,
+                cols: 120,
+                rows: 40,
+            },
+            history,
+        )
+        .map_err(io::Error::other)
+    }
+
     pub(super) fn reattach_viewer(&self) -> io::Result<()> {
         self.delivery_viewer().map(drop)
     }
@@ -224,31 +230,7 @@ impl Session {
         {
             return Ok(Some(status));
         }
-        let viewer = self
-            .viewer
-            .lock()
-            .map_err(|_| super::poisoned())?
-            .clone()
-            .ok_or_else(|| io::Error::other("managed viewer launch configuration is missing"))?;
-        let history = super::super::actor_runtime::terminal_history::config(
-            &self.home,
-            &self.group_id,
-            &self.actor_id,
-        )?;
-        let status = cccc_runtime::start_with_history(
-            cccc_runtime::LaunchSpec {
-                group_id: self.group_id.clone(),
-                actor_id: self.actor_id.clone(),
-                runner: cccc_contracts::RunnerKind::Pty,
-                command: viewer.command,
-                cwd: viewer.cwd,
-                env: viewer.env,
-                cols: 120,
-                rows: 40,
-            },
-            history,
-        )
-        .map_err(io::Error::other)?;
+        let status = self.open_viewer()?;
         self.attach_terminal(status.pid);
         output::emit(
             self,

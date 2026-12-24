@@ -99,6 +99,33 @@ describe("external ASR settings", () => {
     expect(button("probe").disabled).toBe(false);
     expect(mocks.probe).not.toHaveBeenCalled();
   });
+  it("offers Bailian's 16 kHz models, and only Fun-ASR Realtime in Singapore", async () => {
+    const options = async () => {
+      const trigger = host.querySelector<HTMLElement>(
+        '[aria-label="assistants.externalAsr.model"]',
+      )!;
+      await act(async () => trigger.click());
+      const values = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map(
+        (option) => option.textContent,
+      );
+      await act(async () => trigger.click());
+      return values;
+    };
+    await render();
+    expect(await options()).toEqual([
+      "Fun-ASR Realtime",
+      "Fun-ASR Realtime 2026-02-28",
+      "Paraformer Realtime v2",
+    ]);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      result: { providers: [{ ...config("bailian", true), region: "singapore" }] },
+    });
+    await render();
+    expect(await options()).toEqual(["Fun-ASR Realtime"]);
+  });
   it("clears secrets explicitly and disables probes when unconfigured", async () => {
     await render();
     mocks.save.mockResolvedValue({ ok: true, result: config("bailian") });

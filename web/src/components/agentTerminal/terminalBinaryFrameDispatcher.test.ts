@@ -8,6 +8,7 @@ import {
   TERMINAL_FRAME_ATTACH,
   TERMINAL_FRAME_INPUT_ACK,
   TERMINAL_FRAME_RESIZE,
+  TERMINAL_FRAME_WRITABLE,
 } from "../../utils/terminalConnection";
 
 function frame(opcode: number, payload: string | Uint8Array): ArrayBuffer {
@@ -25,12 +26,39 @@ function handlers(): TerminalBinaryFrameHandlers {
     onAttach: vi.fn(),
     onInputError: vi.fn(),
     onWritable: vi.fn(),
+    onCollaboration: vi.fn(),
     onLegacyOutput: vi.fn(),
     onSize: vi.fn(),
   };
 }
 
 describe("terminal binary frame dispatcher", () => {
+  it("passes a Group terminal's collaboration state with the writability check", () => {
+    const target = handlers();
+    const collaboration = { rev: 3, invited: { kind: "chet" } };
+    dispatchTerminalBinaryFrame(
+      frame(TERMINAL_FRAME_WRITABLE, JSON.stringify({ terminal_writable: true, collaboration })),
+      target,
+    );
+    expect(target.onWritable).toHaveBeenCalledWith(true);
+    expect(target.onCollaboration).toHaveBeenCalledWith(collaboration);
+
+    const plain = handlers();
+    dispatchTerminalBinaryFrame(
+      frame(TERMINAL_FRAME_WRITABLE, JSON.stringify({ terminal_writable: false })),
+      plain,
+    );
+    dispatchTerminalBinaryFrame(
+      frame(
+        TERMINAL_FRAME_WRITABLE,
+        JSON.stringify({ terminal_writable: true, collaboration: [] }),
+      ),
+      plain,
+    );
+    expect(plain.onWritable).toHaveBeenCalledTimes(2);
+    expect(plain.onCollaboration).not.toHaveBeenCalled();
+  });
+
   it("decodes attach metadata and input errors", () => {
     const target = handlers();
     dispatchTerminalBinaryFrame(frame(TERMINAL_FRAME_ATTACH, '{"replay_cursor":42}'), target);

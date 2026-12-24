@@ -507,6 +507,35 @@ describe("reply message API helper", () => {
     vi.unstubAllGlobals();
   });
 
+  it("sends a shared quote without reply defaults for JSON and attachments", async () => {
+    vi.stubGlobal("window", { location: { search: "" } });
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(JSON.stringify({ ok: true, result: {} })));
+    for (const files of [undefined, [new File(["body"], "file.txt")]]) {
+      await sendMessage("g1", "reply", [], files, "send", "id", [], undefined, {
+        eventId: "parent",
+        text: "quoted",
+      });
+      const [url, init] = fetchMock.mock.lastCall!;
+      expect(String(url)).toContain(files ? "/groups/g1/send_upload" : "/groups/g1/send");
+      if (files) {
+        const form = init?.body as FormData;
+        expect(form.get("to_json")).toBe("[]");
+        expect(form.get("reply_to")).toBe("parent");
+        expect(form.get("quote_text")).toBe("quoted");
+        expect(form.get("files")).toBeTruthy();
+      } else {
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+          to: [],
+          reply_to: "parent",
+          quote_text: "quoted",
+          message_mode: "send",
+        });
+      }
+    }
+  });
+
   it("persists the quoted message snapshot with the reply", async () => {
     vi.stubGlobal("window", { location: { search: "" } });
     const fetchMock = vi

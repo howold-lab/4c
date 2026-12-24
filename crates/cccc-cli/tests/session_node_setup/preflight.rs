@@ -5,6 +5,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn existing_incompatible_daemon_is_not_replaced_or_followed_by_native_setup() {
+    let _daemon_test_lock = crate::DAEMON_TEST_LOCK.lock().await;
     for (relay, runtime, protocol, expected) in [
         (false, "codex", 0, "does not support device"),
         (true, "codex", 1, "does not support relay"),

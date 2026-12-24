@@ -177,7 +177,8 @@ export default defineConfig({
             { text: 'CCCS v1', link: '/standards/CCCS_V1' },
             { text: 'Daemon IPC v1', link: '/standards/CCCC_DAEMON_IPC_V1' },
             { text: 'Context Ops v1', link: '/standards/CCCC_CONTEXT_OPS_V1' },
-            { text: 'Connect v1', link: '/standards/CCCC_CONNECT_V1' }
+            { text: 'Connect v1', link: '/standards/CCCC_CONNECT_V1' },
+            { text: 'Shared Group v1 (draft)', link: '/standards/CCCC_SHARED_GROUP_V1' }
           ]
         }
       ],

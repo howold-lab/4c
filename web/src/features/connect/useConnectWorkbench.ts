@@ -235,6 +235,7 @@ export function useConnectWorkbench(
   return {
     groupConnections: enabled ? groupConnections : null,
     accountLabel: enabled ? accountLabel : null,
+    accountOrigin: enabled ? snapshot?.account_origin || null : null,
     failed,
     available: Boolean(directory),
     activeAccountId: directory?.account_id || null,

@@ -15,7 +15,7 @@ import {
   getBarActors,
   getGroupRuntimeKey,
 } from "./groupActorStatusModel";
-import { limitRead, useGroupBarsBeat, useInView } from "./groupBarsRefresh";
+import { limitRead, useGroupActivity, useGroupBarsBeat, useInView } from "./groupBarsRefresh";
 
 const moduleActorsCache = new Map<string, { actors: Actor[]; timestamp: number }>();
 const CACHE_TTL_MS = 10_000;
@@ -63,6 +63,9 @@ export function GroupActorStatusBars({ groupId, className }: GroupActorStatusBar
     !isSelected && !!gid && inView && anyRunning,
   );
   const lastTick = useRef(tick);
+  // A member starting or finishing work reads the list again at once, even between beats.
+  const activity = useGroupActivity(gid, !isSelected && inView);
+  const lastActivity = useRef(activity);
 
   useEffect(() => {
     if (isSelected || !gid) return;
@@ -70,8 +73,9 @@ export function GroupActorStatusBars({ groupId, className }: GroupActorStatusBar
     // A runtime change (a member started or stopped) or a refresh makes the cached list stale.
     const runtimeChanged = lastRuntimeKey.current !== runtimeKey;
     lastRuntimeKey.current = runtimeKey;
-    const refreshDue = lastTick.current !== tick;
+    const refreshDue = lastTick.current !== tick || lastActivity.current !== activity;
     lastTick.current = tick;
+    lastActivity.current = activity;
     const memoryCache = moduleActorsCache.get(gid);
     const now = Date.now();
     if (
@@ -104,7 +108,7 @@ export function GroupActorStatusBars({ groupId, className }: GroupActorStatusBar
     return () => {
       cancelled = true;
     };
-  }, [gid, isSelected, runtimeKey, tick]);
+  }, [activity, gid, isSelected, runtimeKey, tick]);
 
   if (actors.length === 0) return <div ref={barsRef} aria-hidden="true" />;
 

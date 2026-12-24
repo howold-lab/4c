@@ -1,0 +1,30 @@
+name: Retry jobs without a runner
+
+on:
+  workflow_run:
+    workflows: [CI, Shared workspace, Nightly, Release CCCC]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    # Pull request runs may come from a fork; their authors can rerun them.
+    if: >-
+      github.event.workflow_run.event != 'pull_request' &&
+      (github.event.workflow_run.conclusion == 'failure' ||
+       github.event.workflow_run.conclusion == 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rerun jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/retry_unassigned_jobs.py

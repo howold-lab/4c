@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { ModalFrame } from "../../components/modals/ModalFrame";
 import { AcpRuntimeMode } from "../../components/modals/AcpRuntimeMode";
 import { ActorWorkingDirectory } from "../../components/modals/ActorWorkingDirectory";
 import { RuntimeSelector } from "../../components/modals/RuntimeSelector";
-import { SettingsNotice } from "../../components/modals/settings/SettingsKit";
+import { OpenCodeManagedModelHint } from "../../components/modals/RuntimeProfileControls";
 import {
   commandOverrideForRuntime,
   runtimeCommandHint,
@@ -17,7 +15,6 @@ import {
 import { SelectCombobox } from "../../components/SelectCombobox";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
-import { useModalA11y } from "../../hooks/useModalA11y";
 import * as api from "../../services/api";
 import { isDeviceSessionSource } from "../localSessions/remoteSessionPolicy";
 import type { ApiResponse } from "../../services/api/base";
@@ -41,11 +38,8 @@ import { actorGenerationIdentity } from "../../utils/actorIdentity";
 import { actorProfileIdentityKey } from "../../utils/actorProfiles";
 import { runtimeDetectionKey } from "../../utils/runtimeDetection";
 import { commandChangesWithMode, initialRuntimeMode } from "../../utils/runtimeModes";
-import {
-  joinRuntimeSentences,
-  runtimeSwitchErrorMessage,
-  runtimeSwitchStartError,
-} from "./runtimeSwitchOutcome";
+import { secretsDeletedBySwitch } from "./switchedAwaySecrets";
+import { runtimeSwitchErrorMessage, runtimeSwitchStartError } from "./runtimeSwitchOutcome";
 import { refreshRuntimeSwitchGroup } from "./runtimeSwitchState";
 
 const MANAGED_RUNTIMES = SUPPORTED_RUNTIMES.filter((runtime) => !isWebModelRuntime(runtime));
@@ -55,14 +49,12 @@ export function RuntimeSwitchControls({
   groupId,
   actor,
   targetKind,
-  isDark,
   dirty,
   disabled,
   runtimes,
   profiles,
   profilesBusy,
   onRequestProfiles,
-  onSaveCurrentProfile,
   onOutcomeUnknown,
   onSwitched,
   onWebSetupReady,
@@ -73,14 +65,12 @@ export function RuntimeSwitchControls({
   groupId: string;
   actor: Actor;
   targetKind: "native" | "managed" | "web";
-  isDark: boolean;
   dirty: boolean;
   disabled: boolean;
   runtimes: RuntimeInfo[];
   profiles: ActorProfile[];
   profilesBusy: boolean;
   onRequestProfiles?: () => Promise<void> | void;
-  onSaveCurrentProfile?: () => Promise<boolean>;
   onOutcomeUnknown?: () => void;
   onSwitched?: () => void;
   onWebSetupReady?: (runtime: string) => void;
@@ -105,20 +95,12 @@ export function RuntimeSwitchControls({
   const [directoryBusy, setDirectoryBusy] = useState(false);
   const [configMode, setConfigMode] = useState<"custom" | "profile">("custom");
   const [profileKey, setProfileKey] = useState("");
-  const [confirming, setConfirming] = useState(false);
-  const [confirmedSession, setConfirmedSession] = useState<{
-    request: api.ActorRuntimeSwitchRequest;
-    actor: Actor;
-    label: string;
-    directory: string;
-  } | null>(null);
-  const [noStart, setNoStart] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [profileBusy, setProfileBusy] = useState(false);
-  const [profileSaveFailed, setProfileSaveFailed] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [blocked, setBlocked] = useState(false);
+  // The switch waiting for a yes, with the secrets it deletes (undefined: could not be read).
+  const [asking, setAsking] = useState<{ target: string; keys?: string[] } | null>(null);
   const [result, setResult] = useState<api.ActorRuntimeSwitchResult | null>(null);
   const runtimeDetectionStatus = useGroupStore((state) => state.runtimeDetectionStatus);
 
@@ -215,12 +197,6 @@ export function RuntimeSwitchControls({
     (profile) => actorProfileIdentityKey(profile) === profileKey,
   );
   const nativeAccessPaused = Boolean(actor.external_session_id) && actor.enabled === false;
-  const linkedProfile = profiles.find(
-    (profile) =>
-      profile.id === actor.profile_id &&
-      (profile.scope || "global") === (actor.profile_scope || "global") &&
-      (profile.owner_id || "") === (actor.profile_owner || ""),
-  );
   const generation = actorGenerationIdentity(actor);
   const expectedUpdatedAt = actor.updated_at;
   const runtimeInfo = runtimes.find((item) => item.name === runtime);
@@ -254,7 +230,7 @@ export function RuntimeSwitchControls({
               profile_scope: selectedProfile.scope || "global",
               profile_owner: selectedProfile.owner_id || undefined,
               expected_profile_revision: selectedProfile.revision,
-              start: !(noStart || nativeAccessPaused),
+              start: !nativeAccessPaused,
             }
           : undefined
         : runtime && runtimeReady
@@ -274,7 +250,7 @@ export function RuntimeSwitchControls({
                   ? { default_scope_key: defaultScopeKey }
                   : {}),
               },
-              start: !(noStart || nativeAccessPaused),
+              start: !nativeAccessPaused,
             }
           : undefined;
 
@@ -287,11 +263,22 @@ export function RuntimeSwitchControls({
           target,
         }
       : undefined;
-  const submit = async () => {
-    const args = targetKind === "native" ? confirmedSession?.request : request;
+  const requestKey = JSON.stringify(request);
+  const confirming = !busy && asking?.target === requestKey ? asking : null;
+  const submit = async (confirmed = false) => {
+    const args = request;
     if (!args || busy || blocked) return;
     setBusy(true);
     setError("");
+    if (!confirmed) {
+      const keys = await secretsDeletedBySwitch(groupId, actor, args.target);
+      if (!keys || keys.length) {
+        setAsking({ target: requestKey, keys });
+        setBusy(false);
+        return;
+      }
+    }
+    setAsking(null);
     let setupRuntime = "";
     try {
       const response = await api.switchActorRuntime(groupId, actor.id, args);
@@ -341,8 +328,6 @@ export function RuntimeSwitchControls({
         setMessage(t("runtimeSwitch.refreshFailed"));
       }
       setBusy(false);
-      setConfirming(false);
-      setConfirmedSession(null);
     }
   };
 
@@ -443,26 +428,22 @@ export function RuntimeSwitchControls({
                     placeholder={commandHint}
                     disabled={disabled || busy || Boolean(result)}
                   />
+                  {runtime === "kilo" ? <OpenCodeManagedModelHint runtime={runtime} /> : null}
                 </label>
               ) : null}
             </div>
           )}
           {targetKind === "managed" ? (
-            <>
-              <p className="text-xs leading-5 text-[var(--color-text-muted)]">
-                {t("runtimeSwitch.newSecrets")}
-              </p>
-              <ActorWorkingDirectory
-                groupId={groupId}
-                scopes={scopes}
-                activeScopeKey={activeScopeKey}
-                value={defaultScopeKey}
-                onChange={setDefaultScopeKey}
-                onBusyChange={setDirectoryBusy}
-                disabled={disabled || busy || Boolean(result)}
-                hint={t("workingDirectoryEditHint")}
-              />
-            </>
+            <ActorWorkingDirectory
+              groupId={groupId}
+              scopes={scopes}
+              activeScopeKey={activeScopeKey}
+              value={defaultScopeKey}
+              onChange={setDefaultScopeKey}
+              onBusyChange={setDirectoryBusy}
+              disabled={disabled || busy || Boolean(result)}
+              hint={t("workingDirectoryEditHint")}
+            />
           ) : null}
         </div>
       )}
@@ -497,6 +478,27 @@ export function RuntimeSwitchControls({
             <p>{t("runtimeSwitch.webConnectionRequired")}</p>
           ) : null}
         </div>
+      ) : confirming ? (
+        <div role="alert" className="space-y-3">
+          <p className="break-words text-xs text-[var(--color-text-primary)]">
+            {confirming.keys
+              ? t("runtimeSwitch.deletesSecrets", { keys: confirming.keys.join(", ") })
+              : t("runtimeSwitch.mayDeleteSecrets")}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={disabled || dirty || directoryBusy || scopeUnavailable || blocked}
+              onClick={() => void submit(true)}
+            >
+              {t("runtimeSwitch.deleteAndSwitch")}
+            </Button>
+            <Button type="button" variant="outline" onClick={() => setAsking(null)}>
+              {t("common:cancel")}
+            </Button>
+          </div>
+        </div>
       ) : (
         <Button
           type="button"
@@ -508,241 +510,12 @@ export function RuntimeSwitchControls({
               setError(t("runtimeSwitch.dirty"));
               return;
             }
-            if (targetKind === "native" && selectedSource && request) {
-              setConfirmedSession({
-                request,
-                actor,
-                label: selectedSource.label,
-                directory: selectedSource.directory,
-              });
-            }
-            setConfirming(true);
+            void submit();
           }}
         >
-          {t("runtimeSwitch.switch")}
+          {t(busy ? "runtimeSwitch.switching" : "runtimeSwitch.switch")}
         </Button>
       )}
-      {confirming
-        ? createPortal(
-            <RuntimeSwitchConfirm
-              isDark={isDark}
-              actor={confirmedSession?.actor ?? actor}
-              targetLabel={
-                targetKind === "native"
-                  ? confirmedSession?.label || ""
-                  : configMode === "profile"
-                    ? selectedProfile?.name?.trim() || selectedProfile?.id || runtime
-                    : runtime
-              }
-              targetDirectory={
-                targetKind === "native"
-                  ? confirmedSession?.directory
-                  : targetKind === "managed"
-                    ? scopes.find(
-                        (scope) => scope.scope_key === (defaultScopeKey || activeScopeKey),
-                      )?.url
-                    : undefined
-              }
-              targetKind={targetKind}
-              noStart={noStart || nativeAccessPaused}
-              startLocked={nativeAccessPaused}
-              onNoStart={setNoStart}
-              busy={busy || profileBusy}
-              confirmDisabled={profileSaveFailed}
-              message={message}
-              onCancel={() => {
-                setConfirming(false);
-                setConfirmedSession(null);
-                setProfileSaveFailed(false);
-                setMessage("");
-              }}
-              onConfirm={() => void submit()}
-              onSaveProfile={
-                onSaveCurrentProfile && !actor.profile_id
-                  ? async () => {
-                      setProfileBusy(true);
-                      try {
-                        const saved = await onSaveCurrentProfile();
-                        setProfileSaveFailed(!saved);
-                        setMessage(
-                          t(
-                            saved
-                              ? "runtimeSwitch.profileSaved"
-                              : "runtimeSwitch.profileSaveFailed",
-                          ),
-                        );
-                      } catch {
-                        setProfileSaveFailed(true);
-                        setMessage(t("runtimeSwitch.profileSaveFailed"));
-                      } finally {
-                        setProfileBusy(false);
-                      }
-                    }
-                  : undefined
-              }
-              linkedProfileName={linkedProfile?.name || actor.profile_id}
-            />,
-            document.body,
-          )
-        : null}
     </div>
-  );
-}
-
-export function RuntimeSwitchConfirm({
-  isDark,
-  actor,
-  targetLabel,
-  targetDirectory,
-  targetKind,
-  noStart,
-  onNoStart,
-  busy,
-  message,
-  onCancel,
-  onConfirm,
-  onSaveProfile,
-  profileToCustom = false,
-  keepCustomSecrets = false,
-  secretKeys = [],
-  confirmDisabled = false,
-  linkedProfileName,
-  startLocked = false,
-}: {
-  isDark: boolean;
-  actor: Actor;
-  targetLabel: string;
-  targetDirectory?: string;
-  targetKind: "native" | "managed" | "web";
-  noStart: boolean;
-  onNoStart: (value: boolean) => void;
-  busy: boolean;
-  message: string;
-  onCancel: () => void;
-  onConfirm: () => void;
-  onSaveProfile?: () => Promise<void>;
-  profileToCustom?: boolean;
-  keepCustomSecrets?: boolean;
-  secretKeys?: string[];
-  confirmDisabled?: boolean;
-  linkedProfileName?: string;
-  startLocked?: boolean;
-}) {
-  const { t } = useTranslation("actors");
-  const { modalRef } = useModalA11y(true, () => {
-    if (!busy) onCancel();
-  });
-  const leavingNative = Boolean(actor.external_session_id);
-  const leavingWeb = !leavingNative && isWebModelRuntime(actor.runtime);
-  return (
-    <ModalFrame
-      isDark={isDark}
-      onClose={onCancel}
-      closeDisabled={busy}
-      modalRef={modalRef}
-      titleId="runtime-switch-confirm-title"
-      title={t("runtimeSwitch.confirmTitle")}
-      closeAriaLabel={t("common:close")}
-      panelClassName="w-full sm:max-w-xl sm:max-h-[80dvh]"
-      surface="solid"
-      footerActions={
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {!leavingNative &&
-          !leavingWeb &&
-          (targetKind === "native" || targetKind === "web") &&
-          onSaveProfile ? (
-            <Button
-              type="button"
-              variant="outline"
-              className="mr-auto"
-              disabled={busy}
-              onClick={() => void onSaveProfile()}
-            >
-              {t("runtimeSwitch.saveProfile")}
-            </Button>
-          ) : null}
-          <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
-            {t("common:cancel")}
-          </Button>
-          <Button type="button" disabled={busy || confirmDisabled} onClick={onConfirm}>
-            {t(busy ? "runtimeSwitch.switching" : "runtimeSwitch.confirm")}
-          </Button>
-        </div>
-      }
-    >
-      <div className="min-h-0 space-y-3 overflow-auto p-4 text-sm sm:p-5">
-        <p>{t("runtimeSwitch.preserve")}</p>
-        <p className="rounded-xl border border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)] px-3 py-2">
-          {t("runtimeSwitch.transition", {
-            from: `${t(leavingNative ? "runtimeSwitch.native" : leavingWeb ? "runtimeSwitch.web" : "runtimeSwitch.managed")} · ${actor.runtime}`,
-            to: `${t(targetKind === "native" ? "runtimeSwitch.native" : targetKind === "web" ? "runtimeSwitch.web" : "runtimeSwitch.managed")} · ${targetLabel}`,
-          })}
-          {targetDirectory ? (
-            <span className="mt-1 block break-all text-xs text-[var(--color-text-secondary)]">
-              {t("workingDirectory")}: {targetDirectory}
-            </span>
-          ) : null}
-        </p>
-        <SettingsNotice tone="warning" className="break-words">
-          {joinRuntimeSentences([
-            t(
-              leavingNative
-                ? "runtimeSwitch.oldNative"
-                : leavingWeb
-                  ? "runtimeSwitch.oldWeb"
-                  : "runtimeSwitch.oldManaged",
-            ),
-            !leavingNative && targetKind === "native" && actor.profile_id
-              ? t("runtimeSwitch.unlinkProfile", { name: linkedProfileName || actor.profile_id })
-              : "",
-            !leavingNative && targetKind === "native" && !actor.profile_id
-              ? t(leavingWeb ? "runtimeSwitch.clearWebConfig" : "runtimeSwitch.clearCustomManaged")
-              : "",
-            !leavingNative && !leavingWeb && targetKind === "native" && !actor.profile_id
-              ? t("runtimeSwitch.profileHint")
-              : "",
-            !leavingNative && !leavingWeb && targetKind === "web" && !actor.profile_id
-              ? t("runtimeSwitch.managedToWeb")
-              : "",
-            !leavingNative && !leavingWeb && targetKind === "web" && actor.profile_id
-              ? t("runtimeSwitch.managedProfileToWeb")
-              : "",
-            !leavingNative && !leavingWeb && targetKind === "web" && !actor.profile_id
-              ? t("runtimeSwitch.profileHint")
-              : "",
-            profileToCustom ? t("runtimeSwitch.clearDormantSecrets") : "",
-            keepCustomSecrets ? t("runtimeSwitch.keepSecrets") : "",
-            keepCustomSecrets && secretKeys.length
-              ? t("runtimeSwitch.secretKeys", { keys: secretKeys.join(", ") })
-              : "",
-          ])}
-        </SettingsNotice>
-        {actor.enabled === false && (leavingNative || targetKind === "native") ? (
-          <p className="text-xs text-[var(--color-text-secondary)]">
-            {t(
-              targetKind !== "native"
-                ? "runtimeSwitch.pausedNativeToManaged"
-                : "runtimeSwitch.pausedNativeTarget",
-            )}
-          </p>
-        ) : null}
-        {targetKind !== "native" ? (
-          <label className="flex items-start gap-2 text-xs">
-            <input
-              type="checkbox"
-              checked={noStart}
-              onChange={(event) => onNoStart(event.target.checked)}
-              disabled={busy || startLocked}
-            />
-            {t(targetKind === "web" ? "runtimeSwitch.noStartWeb" : "runtimeSwitch.noStart")}
-          </label>
-        ) : null}
-        {message ? (
-          <p role="status" className="text-xs">
-            {message}
-          </p>
-        ) : null}
-      </div>
-    </ModalFrame>
   );
 }

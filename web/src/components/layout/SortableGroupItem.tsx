@@ -20,6 +20,10 @@ import { GroupStatusIndicator } from "./GroupStatusIndicator";
 import { GroupItemMenuTrigger } from "./GroupItemMenuTrigger";
 import { GroupPendingIndicator } from "../../features/pendingReplies/PendingIndicator";
 import { usePendingGroupLabel } from "../../features/pendingReplies/usePendingGroupLabel";
+import { useVoiceCallMarks } from "../../features/codexVoice/useVoiceCallTargetMarks";
+import { VoiceCallTargetBadge } from "../../features/codexVoice/voiceCallMark";
+import { SharedGroupBadge } from "../../features/sharedGroups/SharedGroupBadge";
+import { useSharedGroupLabel } from "../../features/sharedGroups/useSharedGroupLabel";
 
 interface SortableGroupItemProps {
   group: GroupMeta;
@@ -102,7 +106,16 @@ export function SortableGroupItem({
   const { t } = useTranslation("layout");
   const status = getGroupStatusFromSource(group);
   const groupTitle = group.title || gid;
-  const rowTitle = formatSidebarGroupTooltip(groupTitle, t(GROUP_STATUS_LABEL_KEYS[status.key]));
+  const inVoiceCall = useVoiceCallMarks(gid);
+  const inVoiceCallLabel = inVoiceCall ? t("chat:voiceCall.inCall") : "";
+  const { sharedLabel, readOnlyLabel } = useSharedGroupLabel(group);
+  const rowTitle = [
+    formatSidebarGroupTooltip(groupTitle, t(GROUP_STATUS_LABEL_KEYS[status.key])),
+    sharedLabel,
+    inVoiceCallLabel,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const setItemActivatorRef = useCallback(
     (node: HTMLElement | null) => {
       setActivatorNodeRef(node);
@@ -150,7 +163,7 @@ export function SortableGroupItem({
           onMouseEnter={onWarm}
           onFocus={onWarm}
           title={rowTitle}
-          aria-label={collapsedLabel}
+          aria-label={[collapsedLabel, sharedLabel, inVoiceCallLabel].filter(Boolean).join(" · ")}
         >
           <span
             data-sidebar-group-name=""
@@ -163,6 +176,14 @@ export function SortableGroupItem({
           >
             {initial}
           </span>
+          {inVoiceCall && (
+            <VoiceCallTargetBadge
+              small
+              label={inVoiceCallLabel}
+              className="absolute bottom-0.5 right-0.5"
+            />
+          )}
+          <SharedGroupBadge label={sharedLabel} readOnlyLabel={readOnlyLabel} collapsed />
           <GroupPendingIndicator groupId={gid} collapsed />
         </button>
         {menu.menu}
@@ -223,7 +244,7 @@ export function SortableGroupItem({
           <div className="flex min-w-0 flex-1 items-start gap-2" data-group-row-main>
             <GroupStatusIndicator status={status} />
             <span className="flex min-w-0 flex-1 flex-col py-0.5">
-              <span className="flex w-full min-w-0 items-baseline gap-2">
+              <span className="flex w-full min-w-0 items-baseline gap-1.5">
                 <span
                   data-sidebar-group-name=""
                   className={classNames(
@@ -240,6 +261,8 @@ export function SortableGroupItem({
                 >
                   {groupTitle}
                 </span>
+                <SharedGroupBadge label={sharedLabel} readOnlyLabel={readOnlyLabel} />
+                {inVoiceCall && <VoiceCallTargetBadge label={inVoiceCallLabel} />}
                 {isArchived ? null : <GroupLatestAge groupId={gid} />}
               </span>
               {isArchived ? null : <GroupLatestLine groupId={gid} />}

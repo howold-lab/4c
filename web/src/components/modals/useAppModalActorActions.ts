@@ -16,33 +16,42 @@ import { sameAvatarBadge } from "../../utils/actorAvatarBadge";
 import { actorProfileIdentityKey, actorProfileMatchesRef } from "../../utils/actorProfiles";
 import { actorGenerationIdentity } from "../../utils/actorIdentity";
 import { formatDaemonError } from "../../utils/daemonErrorText";
+import { RESUME_REFUSED_CODE } from "../../utils/resumeRefusal";
 import {
   joinRuntimeSentences,
   runtimeSwitchErrorMessage,
   runtimeSwitchStartError,
+  savedButRefusedText,
 } from "../../features/runtimeSwitch/runtimeSwitchOutcome";
 import {
   openWebSetup,
   refreshRuntimeSwitchGroup,
 } from "../../features/runtimeSwitch/runtimeSwitchState";
 import { normalizeCapabilityIdList, parseCapabilityIdInput } from "../../utils/capabilityAutoload";
-import { parseHelpMarkdown, updateActorHelpNote } from "../../utils/helpMarkdown";
+import {
+  hasSectionBreak,
+  parseHelpMarkdown,
+  trimBlock,
+  updateActorHelpNote,
+} from "../../utils/helpMarkdown";
 import { parsePrivateEnvSetText } from "../../utils/privateEnvInput";
 import { runtimeDetectionKey } from "../../utils/runtimeDetection";
 import { canonicalGrokBotUrl, isGrokBotUrl } from "../../utils/webModelTargetDraft";
 import type { CreatedNativeActorNavigation } from "../../hooks/useAppTabState";
 import type { EditActorSavePayload, SaveActorProfileResult } from "./ActorConfigModal";
-import { resolveNewActorId } from "./actorCreateModel";
+import { resolveNewActorId, suggestActorId } from "./actorCreateModel";
 import {
   applyActorSecretSaveChanges,
   type ActorSecretSaveChanges,
 } from "./actorSecretManagerModel";
 import { commandOverrideForRuntime, formatRuntimeCommand } from "./runtimeProfileControlsModel";
 import { revealRuntimeConfirmation } from "../../hooks/runtimeConfirmation";
+import { isCurrentWorkAreaPosition, readWorkAreaPosition } from "../../hooks/workAreaPosition";
 import { noticeRuntimeSessionReplaced } from "../../hooks/runtimeSessionReplacedNotice";
 
 export function useAppModalActorActions(args: {
   selectedGroupId: string;
+  memberHandle?: string;
   actors: Actor[];
   runtimes: RuntimeInfo[];
   runtimeDetectionStatus: "idle" | "loading" | "ready" | "error";
@@ -78,6 +87,7 @@ export function useAppModalActorActions(args: {
 }) {
   const {
     selectedGroupId,
+    memberHandle,
     actors,
     runtimes,
     runtimeDetectionStatus,
@@ -177,7 +187,7 @@ export function useAppModalActorActions(args: {
         const parsed = parseHelpMarkdown(helpContent);
         const note = String(parsed.actorNotes[aid] || "");
         if (seq !== editActorNotesSeqRef.current) return;
-        editActorNotesBaselineRef.current = note.trim();
+        editActorNotesBaselineRef.current = trimBlock(note);
         setEditActorNotes(note);
       } catch {
         if (seq === editActorNotesSeqRef.current) {
@@ -198,7 +208,6 @@ export function useAppModalActorActions(args: {
     async (groupId: string, actorId: string, note: string, actorOrder?: string[]) => {
       const gid = String(groupId || "").trim();
       const aid = String(actorId || "").trim();
-      const nextNote = String(note || "").trim();
       if (!gid || !aid) return { ok: false as const, error: "missing actor or group" };
 
       const promptsResp = await api.fetchGroupPrompts(gid);
@@ -210,7 +219,7 @@ export function useAppModalActorActions(args: {
       }
 
       const currentHelpContent = String(promptsResp.result?.help?.content || "");
-      const nextHelpContent = updateActorHelpNote(currentHelpContent, aid, nextNote, actorOrder);
+      const nextHelpContent = updateActorHelpNote(currentHelpContent, aid, note, actorOrder);
       const helpResp = await api.updateGroupPrompt(gid, "help", nextHelpContent, {
         editorMode: "structured",
         changedBlocks: [`actor:${aid}`],
@@ -302,8 +311,8 @@ export function useAppModalActorActions(args: {
     const currentCapabilityAutoload = normalizeCapabilityIdList(
       (savedActor as { capability_autoload?: unknown[] })?.capability_autoload,
     );
-    const currentActorNotes = String(editActorNotesBaselineRef.current || "").trim();
-    const nextActorNotes = String(editActorNotes || "").trim();
+    const currentActorNotes = editActorNotesBaselineRef.current;
+    const nextActorNotes = trimBlock(editActorNotes);
     const nextRuntime = String(
       mode === "profile" ? selectedProfile?.runtime || currentRuntime : editActorRuntime || "codex",
     ).trim();
@@ -343,14 +352,11 @@ export function useAppModalActorActions(args: {
         profileScope: String(savedActor.profile_scope || "global").trim() || "global",
         profileOwner: String(savedActor.profile_owner || "").trim(),
       });
-    const currentBackgroundSession = Boolean(savedActor.background_session);
-    const nextBackgroundSession =
-      nextRuntime === "claude" && typeof payload.backgroundSession === "boolean"
-        ? payload.backgroundSession
-        : undefined;
-    const backgroundSessionChanged =
-      nextBackgroundSession !== undefined && nextBackgroundSession !== currentBackgroundSession;
     const actorNotesChanged = nextActorNotes !== currentActorNotes;
+    // Checked before any confirmation or write, so a rejected note changes nothing.
+    if (actorNotesChanged && hasSectionBreak(nextActorNotes)) {
+      throw new Error(t("actorNotesSectionBreak"));
+    }
     const hasActorMutation =
       convertToCustom ||
       runtimeChanged ||
@@ -359,8 +365,7 @@ export function useAppModalActorActions(args: {
       titleChanged ||
       autoloadChanged ||
       scopeChanged ||
-      profileChanged ||
-      backgroundSessionChanged;
+      profileChanged;
 
     if (
       !options.restart &&
@@ -394,7 +399,7 @@ export function useAppModalActorActions(args: {
     }
 
     const targetGroupId = selectedGroupId;
-    const expectedTab = useUIStore.getState().activeTab;
+    const origin = readWorkAreaPosition();
     const visit = ++editActorVisitRef.current;
     const isCurrentEdit = () =>
       editActorVisitRef.current === visit &&
@@ -523,7 +528,6 @@ export function useAppModalActorActions(args: {
             profileAction: "convert_to_custom",
             capabilityAutoload: nextCapabilityAutoload,
             ...(scopeChanged ? { defaultScopeKey: nextDefaultScopeKey } : {}),
-            ...(backgroundSessionChanged ? { backgroundSession: nextBackgroundSession } : {}),
           },
         );
         if (!convertResp.ok) {
@@ -544,12 +548,7 @@ export function useAppModalActorActions(args: {
       }
 
       if (mode === "profile") {
-        const needProfilePatch =
-          profileChanged ||
-          titleChanged ||
-          autoloadChanged ||
-          scopeChanged ||
-          backgroundSessionChanged;
+        const needProfilePatch = profileChanged || titleChanged || autoloadChanged || scopeChanged;
         if (needProfilePatch) {
           const profileResp = await api.updateActor(
             targetGroupId,
@@ -563,7 +562,6 @@ export function useAppModalActorActions(args: {
               profileOwner: String(selectedProfile?.owner_id || "").trim() || undefined,
               capabilityAutoload: nextCapabilityAutoload,
               ...(scopeChanged ? { defaultScopeKey: nextDefaultScopeKey } : {}),
-              ...(backgroundSessionChanged ? { backgroundSession: nextBackgroundSession } : {}),
             },
           );
           if (!profileResp.ok) {
@@ -588,17 +586,13 @@ export function useAppModalActorActions(args: {
         const snapshotTitle = String(actorSnapshot.title || "").trim();
         const snapshotScopeChanged =
           nextDefaultScopeKey !== (actorSnapshot.default_scope_key || "");
-        const snapshotBackgroundSessionChanged =
-          nextBackgroundSession !== undefined &&
-          nextBackgroundSession !== Boolean(actorSnapshot.background_session);
         const needCustomPatch =
           nextRuntime !== snapshotRuntime ||
           nextRuntimeMode !== (actorSnapshot.runtime_mode || "default") ||
           nextCommand !== snapshotCommand ||
           nextTitle !== snapshotTitle ||
           snapshotScopeChanged ||
-          autoloadChanged ||
-          snapshotBackgroundSessionChanged;
+          autoloadChanged;
         if (needCustomPatch) {
           const customResp = await api.updateActor(
             targetGroupId,
@@ -609,9 +603,6 @@ export function useAppModalActorActions(args: {
             {
               capabilityAutoload: nextCapabilityAutoload,
               ...(snapshotScopeChanged ? { defaultScopeKey: nextDefaultScopeKey } : {}),
-              ...(snapshotBackgroundSessionChanged
-                ? { backgroundSession: nextBackgroundSession }
-                : {}),
               ...(supportsAcpMode(nextRuntime) || actorSnapshot.runtime_mode === "acp"
                 ? { runtimeMode: nextRuntimeMode }
                 : {}),
@@ -673,7 +664,16 @@ export function useAppModalActorActions(args: {
             ? await api.startActor(targetGroupId, actorId)
             : await api.restartActor(targetGroupId, actorId);
         if (!restartResp.ok) {
-          throw new Error(formatDaemonError(restartResp.error));
+          const reason = formatDaemonError(restartResp.error);
+          // The settings are saved; only the start was refused, for a command
+          // the user changes in this editor or a change the saved conversation
+          // cannot take.
+          throw new Error(
+            restartResp.error.code === "kilo_terminal_options" ||
+              restartResp.error.code === RESUME_REFUSED_CODE
+              ? savedButRefusedText(restartResp.error, reason, t)
+              : reason,
+          );
         }
         confirmationResult = restartResp.result;
         noticeRuntimeSessionReplaced(String(editingActor.title || actorId), restartResp.result);
@@ -702,7 +702,7 @@ export function useAppModalActorActions(args: {
       const awaitingConfirmation = revealRuntimeConfirmation(
         targetGroupId,
         actorId,
-        expectedTab,
+        origin,
         confirmationResult,
         { noticePrefix: restartNotice },
       );
@@ -728,6 +728,9 @@ export function useAppModalActorActions(args: {
   const handleSaveEditActorBasics = async () => {
     if (!selectedGroupId || !editingActor) return;
     if (editActorNotesError) throw new Error(t("actorNotesLoadFailed"));
+    const notes = trimBlock(editActorNotes);
+    const notesChanged = notes !== editActorNotesBaselineRef.current;
+    if (notesChanged && hasSectionBreak(notes)) throw new Error(t("actorNotesSectionBreak"));
     const groupId = selectedGroupId;
     const actorId = editingActor.id;
     const visit = ++editActorVisitRef.current;
@@ -744,8 +747,7 @@ export function useAppModalActorActions(args: {
             api.actorWithAvatar(groupId, { ...response.result.actor, role: editingActor.role }),
           );
       }
-      const notes = editActorNotes.trim();
-      if (notes !== editActorNotesBaselineRef.current.trim()) {
+      if (notesChanged) {
         const response = await persistActorNotes(
           groupId,
           actorId,
@@ -946,12 +948,11 @@ export function useAppModalActorActions(args: {
             ? "grok-web"
             : "chatgpt-web"
         : newActorRuntime;
-    const existing = new Set(actors.map((a) => String(a.id || "")));
-    for (let i = 1; i <= 999; i++) {
-      const candidate = `${prefix}-${i}`;
-      if (!existing.has(candidate)) return candidate;
-    }
-    return `${prefix}-${Date.now()}`;
+    return suggestActorId(
+      prefix,
+      actors.map((actor) => actor.id),
+      memberHandle,
+    );
   })();
 
   const canAddActor = (() => {
@@ -1001,10 +1002,10 @@ export function useAppModalActorActions(args: {
   ): Promise<boolean> => {
     if (!selectedGroupId) return false;
     const creationGroupId = selectedGroupId;
-    const creationActiveTab = useUIStore.getState().activeTab;
+    const origin = readWorkAreaPosition();
     const actorId = resolveNewActorId(newActorId, suggestedActorId);
     const secretsText = String(newActorSecretsSetText || "");
-    const actorNotes = String(newActorNotes || "").trim();
+    const actorNotes = trimBlock(newActorNotes);
     const selectedProfile =
       actorProfiles.find(
         (item) => actorProfileIdentityKey(item) === String(newActorProfileId || "").trim(),
@@ -1013,6 +1014,11 @@ export function useAppModalActorActions(args: {
 
     if (newActorUseProfile && !selectedProfile) {
       setAddActorError(t("selectProfileFirst"));
+      return false;
+    }
+    // Before the Actor is created, so a rejected note leaves no half-made member.
+    if (hasSectionBreak(actorNotes)) {
+      setAddActorError(t("actorNotesSectionBreak"));
       return false;
     }
 
@@ -1102,12 +1108,12 @@ export function useAppModalActorActions(args: {
       if (
         (createdRuntime === "chatgpt_dots" || createdRuntime === "grok_web_model") &&
         useGroupStore.getState().selectedGroupId === creationGroupId &&
-        useUIStore.getState().activeTab === creationActiveTab
+        isCurrentWorkAreaPosition(origin)
       ) {
         onNativeActorCreated?.({
           groupId: creationGroupId,
           actorId: createdActorId,
-          activeTab: creationActiveTab,
+          origin,
           runtime: createdRuntime,
         });
       }

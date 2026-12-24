@@ -15,10 +15,13 @@ import {
 import { ModalFrame } from "./ModalFrame";
 import { ActorConfigTabs } from "./ActorConfigTabs";
 import { LocalSessionsPicker } from "../../features/localSessions/LocalSessionsPicker";
-import { useUIStore } from "../../stores";
+import { JoinSharedGroupForm } from "../../features/sharedGroups/JoinSharedGroupForm";
+import { useGroupStore, useUIStore } from "../../stores";
+import { revealMessageConversation } from "../../stores/chatMessageNavigation";
 
 export interface CreateGroupModalProps {
   isOpen: boolean;
+  initialTab?: "blank" | "join";
   isDark: boolean;
   busy: string;
 
@@ -48,6 +51,7 @@ export interface CreateGroupModalProps {
 
 export function CreateGroupModal({
   isOpen,
+  initialTab = "blank",
   isDark,
   busy,
   dirSuggestions,
@@ -72,22 +76,41 @@ export function CreateGroupModal({
   onCancelAndReset,
 }: CreateGroupModalProps) {
   const { t } = useTranslation("modals");
-  const [entryTab, setEntryTab] = useState("blank");
+  const [selectedTab, setSelectedTab] = useState<string | null>(null);
+  const [joinVisited, setJoinVisited] = useState(initialTab === "join");
   const [existingBusy, setExistingBusy] = useState(false);
   const [pairing, setPairing] = useState(false);
   const isAdmin = useUIStore((state) => state.isWebAdmin === true && !state.webReadOnly);
-  const existingAllowed = isAdmin && Boolean(onSelectGroup);
-  const existingActive = existingAllowed && entryTab === "existing";
+  const canSelectGroup = isAdmin && Boolean(onSelectGroup);
+  const creating = busy === "create" || creatingDirectory;
+  const entryDisabledReason = !canSelectGroup
+    ? t("actors:runtimeSwitch.notAdmin")
+    : creating
+      ? t("createGroup.creating")
+      : undefined;
+  const entryTab = selectedTab ?? initialTab;
+  const activeTab = canSelectGroup && !creating ? entryTab : "blank";
+  const existingActive = activeTab === "existing";
+  const joinActive = activeTab === "join";
+  const modalTitle = t(joinActive ? "joinShared.tab" : "createGroup.title");
+  const switchingDisabledReason =
+    existingActive && existingBusy ? t("createGroup.creating") : undefined;
   useEffect(() => {
     if (!isOpen) {
-      setEntryTab("blank");
+      setSelectedTab(null);
+      setJoinVisited(false);
       setExistingBusy(false);
       setPairing(false);
+    } else if (joinActive) {
+      setJoinVisited(true);
     }
-  }, [isOpen]);
+  }, [isOpen, joinActive]);
   useChatObscuringViewOnPhone(isOpen);
   const pathInputRef = useRef<HTMLInputElement>(null);
-  const { modalRef } = useModalA11y(isOpen, onClose, { initialFocusRef: pathInputRef });
+  // 直达 join 标签时 pathInputRef 位于隐藏面板，不传入以免 focus() 失效导致焦点留在下层，
+  // 同时让 useModalA11y 聚焦弹窗内首个按钮，避免在触屏设备上强弹软键盘。
+  const initialFocusRef = initialTab === "blank" ? pathInputRef : undefined;
+  const { modalRef } = useModalA11y(isOpen, onCancelAndReset, { initialFocusRef });
   if (!isOpen) return null;
 
   // By the kind the server sends, not the name: the name of home and the current folder is
@@ -120,19 +143,19 @@ export function CreateGroupModal({
       titleId="create-group-title"
       title={
         <div>
-          <div className="text-lg font-semibold text-[var(--color-text-primary)]">
-            {t("createGroup.title")}
-          </div>
-          <div className="text-sm mt-1 text-[var(--color-text-muted)]">
-            {t(existingActive ? "createGroup.subtitleExisting" : "createGroup.subtitle")}
-          </div>
+          <div className="text-lg font-semibold text-[var(--color-text-primary)]">{modalTitle}</div>
+          {!joinActive && (
+            <div className="text-sm mt-1 text-[var(--color-text-muted)]">
+              {t(existingActive ? "createGroup.subtitleExisting" : "createGroup.subtitle")}
+            </div>
+          )}
         </div>
       }
       closeAriaLabel={t("common:close")}
-      panelClassName={`w-full h-full sm:mt-16 sm:max-h-[calc(100vh-8rem)] ${existingActive ? "sm:h-[calc(100vh-8rem)] sm:w-[min(100vw-2rem,72rem)] sm:max-w-[72rem]" : "sm:h-auto sm:max-w-lg"}`}
+      panelClassName={`w-full h-full sm:mt-16 sm:max-h-[calc(100vh-8rem)] ${existingActive ? "sm:h-[calc(100vh-8rem)] sm:w-[min(100vw-2rem,72rem)] sm:max-w-[72rem]" : "sm:h-auto sm:max-w-xl"}`}
       modalRef={modalRef}
       footerActions={
-        existingActive ? undefined : (
+        activeTab === "blank" ? (
           <div className="flex flex-col-reverse gap-3 pb-2 sm:flex-row sm:justify-end">
             <Button
               type="button"
@@ -146,25 +169,25 @@ export function CreateGroupModal({
               type="button"
               className="w-full sm:w-auto font-semibold transition-all ease-spring duration-300"
               onClick={onCreateGroup}
-              disabled={!createGroupPath.trim() || busy === "create"}
+              disabled={!createGroupPath.trim() || creating}
             >
               {busy === "create" ? t("createGroup.creating") : t("createGroup.createGroup")}
             </Button>
           </div>
-        )
+        ) : undefined
       }
     >
       <ActorConfigTabs
         fill
         hideTabs={existingActive && pairing}
-        ariaLabel={t("createGroup.title")}
-        activeId={existingActive ? "existing" : "blank"}
-        onChange={setEntryTab}
+        ariaLabel={modalTitle}
+        activeId={activeTab}
+        onChange={setSelectedTab}
         tabs={[
           {
             id: "blank",
             label: t("createGroup.blankStart"),
-            disabledReason: existingActive && existingBusy ? t("createGroup.creating") : undefined,
+            disabledReason: switchingDisabledReason,
             panel: (
               <div className="p-6 space-y-5 overflow-y-auto min-h-0 flex-1 bg-[var(--color-bg-primary)]">
                 {dirSuggestions.length > 0 && !createGroupPath && (
@@ -268,13 +291,9 @@ export function CreateGroupModal({
           {
             id: "existing",
             label: t("createGroup.fromExistingSessions"),
-            disabledReason: !existingAllowed
-              ? t("actors:runtimeSwitch.notAdmin")
-              : busy === "create" || creatingDirectory
-                ? t("createGroup.creating")
-                : undefined,
+            disabledReason: entryDisabledReason,
             panel:
-              existingAllowed && onSelectGroup ? (
+              canSelectGroup && onSelectGroup ? (
                 <LocalSessionsPicker
                   active={existingActive}
                   groupId={null}
@@ -284,6 +303,25 @@ export function CreateGroupModal({
                   onBusyChange={setExistingBusy}
                   onPairingChange={setPairing}
                 />
+              ) : null,
+          },
+          {
+            id: "join",
+            label: t("joinShared.tab"),
+            disabledReason: entryDisabledReason ?? switchingDisabledReason,
+            panel:
+              (joinActive || joinVisited) && !creating && canSelectGroup && onSelectGroup ? (
+                <div className="min-h-0 flex-1 overflow-y-auto p-6">
+                  <JoinSharedGroupForm
+                    active={joinActive}
+                    onJoined={(groupId) => {
+                      onSelectGroup(groupId);
+                      revealMessageConversation(groupId, false);
+                      onClose();
+                      void useGroupStore.getState().refreshGroups();
+                    }}
+                  />
+                </div>
               ) : null,
           },
         ]}

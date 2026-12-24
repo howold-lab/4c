@@ -61,7 +61,9 @@ async fn call_scoped(
     context: Option<RequestContext<'_>>,
     via_capability_use: bool,
 ) -> Result<Value, ToolCallError> {
-    if let Some(binding) = context.and_then(|context| context.native_binding) {
+    let native_binding = context.and_then(|context| context.native_binding);
+    let native = native_binding.is_some();
+    if let Some(binding) = native_binding {
         crate::remote_native::authorize(home, binding, name, &arguments)?;
         if name == "cccc_session" && cccc_core::session_nodes::is_remote_source(&binding.source_id)
         {
@@ -104,6 +106,9 @@ async fn call_scoped(
     }
     crate::tools::apply_default_action(name, &mut arguments);
     remove_untrusted_authority(&mut arguments);
+    if name == "cccc_group_terminal" {
+        bind_group_terminal_caller(&mut arguments, context)?;
+    }
     if matches!(name, "cccc_headless" | "cccc_actor_avatar")
         && let Some(context) = context
         && arguments
@@ -122,14 +127,10 @@ async fn call_scoped(
     // that member in the same field, so keep the target the caller gave for the projection,
     // before the runtime environment fills an omitted one.
     let agent_state_target = agent_state_read_target(name, &arguments);
-    add_runtime_context(home, &mut arguments);
+    add_runtime_context(home, name, &mut arguments);
     arguments.remove("_cccc_web_binding");
     arguments.remove("_cccc_native_binding");
-    apply_mcp_identity(
-        name,
-        &mut arguments,
-        context.is_some_and(|context| context.native_binding.is_some()),
-    );
+    apply_mcp_identity(name, &mut arguments, native);
     // Every message write names its recipients up front: a blank or mistyped
     // `to` is refused here, before authorization or dispatch, rather than
     // silently falling through to the daemon default recipient. Replies keep
@@ -142,7 +143,6 @@ async fn call_scoped(
         crate::argument_normalization::check_recipients(&arguments)?;
     }
     if matches!(name, "cccc_message_send" | "cccc_file_send") && !arguments.contains_key("mode") {
-        let native = context.is_some_and(|context| context.native_binding.is_some());
         let mode = crate::argument_normalization::default_new_message_mode(&arguments, native);
         arguments.insert("mode".into(), json!(mode));
     }
@@ -212,6 +212,13 @@ async fn call_scoped(
         }
         "cccc_bootstrap" => {
             let mut payload = crate::bootstrap::build(home, client, arguments).await?;
+            if let Some(changes) = workspace_updates(
+                home,
+                payload["session"]["group_id"].as_str(),
+                payload["session"]["actor_id"].as_str(),
+            ) {
+                payload["workspace_updates"] = changes;
+            }
             if let Some(binding) = context.and_then(|context| context.native_binding)
                 && cccc_core::session_nodes::is_remote_source(&binding.source_id)
             {
@@ -234,7 +241,7 @@ async fn call_scoped(
             return Ok(if message_operation {
                 let (group_id, actor_id, fields) =
                     message_context.as_ref().expect("message context");
-                with_post_message_context(home, result, group_id, actor_id, name, fields)
+                with_post_message_context(home, result, group_id, actor_id, name, fields, context)
             } else {
                 result
             });
@@ -280,6 +287,15 @@ async fn call_scoped(
                 Err(error) => return Err(error.into()),
             };
             let mut result = daemon(client, &op, args).await?;
+            if matches!(op.as_str(), "inbox_read" | "group_show")
+                && let Some(changes) = workspace_updates(
+                    home,
+                    arguments.get("group_id").and_then(Value::as_str),
+                    arguments.get("by").and_then(Value::as_str),
+                )
+            {
+                result.insert("workspace_updates".into(), changes);
+            }
             if reviewed {
                 crate::reviewed_body::verify_receipt(&arguments, &result)?;
             }
@@ -318,7 +334,7 @@ async fn call_scoped(
                         .get("by")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    insert_mail_pending_context(home, &mut result, group_id, actor_id);
+                    insert_mail_pending_context(home, &mut result, group_id, actor_id, context);
                 }
             }
             if name == "cccc_actor_notes" {
@@ -330,7 +346,7 @@ async fn call_scoped(
     let result = tool_result(payload);
     Ok(if message_operation {
         let (group_id, actor_id, fields) = message_context.as_ref().expect("message context");
-        with_post_message_context(home, result, group_id, actor_id, name, fields)
+        with_post_message_context(home, result, group_id, actor_id, name, fields, context)
     } else {
         result
     })
@@ -347,7 +363,8 @@ fn authorize_tool(
         .and_then(Value::as_str)
         .unwrap_or("user");
     let group_id = arguments
-        .get("group_id")
+        .get("by_group_id")
+        .or_else(|| arguments.get("group_id"))
         .and_then(Value::as_str)
         .unwrap_or("");
     let group = if actor_id == "user" || group_id.is_empty() {
@@ -818,6 +835,15 @@ fn postprocess_task_result(
     {
         return Err("archived_hidden: archived task is hidden by default".into());
     }
+    if arguments.get("include_parent").and_then(Value::as_bool) == Some(true) {
+        let parent = result
+            .get_mut("parent")
+            .ok_or(crate::task_summary::MISSING_PARENT_FIELD)?;
+        if !include_archived && parent.get("status").and_then(Value::as_str) == Some("archived") {
+            *parent = Value::Null;
+            result.insert("parent_hidden".into(), json!("archived"));
+        }
+    }
     crate::task_summary::summarize_children(result);
     crate::task_summary::list_page(result, arguments)
 }
@@ -963,6 +989,33 @@ async fn postprocess_actor_notes(
     );
 }
 
+// Read only the authenticated actor's local watch summary for this sharing
+// generation. No repository file contents or paths from another machine.
+fn workspace_updates(home: &HomeLayout, group: Option<&str>, actor: Option<&str>) -> Option<Value> {
+    let actor = actor?;
+    if actor == "user" || cccc_core::actors::validate_actor_id(actor).ok()? != actor {
+        return None;
+    }
+    let store = cccc_core::shared_group::SharedGroupStore::for_local(home, group?).ok()??;
+    let file = home
+        .root()
+        .join("state/lan_workspace")
+        .join(store.wire_id())
+        .join(format!(
+            "{}.updates.json",
+            cccc_core::shared_group::agents::draft_key(actor)
+        ));
+    if !file.is_file() {
+        return None;
+    }
+    let roster = store.roster().ok()?;
+    let me = cccc_core::instance_identity::InstanceIdentity::load(home).ok()?;
+    if store.read_only(&roster, roster.member_by_key(&me.public_key_b64)) {
+        return None;
+    }
+    cccc_core::fs::read_json(&file).ok()
+}
+
 pub(crate) async fn daemon(
     client: &DaemonClient,
     op: &str,
@@ -985,9 +1038,12 @@ pub(crate) async fn daemon(
     ))
 }
 
-fn add_runtime_context(home: &HomeLayout, args: &mut Map<String, Value>) {
+fn add_runtime_context(home: &HomeLayout, name: &str, args: &mut Map<String, Value>) {
+    let configured_group = cccc_core::home::context_var("CCCC_GROUP_ID")
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
     if !args.contains_key("group_id") {
-        let group = runtime_group_id(home, cccc_core::home::context_var("CCCC_GROUP_ID"));
+        let group = runtime_group_id(home, configured_group.clone());
         if let Some(group) = group {
             args.insert("group_id".into(), Value::String(group));
         }
@@ -995,6 +1051,27 @@ fn add_runtime_context(home: &HomeLayout, args: &mut Map<String, Value>) {
     let actor =
         cccc_core::home::context_var("CCCC_ACTOR_ID").filter(|value| !value.trim().is_empty());
     apply_actor_context(args, actor.as_deref());
+    apply_caller_group(name, args, actor.as_deref(), configured_group.as_deref());
+}
+
+fn apply_caller_group(
+    name: &str,
+    args: &mut Map<String, Value>,
+    actor: Option<&str>,
+    caller_group: Option<&str>,
+) {
+    if !matches!(name, "cccc_actor" | "cccc_group") {
+        return;
+    }
+    if actor
+        .map(str::trim)
+        .is_some_and(|who| !who.is_empty() && who != "user" && who != "system")
+        && let Some(group) = caller_group
+            .map(str::trim)
+            .filter(|group| !group.is_empty())
+    {
+        args.insert("by_group_id".into(), Value::String(group.to_owned()));
+    }
 }
 
 fn runtime_group_id(home: &HomeLayout, configured: Option<String>) -> Option<String> {
@@ -1031,11 +1108,68 @@ fn agent_state_read_target(name: &str, args: &Map<String, Value>) -> Option<Valu
 }
 
 fn remove_untrusted_authority(args: &mut Map<String, Value>) {
-    // These fields belong to authenticated human-facing ports. MCP arguments are
-    // model-controlled; Actor authority is supplied separately through `by`.
-    for key in ["caller_id", "is_admin", "allowed_groups"] {
+    // These fields belong to authenticated human-facing ports or the host runtime.
+    // MCP arguments are model-controlled; Actor authority is supplied separately through `by`
+    // and `by_group_id`.
+    for key in ["caller_id", "is_admin", "allowed_groups", "by_group_id"] {
         args.remove(key);
     }
+}
+
+fn bind_group_terminal_caller(
+    args: &mut Map<String, Value>,
+    context: Option<RequestContext<'_>>,
+) -> Result<(), ToolCallError> {
+    use cccc_contracts::group_terminal::{
+        CHET_INSTANCE_ARG, MEMBER_GENERATION_ARG, MEMBER_INSTANCE_ARG, MEMBER_INSTANCE_ENV,
+    };
+    for key in [
+        "by",
+        "actor_id",
+        "_cccc_native_source_binding",
+        cccc_core::voice_notifications::ORIGIN_ARG,
+        CHET_INSTANCE_ARG,
+        MEMBER_INSTANCE_ARG,
+        MEMBER_GENERATION_ARG,
+    ] {
+        args.remove(key);
+    }
+    let group_id = args
+        .get("group_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or("invalid_args: Specify the Group whose terminal you were invited to use.")?;
+    if let Some(context) = context {
+        if context.group_id != group_id
+            || context.binding.is_some()
+            || context.native_binding.is_none()
+        {
+            return Err(
+                "permission_denied: This tool requires a local participant in the selected Group."
+                    .into(),
+            );
+        }
+        return Ok(());
+    }
+    let actor = cccc_core::home::context_var("CCCC_ACTOR_ID").unwrap_or_default();
+    let group = cccc_core::home::context_var("CCCC_GROUP_ID");
+    if actor.trim().is_empty() || (actor != "user" && group.as_deref() != Some(group_id)) {
+        return Err(
+            "permission_denied: This tool requires a local participant in the selected Group."
+                .into(),
+        );
+    }
+    if actor != "user"
+        && let Some(generation) = cccc_core::home::context_var("CCCC_ACTOR_GENERATION")
+    {
+        args.insert(MEMBER_GENERATION_ARG.into(), Value::String(generation));
+    }
+    if actor != "user"
+        && let Some(instance) = cccc_core::home::context_var(MEMBER_INSTANCE_ENV)
+    {
+        args.insert(MEMBER_INSTANCE_ARG.into(), Value::String(instance));
+    }
+    Ok(())
 }
 
 fn apply_request_context(name: &str, args: &mut Map<String, Value>, context: RequestContext<'_>) {
@@ -1057,6 +1191,7 @@ fn apply_request_context(name: &str, args: &mut Map<String, Value>, context: Req
         );
     }
     args.insert("by".into(), Value::String(context.actor_id.to_owned()));
+    args.remove("by_group_id");
 }
 
 pub(crate) fn tool_result(payload: Value) -> Value {
@@ -1071,6 +1206,41 @@ pub(crate) fn is_message_operation(name: &str) -> bool {
     )
 }
 
+const CONTINUATION: &str = "What would the user still have to chase you for? Judge by their goals, choices and corrections. If the goal is met, stop. Imagine your plan succeeds perfectly. Who might still be let down, and why? Compare your next move, even waiting, with a different way to solve the underlying problem. What changed, or what quick test could overturn your choice? Respect holds and ownership. Start the highest-value authorized step now. Wait only if a concrete blocker leaves no useful step.";
+
+fn direct_user_message(name: &str, group_id: &str, payload: &Map<String, Value>) -> bool {
+    if !matches!(name, "cccc_message_send" | "cccc_message_reply")
+        || payload.contains_key("error")
+        || payload.get("partial_failure") == Some(&Value::Bool(true))
+    {
+        return false;
+    }
+    let Some(event) = payload.get("event") else {
+        return false;
+    };
+    let Some(by) = event["by"].as_str() else {
+        return false;
+    };
+    // Replies can infer their recipients. A relay's local copy can also say
+    // "user", including on replay, so check the accepted event's provenance.
+    let data = &event["data"];
+    event["kind"] == "chat.message"
+        && event["group_id"] == group_id
+        && !matches!(
+            by,
+            "" | "user" | "system" | cccc_core::actors::CHET_SERVICE_PRINCIPAL
+        )
+        && data["sender_runtime"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+        && data["message_mode"] == "send"
+        && matches!(data["to"].as_array().map(Vec::as_slice), Some([to]) if to == "user")
+        && data["src_group_id"].is_null()
+        && data["dst_group_id"].is_null()
+        && data["connect_message"].is_null()
+        && data["answer"].is_null()
+}
+
 fn with_post_message_context(
     home: &HomeLayout,
     mut result: Value,
@@ -1078,12 +1248,17 @@ fn with_post_message_context(
     actor_id: &str,
     name: &str,
     fields: &crate::response_projection::EchoedFields,
+    context: Option<RequestContext<'_>>,
 ) -> Value {
+    let failed = result["isError"] == true;
     if let Some(payload) = result
         .get_mut("structuredContent")
         .and_then(Value::as_object_mut)
     {
-        insert_mail_pending_context(home, payload, group_id, actor_id);
+        if !failed && direct_user_message(name, group_id, payload) {
+            payload.insert("continuation".into(), json!(CONTINUATION));
+        }
+        insert_mail_pending_context(home, payload, group_id, actor_id, context);
         crate::response_projection::apply(name, payload, fields);
         let text = serde_json::to_string_pretty(payload).unwrap_or_else(|_| "{}".into());
         result["content"] = json!([{"type":"text","text":text}]);
@@ -1096,6 +1271,7 @@ fn insert_mail_pending_context(
     payload: &mut Map<String, Value>,
     group_id: &str,
     actor_id: &str,
+    context: Option<RequestContext<'_>>,
 ) {
     if group_id.is_empty() || matches!(actor_id, "" | "user" | "system") {
         return;
@@ -1106,9 +1282,28 @@ fn insert_mail_pending_context(
     let Ok(group) = store.load(group_id) else {
         return;
     };
-    let Ok(Some(pending)) = cccc_core::inbox::mail_pending_summary(home, &group, actor_id) else {
+    let Ok(Some(mut pending)) = cccc_core::inbox::tool_mail_pending_summary(home, &group, actor_id)
+    else {
         return;
     };
+    // Membership or pairing may have changed while the receipt was in flight
+    // or the inbox was read. Only the optional summary depends on this check.
+    if let Some(binding) = context.and_then(|ctx| ctx.binding)
+        && (binding["group_id"] != group_id
+            || binding["actor_id"] != actor_id
+            || crate::local_tools::revalidate_binding(home, Some(binding)).is_err())
+    {
+        return;
+    }
+    if let Some(binding) = context.and_then(|ctx| ctx.native_binding) {
+        if binding.group_id != group_id
+            || binding.actor_id != actor_id
+            || cccc_core::local_sessions::validate_binding(home, binding).is_err()
+        {
+            return;
+        }
+        crate::bootstrap::name_group_in_mail_read(&mut pending, group_id, Some(&binding.source_id));
+    }
     payload.insert("mail_pending".into(), pending);
 }
 

@@ -20,6 +20,7 @@ unsafe extern "C" {
     static kCFProxyTypeNone: CFStringRef;
     static kCFProxyTypeHTTP: CFStringRef;
     static kCFProxyTypeHTTPS: CFStringRef;
+    static kCFProxyTypeSOCKS: CFStringRef;
     static kCFProxyHostNameKey: CFStringRef;
     static kCFProxyPortNumberKey: CFStringRef;
     static kCFProxyUsernameKey: CFStringRef;
@@ -96,12 +97,13 @@ fn enabled(settings: &Settings, key: &str) -> bool {
 fn classify(proxy: &Settings, settings: &Settings) -> Proxy {
     // SAFETY: these immutable CFNetwork constants are valid for the lifetime
     // of the linked framework. Get-rule wrapping retains each borrowed value.
-    let (kind_key, none, http, https, host_key, port_key, user_key, password_key) = unsafe {
+    let (kind_key, none, http, https, socks, host_key, port_key, user_key, password_key) = unsafe {
         (
             CFString::wrap_under_get_rule(kCFProxyTypeKey),
             CFString::wrap_under_get_rule(kCFProxyTypeNone),
             CFString::wrap_under_get_rule(kCFProxyTypeHTTP),
             CFString::wrap_under_get_rule(kCFProxyTypeHTTPS),
+            CFString::wrap_under_get_rule(kCFProxyTypeSOCKS),
             CFString::wrap_under_get_rule(kCFProxyHostNameKey),
             CFString::wrap_under_get_rule(kCFProxyPortNumberKey),
             CFString::wrap_under_get_rule(kCFProxyUsernameKey),
@@ -118,6 +120,8 @@ fn classify(proxy: &Settings, settings: &Settings) -> Proxy {
         "HTTP"
     } else if kind == https {
         "HTTPS"
+    } else if kind == socks {
+        "SOCKS"
     } else {
         return Proxy::Unavailable;
     };
@@ -141,7 +145,13 @@ fn classify(proxy: &Settings, settings: &Settings) -> Proxy {
         .and_then(|value| value.to_i64())
         .and_then(|value| u16::try_from(value).ok());
     match port {
-        Some(port) if port != 0 && !host.is_empty() => Proxy::Http { host, port },
+        Some(port) if port != 0 && !host.is_empty() => {
+            if kind == socks {
+                Proxy::Socks { host, port }
+            } else {
+                Proxy::Http { host, port }
+            }
+        }
         _ => Proxy::Unavailable,
     }
 }

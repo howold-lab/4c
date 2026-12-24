@@ -8,6 +8,13 @@ import type {
 import { useExternalAsrProvider } from "./useExternalAsrProvider";
 import { useEffect } from "react";
 
+/** Bailian's realtime models for 16 kHz audio; Singapore serves only the first. */
+const BAILIAN_MODELS = [
+  { value: "fun-asr-realtime", label: "Fun-ASR Realtime", singapore: true },
+  { value: "fun-asr-realtime-2026-02-28", label: "Fun-ASR Realtime 2026-02-28", singapore: false },
+  { value: "paraformer-realtime-v2", label: "Paraformer Realtime v2", singapore: false },
+];
+
 interface Props {
   provider: VoiceAsrProvider;
   onProviderChange: (provider: VoiceAsrProvider) => void;
@@ -56,7 +63,16 @@ export function ExternalAsrSettings({
         ariaLabel={label(title)}
         value={String(selected?.[key] || "")}
         items={items}
-        onChange={(value) => update(key, value)}
+        onChange={(value) => {
+          update(key, value);
+          // Singapore serves only Fun-ASR Realtime; a model it lacks would never connect.
+          if (
+            key === "region" &&
+            value === "singapore" &&
+            !BAILIAN_MODELS.some((item) => item.singapore && item.value === selected?.model)
+          )
+            update("model", "fun-asr-realtime");
+        }}
         disabled={locked}
         searchable={false}
         matchTriggerWidth
@@ -115,10 +131,13 @@ export function ExternalAsrSettings({
                   { value: "beijing", label: label("beijing") },
                   { value: "singapore", label: label("singapore") },
                 ])}
-                {combo("model", "model", [
-                  { value: "fun-asr-realtime", label: "Fun-ASR Realtime" },
-                  { value: "paraformer-realtime-v2", label: "Paraformer Realtime v2" },
-                ])}
+                {combo(
+                  "model",
+                  "model",
+                  BAILIAN_MODELS.filter(
+                    (item) => item.singapore || selected.region !== "singapore",
+                  ),
+                )}
                 <label className="block space-y-1 text-xs text-[var(--color-text-secondary)]">
                   <span>{label("workspace")}</span>
                   <Input

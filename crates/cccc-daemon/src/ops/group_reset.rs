@@ -1,8 +1,8 @@
 use cccc_contracts::{DaemonRequest, GroupState};
-use cccc_core::{GroupDoc, GroupStore, HomeLayout, Registry, active, permissions};
+use cccc_core::{GroupDoc, GroupStore, HomeLayout, Registry, active};
 use serde_json::{Map, Value, json};
 
-use crate::dispatch::{OpError, OpResult, object, required_arg, string_arg};
+use crate::dispatch::{OpError, OpResult, object, required_arg};
 
 pub(super) fn reset(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let group_id = required_arg(request, "group_id")?;
@@ -14,11 +14,7 @@ pub(super) fn reset(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     }
     let store = GroupStore::new(home.clone()).map_err(OpError::io)?;
     let old = store.load(&group_id).map_err(OpError::not_found)?;
-    permissions::require_group(
-        &old,
-        &string_arg(request, "by").unwrap_or_else(|| "user".into()),
-    )
-    .map_err(OpError::invalid)?;
+    super::groups::authorize(&old, request)?;
     // An unfinished switch still writes into this Group's ledger, and its
     // Retry starts the member: it is completed before a reset.
     for actor in &old.actors {
@@ -54,7 +50,9 @@ pub(super) fn reset(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         ));
     }
     super::actor_delivery::shutdown_group(&old.group_id);
-    if let Err(error) = super::actor_runtime::stop_group(home, &old) {
+    let stop_old = super::group_terminal::retire(home, &old.group_id)
+        .and_then(|()| super::actor_runtime::stop_group(home, &old));
+    if let Err(error) = stop_old {
         return Err(rollback_new(&store, &old, &replacement.group_id, error));
     }
     // Stopping the old Group includes its escaped children, even when later

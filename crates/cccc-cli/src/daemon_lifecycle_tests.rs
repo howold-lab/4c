@@ -606,15 +606,11 @@ fn report(
     retained: Vec<cccc_daemon::session_owner::AgentIdentity>,
     unconfirmed: Vec<cccc_daemon::session_owner::AgentIdentity>,
 ) -> super::Receipt {
-    super::Receipt::Confirmed(cccc_daemon::session_owner::ShutdownReport {
-        v: 1,
-        daemon_pid: 4242,
-        request_id: "request".into(),
-        mode,
-        confirmed_stopped,
-        retained,
-        unconfirmed,
-    })
+    let mut report = cccc_daemon::session_owner::ShutdownReport::new(4242, "request".into(), mode);
+    report.confirmed_stopped = confirmed_stopped;
+    report.retained = retained;
+    report.unconfirmed = unconfirmed;
+    super::Receipt::Confirmed(report)
 }
 
 #[test]
@@ -773,14 +769,14 @@ fn receipt_lines_count_only_confirmed_agents_and_name_the_rest_as_possibly_runni
     let offline = super::receipt_line(
         &home,
         stop,
-        &super::Receipt::WithoutDaemon(cccc_daemon::session_owner::ShutdownReport {
-            v: 1,
-            daemon_pid: 4242,
-            request_id: "request".into(),
-            mode: ShutdownMode::Stop,
-            confirmed_stopped: vec![],
-            retained: vec![],
-            unconfirmed: vec![agent(&group.group_id, "c3")],
+        &super::Receipt::WithoutDaemon({
+            let mut report = cccc_daemon::session_owner::ShutdownReport::new(
+                4242,
+                "request".into(),
+                ShutdownMode::Stop,
+            );
+            report.unconfirmed = vec![agent(&group.group_id, "c3")];
+            report
         }),
     )
     .expect("an offline stop is reported");
@@ -908,5 +904,93 @@ async fn startup_names_retained_agents_without_claiming_web_has_reconnected() {
         super::retained_line(&DaemonClient::new(quiet.clone()), &quiet)
             .await
             .is_none()
+    );
+}
+#[test]
+fn receipt_lines_and_counts_name_group_terminals_beside_the_agents() {
+    use cccc_daemon::session_owner::{GroupTerminalIdentity, ShutdownMode};
+    let (_temp, home) = home();
+    let group = cccc_core::GroupStore::new(home.clone())
+        .expect("store")
+        .create("Night shift", "")
+        .expect("group");
+    let terminal = |owner: &str| GroupTerminalIdentity {
+        group_id: group.group_id.clone(),
+        generation: "gen-1".into(),
+        owner_id: owner.into(),
+    };
+    let with_terminals = |mode, stopped: Vec<GroupTerminalIdentity>, kept, unconfirmed| {
+        let super::Receipt::Confirmed(mut report) = report(mode, vec![], vec![], vec![]) else {
+            unreachable!()
+        };
+        report.stopped_group_terminals = stopped;
+        report.retained_group_terminals = kept;
+        report.unconfirmed_group_terminals = unconfirmed;
+        super::Receipt::Confirmed(report)
+    };
+    let owner = "3d4d5d6d7d8d4d9d0d1d2d3d4d5d6d7d";
+    // A kept stop names the Group terminal it kept; "no agents were running" stays out.
+    let kept = with_terminals(
+        ShutdownMode::PreserveAgents,
+        vec![],
+        vec![terminal(owner)],
+        vec![],
+    );
+    let line = super::receipt_line(&home, super::StopIntent::KeepAgents, &kept).expect("line");
+    assert!(
+        line.contains(
+            "kept 1 Group terminal running (in Night shift); start CCCC again to return to them"
+        ) && !line.contains("no agents were running"),
+        "{line}"
+    );
+    // Agents and a Group terminal kept together share one restart hint.
+    let super::Receipt::Confirmed(mut both) = report(
+        ShutdownMode::PreserveAgents,
+        vec![],
+        vec![agent(&group.group_id, "a1"), agent(&group.group_id, "b2")],
+        vec![],
+    ) else {
+        unreachable!()
+    };
+    both.retained_group_terminals = vec![terminal(owner)];
+    let line = super::receipt_line(
+        &home,
+        super::StopIntent::KeepAgents,
+        &super::Receipt::Confirmed(both),
+    )
+    .expect("line");
+    assert_eq!(
+        line,
+        "[cccc] CCCC stopped: kept 2 agents (a1, b2 in Night shift) and 1 Group terminal \
+         (in Night shift) running; start CCCC again to return to them."
+    );
+    // A plain stop that kept or could not confirm one names it, with its owner's review.
+    let left = with_terminals(ShutdownMode::Stop, vec![], vec![], vec![terminal(owner)]);
+    let line = super::receipt_line(&home, super::StopIntent::StopAgents, &left).expect("line");
+    assert!(
+        line.contains("could not confirm 1 Group terminal (in Night shift)")
+            && line.contains(owner),
+        "{line}"
+    );
+    assert_eq!(
+        super::agents_result(&left),
+        crate::host_state::AgentsResult::Confirmed {
+            plain: true,
+            stopped: 0,
+            kept: 0,
+            uncertain: 0,
+            review_owners: vec![owner.into()],
+            group_terminals: crate::host_state::GroupTerminalCounts {
+                stopped: 0,
+                kept: 0,
+                uncertain: 1,
+            },
+        }
+    );
+    let stopped = with_terminals(ShutdownMode::Stop, vec![terminal(owner)], vec![], vec![]);
+    let line = super::receipt_line(&home, super::StopIntent::StopAgents, &stopped).expect("line");
+    assert!(
+        line.contains("stopped 1 Group terminal (in Night shift)"),
+        "{line}"
     );
 }

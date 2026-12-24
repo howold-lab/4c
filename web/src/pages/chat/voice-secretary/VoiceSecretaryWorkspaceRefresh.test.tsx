@@ -19,6 +19,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock("../../../services/api", async (original) => ({
   ...(await original<typeof import("../../../services/api")>()),
+  fetchGlobalVoiceSecretary: vi.fn(async () => ({
+    ok: false,
+    error: { message: "fixture offline" },
+  })),
   fetchVoiceAssistantWorkspace: mocks.workspace,
   fetchVoiceAssistantStatus: mocks.status,
   saveVoiceAssistantDocument: mocks.save,
@@ -208,7 +212,7 @@ describe("Voice Secretary workspace refresh ownership", () => {
     expect(documentText()).toBe("original");
   });
 
-  it("routes an invalid saved Profile to Secretary settings without claiming it is unconfigured", async () => {
+  it("opens the runtime editor for an invalid saved Profile and returns to the document", async () => {
     const value = workspace("A", "original");
     value.assistant!.health = {
       secretary: {
@@ -224,11 +228,14 @@ describe("Voice Secretary workspace refresh ownership", () => {
       "settings:voiceSettings.readiness.invalidConfiguration",
     );
     await click("[data-voice-readiness-action]");
-    expect(useModalStore.getState().settingsTarget).toMatchObject({
-      scope: "global",
-      tab: "voice",
-      voiceSection: "secretary",
-    });
+    expect(useModalStore.getState().modals.settings).toBe(false);
+    expect(document.querySelector("[data-secretary-runtime-editor]")).not.toBeNull();
+    const sheetOverlay =
+      document.querySelector<HTMLElement>("[data-voice-sheet-mode]")?.parentElement;
+    expect(sheetOverlay?.style.display).not.toBe("none");
+    await click('[aria-labelledby="secretary-runtime-title"] [data-modal-close]');
+    expect(document.querySelector("[data-secretary-runtime-editor]")).toBeNull();
+    expect(documentText()).toBe("original");
     expect(mocks.save).not.toHaveBeenCalled();
   });
 

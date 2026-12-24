@@ -3,6 +3,18 @@ use cccc_contracts::{Actor, ActorRuntime, RunnerKind};
 use cccc_core::{GroupDoc, HomeLayout};
 use serde_json::{Map, Value, json};
 
+use super::actor_runtime::{OwnerIdentity, OwnerState, RegisteredOwner, delivery_owner};
+
+fn live_primary_terminal(group_id: &str, actor_id: &str) -> bool {
+    matches!(
+        delivery_owner(group_id, actor_id),
+        Ok(Some(RegisteredOwner {
+            identity: OwnerIdentity::Pty { .. },
+            state: OwnerState::Running,
+        }))
+    )
+}
+
 /// When a live terminal session last wrote output, for display only. Output
 /// does not establish whether the process is working: a model can compute
 /// silently, and a spinner or a waiting prompt can keep printing. The working
@@ -119,6 +131,49 @@ pub(crate) fn ready_for_mail_notice(home: &HomeLayout, group_id: &str, actor_id:
         .is_ok_and(|status| pty_idle_for_status(home, group_id, actor_id, &status))
 }
 
+/// Whether an agent can take on work now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Readiness {
+    /// `since` in milliseconds, where its runtime tells.
+    Free {
+        since: Option<u64>,
+    },
+    Working,
+    /// It waits for a person.
+    Blocked,
+    Stopped,
+    /// Its runtime does not tell.
+    Unknown,
+}
+
+pub(crate) fn readiness(home: &HomeLayout, group: &GroupDoc, actor: &Actor) -> Readiness {
+    let status = super::actor_runtime_status::resolve(home, group, actor);
+    if !status.available {
+        return Readiness::Unknown;
+    }
+    if !status.running {
+        return Readiness::Stopped;
+    }
+    let fields = runtime_actor_fields(home, actor, group, true);
+    let since = || {
+        let time = fields["effective_working_updated_at"].as_str()?;
+        let time = chrono::DateTime::parse_from_rfc3339(time).ok()?;
+        u64::try_from(time.timestamp_millis()).ok()
+    };
+    let program = fields.get("terminal_program_status");
+    match fields["effective_working_state"].as_str() {
+        Some("idle") => Readiness::Free { since: since() },
+        Some("working") => Readiness::Working,
+        Some("stopped") => Readiness::Stopped,
+        _ => match program.and_then(|p| p["state"].as_str()) {
+            Some("idle" | "done") => Readiness::Free { since: None },
+            Some("working") => Readiness::Working,
+            Some("blocked") => Readiness::Blocked,
+            _ => Readiness::Unknown,
+        },
+    }
+}
+
 fn live_antigravity_hook_state(
     home: &HomeLayout,
     group_id: &str,
@@ -221,12 +276,14 @@ fn runtime_actor_snapshot(
         return owner_unavailable_fields(error);
     }
     let actual = super::local_headless::structured_state(group_id, &actor.id);
-    let retained_pty = cccc_runtime::status(group_id, &actor.id).is_ok_and(|status| status.running);
+    let terminal = cccc_runtime::status(group_id, &actor.id)
+        .ok()
+        .filter(|s| s.running);
     let runner_effective = if !actor.external_session_id.is_empty() {
         "headless"
     } else if let Some(actual) = actual.as_ref() {
         actual["runner"].as_str().unwrap_or("pty")
-    } else if retained_pty {
+    } else if terminal.is_some() {
         "pty"
     } else {
         match actor.runtime.runner_for(actor.runtime_mode) {
@@ -234,7 +291,22 @@ fn runtime_actor_snapshot(
             RunnerKind::Pty => "pty",
         }
     };
-    fields(home, actor, group, running, runner_effective)
+    let mut result = fields(home, actor, group, running, runner_effective);
+    // This is the member's displayed readiness, not a turn or an admission signal.
+    if result["effective_working_state"] == "idle"
+        && actual
+            .as_ref()
+            .is_some_and(|state| state["runtime"] == "codex")
+        && terminal.is_some_and(|t| t.launch.is_none() && t.startup_input_pending)
+    {
+        result.insert("effective_working_state".into(), json!("waiting"));
+        result.insert(
+            "effective_working_reason".into(),
+            json!("managed_agent_session_pending"),
+        );
+        result.insert("effective_working_updated_at".into(), Value::Null);
+    }
+    result
 }
 
 /// A Web Model member's CCCC turn, from the canonical active turn that a claim
@@ -315,6 +387,38 @@ fn unknown_headless_turn() -> (String, String, Option<String>, Option<String>) {
     )
 }
 
+// A session owner that survived an update can still report the old observation.
+pub(super) fn retained_deepseek_turn(
+    group_id: &str,
+    actor: &Actor,
+) -> Option<Option<super::local_headless::HeadlessStatus>> {
+    #[cfg(unix)]
+    {
+        if actor.external_session_id.is_empty()
+            && let Some(snapshot) = crate::session_owner::snapshot(group_id, &actor.id).ok()?
+        {
+            use crate::ops::actor_runtime::{OwnerIdentity, OwnerState};
+            let owner = snapshot.owner?;
+            let OwnerIdentity::DeepSeek { generation } = owner.identity else {
+                return None;
+            };
+            if owner.state != OwnerState::Running {
+                return None;
+            }
+            if snapshot.actor.actor_created_at != actor.created_at {
+                return None;
+            }
+            if snapshot.actor.generation.as_deref() != Some(generation.as_str()) {
+                return Some(None);
+            }
+            return Some(snapshot.deepseek_turn);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (group_id, actor);
+    None
+}
+
 pub(super) fn fields(
     home: &HomeLayout,
     actor: &Actor,
@@ -324,7 +428,7 @@ pub(super) fn fields(
 ) -> Map<String, Value> {
     let group_id = group.group_id.as_str();
     let deepseek = running
-        .then(|| super::deepseek_runtime::running_turn(group_id, actor))
+        .then(|| retained_deepseek_turn(group_id, actor))
         .flatten();
     let runner_effective = if deepseek.is_some() {
         "headless"
@@ -358,33 +462,18 @@ pub(super) fn fields(
             unknown_headless_turn()
         }
     } else if let Some(local_state) = local_state {
-        let claude_terminal_working = actor.runtime == ActorRuntime::Claude
-            && local_state.status == "idle"
-            && local_state.task_id.is_none()
-            && terminal_program_observation(group_id, actor).is_some_and(|observation| {
-                observation.get("state").and_then(Value::as_str) == Some("working")
-            });
-        if claude_terminal_working {
-            (
-                "working".to_owned(),
-                "claude_background_work".to_owned(),
-                Some(local_state.updated_at),
-                None,
-            )
-        } else {
-            (
-                local_state.status,
-                local_state.reason.unwrap_or_else(|| {
-                    if runner_effective == "pty" {
-                        "managed_agent_session".to_owned()
-                    } else {
-                        "provider_headless_session".to_owned()
-                    }
-                }),
-                Some(local_state.updated_at),
-                local_state.task_id,
-            )
-        }
+        (
+            local_state.status,
+            local_state.reason.unwrap_or_else(|| {
+                if runner_effective == "pty" {
+                    "managed_agent_session".to_owned()
+                } else {
+                    "provider_headless_session".to_owned()
+                }
+            }),
+            Some(local_state.updated_at),
+            local_state.task_id,
+        )
     } else if live_managed {
         (
             "waiting".to_owned(),
@@ -401,7 +490,9 @@ pub(super) fn fields(
             Some(hook.updated_at),
             None,
         )
-    } else if configured_managed {
+    } else if configured_managed
+        && (runner_effective != "pty" || !live_primary_terminal(group_id, &actor.id))
+    {
         (
             "waiting".to_owned(),
             "managed_agent_session_pending".to_owned(),
@@ -412,8 +503,7 @@ pub(super) fn fields(
         && actor.runtime.is_web_model()
         // A push session started before the Actor was saved as a Web Model
         // keeps serving it, and its turns are not CCCC's to report.
-        && super::actor_runtime::delivery_owner(group_id, &actor.id)
-            .is_ok_and(|owner| owner.is_none())
+        && delivery_owner(group_id, &actor.id).is_ok_and(|owner| owner.is_none())
     {
         web_model_turn_state(home, group, actor)
     } else if runner_effective == "headless" {

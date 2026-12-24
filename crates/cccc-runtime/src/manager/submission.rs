@@ -295,7 +295,6 @@ mod tests {
 
     enum Step {
         Write(usize),
-        CancelAfter(usize),
         Error,
     }
 
@@ -310,7 +309,6 @@ mod tests {
         fn write(&mut self, data: &[u8]) -> io::Result<usize> {
             let (count, cancel) = match self.steps.pop_front() {
                 Some(Step::Write(count)) => (count, false),
-                Some(Step::CancelAfter(count)) => (count, true),
                 Some(Step::Error) => return Err(io::ErrorKind::BrokenPipe.into()),
                 None => (data.len(), false),
             };

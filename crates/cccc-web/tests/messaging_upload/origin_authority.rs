@@ -105,6 +105,7 @@ fn effects(groups: &GroupStore, group_ids: &[&str]) -> Vec<(Vec<u8>, Vec<String>
 
 #[tokio::test]
 async fn ordinary_web_messages_cannot_supply_im_origin_or_inaccessible_relay_sources() {
+    let _daemon_test_lock = crate::DAEMON_TEST_LOCK.lock().await;
     let temp = tempfile::tempdir().expect("tempdir");
     let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
     let groups = GroupStore::new(home.clone()).expect("groups");

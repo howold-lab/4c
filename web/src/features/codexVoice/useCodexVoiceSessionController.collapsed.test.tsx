@@ -7,7 +7,7 @@ import type { CodexVoiceAnalystInfo } from "../../services/api/codexVoice";
 import { CodexVoiceAnalystModal } from "../../components/modals/CodexVoiceAnalystModal";
 vi.mock("./CodexVoiceMessageSources", () => ({ CodexVoiceMessageSources: () => null }));
 import { useCodexVoiceSessionController } from "./useCodexVoiceSessionController";
-import { chetConversationStub } from "../chet/chetTestSupport";
+import { chetConversationStub, chetPanelSettingsProps } from "../chet/chetTestSupport";
 
 const fixture = vi.hoisted(() => ({
   analyst: null as CodexVoiceAnalystInfo | null,
@@ -40,6 +40,7 @@ vi.mock("./codexVoiceMedia", () => ({
   applyOutputDevice: async () => {},
   captureMicrophone: fixture.capture,
   createClientSessionId: () => "isolated-client",
+  microphoneNeedsSecureContext: () => false,
   waitForIceGathering: async () => {},
   waitForDataChannelOpen: async () => {},
 }));
@@ -94,12 +95,15 @@ it("surfaces a new ACP approval while the owned-call Analyst is collapsed", asyn
       }
     },
   );
+  // A call from the voice entry comes back with the agent it was started with.
   const call = {
     generation: "owned-call",
     analyst_generation: "acp-analyst",
     mode: "assistant",
     connected: false,
     voice: "cove",
+    target: { kind: "chet", name: "Chet" },
+    target_revision: 1,
   };
   fixture.analyst = {
     generation: "acp-analyst",
@@ -155,6 +159,7 @@ it("surfaces a new ACP approval while the owned-call Analyst is collapsed", asyn
         <audio ref={controller.audioRef} />
         <button onClick={() => void controller.start()}>start</button>
         <CodexVoiceAnalystModal
+          {...chetPanelSettingsProps()}
           chet={chetConversationStub()}
           isOpen
           isDark={false}
@@ -205,9 +210,7 @@ it("surfaces a new ACP approval while the owned-call Analyst is collapsed", asyn
     );
     expect(
       host
-        .querySelector(
-          '[data-codex-voice-analyst-bar] button[aria-controls="codex-voice-analyst-pane"]',
-        )
+        .querySelector('[data-modal-header] button[aria-controls="codex-voice-analyst-pane"]')
         ?.getAttribute("aria-expanded"),
     ).toBe("false");
     expect(

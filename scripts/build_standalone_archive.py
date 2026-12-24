@@ -48,9 +48,11 @@ def _version(root: Path) -> str:
 def _files(
     root: Path, binary: Path, executable_name: str
 ) -> list[tuple[str, bytes, int]]:
+    executable = binary.read_bytes()
+    license_text = root.joinpath("LICENSE").read_bytes()
     return [
-        (executable_name, binary.read_bytes(), 0o755),
-        ("LICENSE", root.joinpath("LICENSE").read_bytes(), 0o644),
+        (executable_name, executable, 0o755),
+        ("LICENSE", license_text, 0o644),
         ("README.md", root.joinpath("README.md").read_bytes(), 0o644),
         (
             "rust-migration.md",

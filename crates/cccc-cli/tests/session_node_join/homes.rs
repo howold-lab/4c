@@ -10,8 +10,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-#[path = "../session_node_support/daemon.rs"]
-mod daemon;
+use crate::session_node_daemon as daemon;
 
 pub struct Homes {
     temp: tempfile::TempDir,

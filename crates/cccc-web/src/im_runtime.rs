@@ -2,7 +2,7 @@ use cccc_client::DaemonClient;
 use cccc_contracts::Event;
 use cccc_core::{GroupStore, HomeLayout};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
@@ -768,10 +768,7 @@ where
         else {
             return;
         };
-        let mut delivery = OutboundDeliveryState {
-            seen: HashSet::new(),
-            cursor,
-        };
+        let mut delivery = OutboundDeliveryState::new(cursor);
         loop {
             match receiver.recv().await {
                 Ok(event) => {
@@ -825,9 +822,37 @@ where
     })
 }
 
+const MAX_OUTBOUND_SEEN: usize = 8192;
+
 struct OutboundDeliveryState {
-    seen: HashSet<String>,
+    seen: HashSet<Arc<str>>,
+    seen_order: VecDeque<Arc<str>>,
     cursor: Option<String>,
+}
+
+impl OutboundDeliveryState {
+    fn new(cursor: Option<String>) -> Self {
+        Self {
+            seen: HashSet::new(),
+            seen_order: VecDeque::new(),
+            cursor,
+        }
+    }
+
+    fn record_seen(&mut self, event_id: &str) -> bool {
+        if self.seen.contains(event_id) {
+            return false;
+        }
+        let key: Arc<str> = Arc::from(event_id);
+        self.seen.insert(Arc::clone(&key));
+        self.seen_order.push_back(key);
+        while self.seen_order.len() > MAX_OUTBOUND_SEEN {
+            if let Some(oldest) = self.seen_order.pop_front() {
+                self.seen.remove(&oldest);
+            }
+        }
+        true
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -850,7 +875,7 @@ async fn deliver_outbound<S, P, F, Fut>(
     F: Fn(Arc<S>, Vec<AuthorizedChat>, Event) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    if !state.seen.insert(event.id.clone()) {
+    if !state.record_seen(&event.id) {
         return;
     }
     state.cursor.replace(event.id.clone());
@@ -859,10 +884,6 @@ async fn deliver_outbound<S, P, F, Fut>(
     }
     if !event_visible_to_im(&event) {
         return;
-    }
-    if state.seen.len() > 8192 {
-        state.seen.clear();
-        state.seen.insert(event.id.clone());
     }
     let home = scope.home.clone();
     let group_id = scope.group_id.to_owned();
@@ -1370,5 +1391,115 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0]["chat_id"], "chat-1");
         assert_eq!(pending[0]["platform"], "telegram");
+    }
+
+    #[test]
+    fn outbound_seen_evicts_fifo_at_capacity_without_clearing_recent_ids() {
+        let mut state = OutboundDeliveryState::new(None);
+        for index in 0..MAX_OUTBOUND_SEEN {
+            assert!(state.record_seen(&format!("evt-{index}")));
+        }
+        assert_eq!(state.seen.len(), MAX_OUTBOUND_SEEN);
+        assert_eq!(state.seen_order.len(), MAX_OUTBOUND_SEEN);
+        assert!(!state.record_seen("evt-0"));
+        assert!(!state.record_seen(&format!("evt-{}", MAX_OUTBOUND_SEEN - 1)));
+
+        for index in MAX_OUTBOUND_SEEN..(MAX_OUTBOUND_SEEN + 100) {
+            assert!(state.record_seen(&format!("evt-{index}")));
+        }
+        assert_eq!(state.seen.len(), MAX_OUTBOUND_SEEN);
+        assert_eq!(state.seen_order.len(), MAX_OUTBOUND_SEEN);
+        assert!(!state.seen.contains("evt-99"));
+        assert!(!state.record_seen("evt-100"));
+        assert!(!state.record_seen(&format!("evt-{}", MAX_OUTBOUND_SEEN + 99)));
+        assert!(state.record_seen("evt-0"));
+        assert!(!state.seen.contains("evt-100"));
+    }
+
+    #[tokio::test]
+    async fn outbound_replay_keeps_the_message_just_before_the_eviction_boundary() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
+        let store = GroupStore::new(home.clone()).expect("store");
+        let group_id = store.create("IM replay", "").expect("group").group_id;
+        cccc_core::im_state::update(&store, &group_id, |state| {
+            let chat = json!({"chat_id":"chat-1","platform":"telegram","subscribed":true});
+            *state = json!({"authorized":[chat],"subscribers":[chat]});
+            Ok(())
+        })
+        .expect("subscribe");
+        let scope = OutboundScope {
+            home: &home,
+            group_id: &group_id,
+            platform: "telegram",
+        };
+        let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+        let send = |sent: Arc<Mutex<Vec<String>>>, targets: Vec<AuthorizedChat>, event: Event| async move {
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].chat_id, "chat-1");
+            sent.lock().expect("sent").push(event.id);
+        };
+        let mut state = OutboundDeliveryState::new(None);
+        for _ in 1..MAX_OUTBOUND_SEEN {
+            let mut event = Event::new("chat.message", &group_id);
+            event.by = "user".into();
+            deliver_outbound(scope, &sent, &is_outbound, &send, &mut state, event).await;
+        }
+
+        // A fills the window and B evicts its oldest entry. The live feed
+        // repeats both messages after the ledger replay, then delivers C.
+        for id in ["A", "B", "A", "B", "C"] {
+            let mut event = Event::new("chat.message", &group_id);
+            event.id = id.into();
+            event.by = "foreman".into();
+            event.data.insert("to".into(), json!(["user"]));
+            event.data.insert("text".into(), json!("same text"));
+            deliver_outbound(scope, &sent, &is_outbound, &send, &mut state, event).await;
+        }
+        assert_eq!(*sent.lock().expect("sent"), ["A", "B", "C"]);
+        assert_eq!(state.cursor.as_deref(), Some("C"));
+    }
+
+    #[tokio::test]
+    async fn deliver_outbound_bounds_seen_set_on_filtered_events_and_deduplicates_replays() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
+        let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut state = OutboundDeliveryState::new(None);
+        let scope = OutboundScope {
+            home: &home,
+            group_id: "g_test",
+            platform: "telegram",
+        };
+        let send = |sent: Arc<Mutex<Vec<String>>>, _, event: Event| async move {
+            sent.lock().expect("sent").push(event.id);
+        };
+
+        for index in 0..(MAX_OUTBOUND_SEEN + 16) {
+            let mut event = Event::new("chat.message", "g_test");
+            event.id = format!("filtered-{index}");
+            event.by = "user".into();
+            deliver_outbound(scope, &sent, &is_outbound, &send, &mut state, event).await;
+        }
+        assert_eq!(state.seen.len(), MAX_OUTBOUND_SEEN);
+        assert_eq!(state.seen_order.len(), MAX_OUTBOUND_SEEN);
+        assert_eq!(
+            state.cursor,
+            Some(format!("filtered-{}", MAX_OUTBOUND_SEEN + 15))
+        );
+        assert!(sent.lock().expect("sent").is_empty());
+
+        for id in ["outbound-1", "outbound-2", "outbound-1"] {
+            let mut event = Event::new("chat.message", "g_test");
+            event.id = id.into();
+            event.by = "foreman".into();
+            deliver_outbound(scope, &sent, &is_outbound, &send, &mut state, event).await;
+        }
+        assert_eq!(
+            *sent.lock().expect("sent"),
+            vec!["outbound-1", "outbound-2"]
+        );
+        assert_eq!(state.seen.len(), MAX_OUTBOUND_SEEN);
+        assert_eq!(state.seen_order.len(), MAX_OUTBOUND_SEEN);
     }
 }

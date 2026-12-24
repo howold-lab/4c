@@ -15,15 +15,19 @@ export function VoiceAudioSettings({
   devices,
   focusRequest = 0,
   initialFocusRef,
+  alwaysOpen = false,
 }: {
   active: boolean;
   devices: ReturnType<typeof useVoiceAudioDevices>;
   focusRequest?: number;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  /** Shown as its own tab: always open, with nothing to fold. */
+  alwaysOpen?: boolean;
 }) {
   const { t } = useTranslation("settings");
   const { preferences, update, storageError } = useVoiceAudioStore();
-  const [expanded, setExpanded] = useState(focusRequest > 0);
+  const [expandedState, setExpanded] = useState(focusRequest > 0);
+  const expanded = alwaysOpen || expandedState;
   const error = storageError ? t("voiceAudio.storageUnavailable") : devices.error;
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -71,17 +75,19 @@ export function VoiceAudioSettings({
             )
           }
           actions={
-            <CollapsibleTrigger
-              className={classNames(secondaryButtonClass(), "inline-flex items-center gap-1.5")}
-            >
-              <LcdIcon
-                icon={ChevronDown}
-                glyph="chevron-down"
-                size={14}
-                aria-hidden="true"
-                className={classNames("transition-transform", expanded && "rotate-180")}
-              />
-            </CollapsibleTrigger>
+            alwaysOpen ? undefined : (
+              <CollapsibleTrigger
+                className={classNames(secondaryButtonClass(), "inline-flex items-center gap-1.5")}
+              >
+                <LcdIcon
+                  icon={ChevronDown}
+                  glyph="chevron-down"
+                  size={14}
+                  aria-hidden="true"
+                  className={classNames("transition-transform", expanded && "rotate-180")}
+                />
+              </CollapsibleTrigger>
+            )
           }
         >
           <CollapsiblePanel id="voice-audio-body" keepMounted className="p-0">

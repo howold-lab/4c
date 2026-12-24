@@ -36,6 +36,7 @@ type BodyStyleSnapshot = { overflow: string; position: string; top: string; widt
 
 const modalStack: string[] = [];
 const modalElements = new Map<string, HTMLElement>();
+let sessionOriginFocus: HTMLElement | null = null;
 let bodySnapshot: BodyStyleSnapshot | null = null;
 let lockedScrollY = 0;
 
@@ -213,10 +214,18 @@ export function useModalA11y<ElementType extends HTMLElement = HTMLDivElement>(
     // Focus goes back to where it was when the modal opened. Running again for
     // new options while open, such as another initial field, keeps that place:
     // what has focus by then may be a control the change removed.
+    const openingFirstModal = modalStack.length === 0;
     if (!openedRef.current) {
       openedRef.current = true;
       previousFocusRef.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    if (
+      openingFirstModal &&
+      previousFocusRef.current &&
+      previousFocusRef.current !== document.body
+    ) {
+      sessionOriginFocus = previousFocusRef.current;
     }
 
     pushModal(id);
@@ -246,9 +255,17 @@ export function useModalA11y<ElementType extends HTMLElement = HTMLDivElement>(
       if (modalStack.length === 0) {
         unlockBodyScroll();
         const previous = previousFocusRef.current;
-        if (previous && document.contains(previous) && typeof previous.focus === "function") {
-          previous.focus({ preventScroll: preventReturnScroll });
+        // 二级弹窗（如从手机更多菜单打开的文件/设置弹窗）关闭时，若原触发按钮已随菜单卸载，回退到最初页面触发点。
+        const target =
+          previous && previous !== document.body && document.contains(previous)
+            ? previous
+            : sessionOriginFocus && document.contains(sessionOriginFocus)
+              ? sessionOriginFocus
+              : null;
+        if (target && typeof target.focus === "function") {
+          target.focus({ preventScroll: preventReturnScroll });
         }
+        sessionOriginFocus = null;
       } else {
         const previous = previousFocusRef.current;
         requestAnimationFrame(() => focusTopModal(previous));

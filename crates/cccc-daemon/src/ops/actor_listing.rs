@@ -23,6 +23,7 @@ fn list_snapshot(
 ) -> Result<Vec<Value>, OpError> {
     let include_internal = bool_arg(request, "include_internal");
     let include_unread = bool_arg(request, "include_unread");
+    let include_manual_start = bool_arg(request, "include_manual_start");
     let actor_ids = group
         .actors
         .iter()
@@ -46,12 +47,15 @@ fn list_snapshot(
             let mut value = super::actor_runtime::actor_response(home, &group.group_id, &actor);
             if let Some(object) = value.as_object_mut() {
                 if status.available {
-                    object.extend(runtime_session::actor_fields(
-                        home,
-                        &group.group_id,
-                        &actor.id,
-                    ));
+                    object.extend(runtime_session::listed_actor_fields(home, group, &actor));
                     object.insert("running".into(), Value::Bool(status.running));
+                    if include_manual_start
+                        && !status.running
+                        && !object.contains_key("runtime_retired")
+                        && manual_start_required(home, group, &actor)
+                    {
+                        object.insert("runtime_manual_start_required".into(), Value::Bool(true));
+                    }
                     let actual =
                         super::local_headless::structured_state(&group.group_id, &actor.id);
                     let retained_pty = cccc_runtime::status(&group.group_id, &actor.id)
@@ -61,7 +65,12 @@ fn list_snapshot(
                         object.insert("runner_effective".into(), actual["runner"].clone());
                         object.insert(
                             "effective_runtime_mode".into(),
-                            actual["runtime_mode"].clone(),
+                            if actual["runtime"] == "grok" && actual["runner"] == "headless" {
+                                // A retained Grok owner may predate the member mode selector.
+                                json!("acp")
+                            } else {
+                                actual["runtime_mode"].clone()
+                            },
                         );
                         object.insert("effective_runtime".into(), actual["runtime"].clone());
                     } else if retained_pty {
@@ -120,6 +129,22 @@ fn list_snapshot(
             Ok(value)
         })
         .collect()
+}
+
+pub(crate) fn manual_start_required(home: &HomeLayout, group: &GroupDoc, actor: &Actor) -> bool {
+    use cccc_contracts::ActorRuntime;
+
+    // Delivery without an owner uses the saved runtime. Restore resolves the
+    // profile first. Show the hint only when both paths use the DeepSeek gate.
+    actor.enabled
+        && actor.external_session_id.is_empty()
+        && actor.runtime == ActorRuntime::Deepseek
+        && cccc_core::runtime_switches::pending_for(group, actor).is_none()
+        && matches!(
+            super::actor_profile_runtime::configured_runtime(home, actor),
+            Ok(ActorRuntime::Deepseek)
+        )
+        && super::deepseek_runtime::manual_restart_observed(home, group, actor)
 }
 
 fn web_model_queue_fields(
@@ -188,6 +213,47 @@ fn bool_arg(request: &DaemonRequest, name: &str) -> bool {
         Value::String(value) => matches!(value.to_lowercase().as_str(), "1" | "true" | "yes"),
         _ => false,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn rows_select_the_receipt_of_the_listed_snapshot() {
+    use cccc_contracts::{ActorRuntime, RuntimeMode};
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let home = HomeLayout::from_path(temp.path().join("cccc")).expect("fixture home");
+    home.initialize().expect("initialize fixture home");
+    let store = GroupStore::new(home.clone()).expect("fixture store");
+    let mut group = store.create("Receipts", "").expect("fixture group");
+    let mut actor = Actor::new("controlled");
+    actor.runtime = ActorRuntime::Kimi;
+    group.actors.push(actor);
+    store.save(&group).expect("save the terminal member");
+    let id = group.group_id.clone();
+    let terminal = json!({"status": "terminal-receipt"});
+    runtime_session::restore_snapshot(&home, &id, "controlled", terminal.as_object())
+        .expect("write terminal receipt");
+    let acp =
+        runtime_session::native_acp::receipt_path(&home, &id, "controlled", ActorRuntime::Kimi)
+            .expect("ACP receipt path");
+    cccc_core::fs::write_json(&acp, &json!({"attempted": true})).expect("write ACP receipt");
+    // The saved member reads the terminal receipt; the listed snapshot selects ACP.
+    assert_eq!(
+        runtime_session::actor_fields(&home, &id, "controlled")["runtime_session_status"],
+        "terminal-receipt"
+    );
+    group.actors[0].runtime_mode = RuntimeMode::Acp;
+    let request = DaemonRequest {
+        v: 1,
+        op: "actor_list".into(),
+        args: Map::new(),
+    };
+    let rows = list(&home, &group, &request).expect("list the snapshot");
+    assert_eq!(rows[0]["runtime_session_status"], "usable");
+    assert_eq!(rows[0]["runtime_session_resume_eligible"], true);
+    std::fs::remove_file(&acp).expect("remove ACP receipt");
+    let rows = list(&home, &group, &request).expect("list again");
+    assert_eq!(rows[0]["runtime_session_status"], Value::Null);
+    assert_eq!(rows[0]["runtime_session_resume_eligible"], false);
 }
 
 #[cfg(all(test, unix))]

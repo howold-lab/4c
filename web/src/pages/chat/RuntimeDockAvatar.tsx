@@ -8,14 +8,12 @@ export function RuntimeDockAvatar({
   item,
   isDark,
   isSmallScreen,
-  isInspectorOpen,
   isChip,
   lcdRing,
 }: {
   item: RuntimeDockItem;
   isDark: boolean;
   isSmallScreen: boolean;
-  isInspectorOpen: boolean;
   isChip: boolean;
   lcdRing: ReactNode;
 }) {
@@ -27,19 +25,13 @@ export function RuntimeDockAvatar({
         runtime={item.runtime}
         title={item.actorLabel}
         isDark={isDark}
-        sizeClassName={
-          isChip ? "h-8 w-8" : isSmallScreen ? "h-[33px] w-[33px]" : "h-[37px] w-[37px]"
-        }
-        textClassName={isChip ? "text-[0.8125rem]" : undefined}
+        sizeClassName={isChip ? "h-7 w-7" : isSmallScreen ? "h-[30px] w-[30px]" : "h-8 w-8"}
+        textClassName={isChip ? "text-xs" : undefined}
         className={classNames(
           "lcd-tile",
-          !isChip &&
-            "relative z-10 border-transparent shadow-[0_18px_34px_-22px_rgba(15,23,42,0.68)]",
-          !isChip && item.runner === "headless" && (isDark ? "bg-slate-900" : "bg-slate-50"),
+          !isChip && "relative z-10 border-transparent shadow-[0_8px_20px_-14px_rgba(0,0,0,0.45)]",
+          !isChip && item.runner === "headless" && "bg-[var(--color-bg-elevated)]",
         )}
-        accentRingClassName={
-          !isChip && isInspectorOpen ? (isDark ? "ring-white/10" : "ring-black/10") : null
-        }
       />
       {lcdRing}
     </>

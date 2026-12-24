@@ -1,10 +1,14 @@
+use super::deepseek;
 use super::events::{
-    ActiveTurn, ToolCall, handle_notification, publish_approval_required, publish_started,
-    settle_turn, status_from_stop_reason,
+    ActiveTurn, ToolCall, handle_notification, publish_approval_required,
+    publish_permission_status, publish_started, settle_report, settle_turn,
+    status_from_stop_reason,
 };
 use super::framing::{parse_frame, write_message};
 use super::pending::PendingKind;
-use super::permissions::{pending_request, permission_response};
+use super::permissions::{
+    Permissions, pending_request, permission_response, take_finished_request,
+};
 use super::{
     AcpCommand, AnalystEvent, MANAGED_AGENT_DISCONNECTED_METHOD, PermissionPolicy, PrivateValues,
     PromptCompletion, TurnEnd,
@@ -55,11 +59,13 @@ pub(super) async fn run(
     runtime: &'static str,
     permission_policy: PermissionPolicy,
     prompt_completion: PromptCompletion,
-    permissions: Arc<Mutex<std::collections::BTreeMap<String, Value>>>,
+    permissions: Arc<Mutex<Permissions>>,
     prompt_receipt: SharedPromptReceipt,
     private_values: PrivateValues,
     open_prompt: Arc<AtomicBool>,
+    deepseek: Option<crate::ops::deepseek_runtime::Policy>,
 ) {
+    let mut silence = deepseek::Silence::default();
     let _open_prompt_cleared = OpenPromptGuard(Arc::clone(&open_prompt));
     let diagnostic_values = private_values.diagnostics();
     let mut next_id = 1_u64;
@@ -91,11 +97,25 @@ pub(super) async fn run(
             Ordering::Release,
         );
         if active.is_none()
-            && let Err(error) = expire_permissions(&stdin, &permissions, false).await
+            && let Err(error) = expire_permissions(&stdin, &permissions).await
         {
             break error.to_string();
         }
         tokio::select! {
+            _ = silence.wait(), if deepseek.is_some() && active.is_some() => {
+                if cancelling_turn_id.is_some() {
+                    break deepseek::TIMEOUT.to_owned();
+                }
+                let now = Instant::now();
+                silence.cancel(now);
+                cancelling_turn_id = active.as_ref().map(|turn| turn.turn_id.clone());
+                let cancel = write_message(&stdin, json!({
+                    "jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":session_id}
+                }));
+                if !matches!(tokio::time::timeout_at(now + super::STOP_TIMEOUT, cancel).await, Ok(Ok(()))) {
+                    break deepseek::TIMEOUT.to_owned();
+                }
+            }
             _ = &mut settle_timer, if deferred_settlement.is_some() => {
                 let settlement = deferred_settlement
                     .take()
@@ -195,6 +215,14 @@ pub(super) async fn run(
                     });
                     match write_message(&stdin, message).await {
                         Ok(()) => {
+                            if deepseek.is_some() {
+                                silence.progress(Instant::now());
+                                // Show work immediately. Only admission can open a journal turn.
+                                super::events::publish(&events, &generation, json!({
+                                    "method":"cccc/pendingInput",
+                                    "params":{"threadId":session_id,"turnId":turn_id}
+                                }));
+                            }
                             pending.insert(id, PendingKind::Prompt {
                                 turn_id: turn_id.clone(),
                                 delegation_id: request.delegation_id,
@@ -253,7 +281,7 @@ pub(super) async fn run(
                         let _ = response.send(Err(io::Error::new(io::ErrorKind::InvalidInput, "ACP cancel targets a different pending input")));
                         continue;
                     }
-                    if let Err(error) = expire_permissions(&stdin,&permissions,true).await {
+                    if let Err(error) = expire_permissions(&stdin,&permissions).await {
                         let _ = response.send(Err(error));
                         break "ACP pending approvals could not be cancelled".into();
                     }
@@ -284,18 +312,19 @@ pub(super) async fn run(
                         let _ = response.send(Err(io::Error::new(io::ErrorKind::NotFound,"Permission request is no longer pending")));
                         continue;
                     };
-                    if request["_cccc_turn_id"].as_str() != active.as_ref().map(|turn| turn.turn_id.as_str()) || cancelling_turn_id.is_some() {
+                    if Some(request.turn_id.as_str()) != active.as_ref().map(|turn| turn.turn_id.as_str()) || cancelling_turn_id.is_some() {
                         let _ = response.send(Err(io::Error::new(io::ErrorKind::NotFound,"ACP interaction belongs to a retired turn")));
                         continue;
                     }
-                    let result = reply["allow"].as_bool().map(|allow| permission_response(&request, if allow { PermissionPolicy::AllowOnce } else { PermissionPolicy::Reject }).0).ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"Tool permission requires boolean allow"));
-                    let result = match result { Ok(result) => result, Err(error) => { let _ = response.send(Err(error)); continue; } };
-                    let result = write_message(&stdin, json!({"jsonrpc":"2.0","id":request["id"],"result":result})).await;
+                    let result = match request.answer(&reply) {
+                        Ok(result) => result,
+                        Err(error) => { let _ = response.send(Err(error)); continue; }
+                    };
+                    let result = write_message(&stdin, json!({"jsonrpc":"2.0","id":request.message["id"],"result":result})).await;
                     let failed = result.is_err();
                     if result.is_ok() {
                         let still_waiting = if let Ok(mut items) = permissions.lock() { items.remove(&request_id); !items.is_empty() } else { false };
-                        let flags = if still_waiting { vec!["waitingOnApproval"] } else { vec![] };
-                        let _ = events.send(AnalystEvent {generation:generation.clone(),requested_delegation_id:None,message:json!({"method":"thread/status/changed","params":{"threadId":session_id,"status":{"type":"active","activeFlags":flags}}})});
+                        publish_permission_status(&events, &generation, &session_id, still_waiting);
                     }
                     let _ = response.send(result);
                     if failed { break "ACP permission response could not be delivered".into(); }
@@ -438,13 +467,37 @@ pub(super) async fn run(
                     Ok(message) => message,
                     Err(error) => break error.to_string(),
                 };
-                if prompt_completion == PromptCompletion::ResponseWithActivityReceipt
-                    && loading_request_id.is_none()
+                let live = loading_request_id.is_none()
                     && message.pointer("/params/_meta/isReplay").and_then(Value::as_bool) != Some(true)
-                    && message.pointer("/params/sessionId").and_then(Value::as_str) == Some(session_id.as_str())
-                    && (is_turn_activity(&message) || message["method"] == "session/request_permission")
+                    && message.pointer("/params/sessionId").and_then(Value::as_str) == Some(session_id.as_str());
+                if deepseek.is_some() && message["method"] == "session/update" {
+                    if !live || session_id.is_empty() || message.get("id").is_some() {
+                        continue;
+                    }
+                    let update = &message["params"]["update"];
+                    if active.is_none() {
+                        if let Some((id, text)) = deepseek::idle_text(update) {
+                            super::events::publish(&events, &generation, json!({
+                                "method":"cccc/backgroundMessage",
+                                "params":{"threadId":session_id,"messageId":id,"text":text}
+                            }));
+                        }
+                        continue;
+                    }
+                    if deepseek::progress(update) {
+                        if cancelling_turn_id.is_none() {
+                            silence.progress(Instant::now());
+                        }
+                    } else if update["sessionUpdate"] != "user_message_chunk" {
+                        continue;
+                    }
+                }
+                if prompt_completion == PromptCompletion::ResponseWithActivityReceipt && live
+                    && (deepseek.is_none() || cancelling_turn_id.is_none())
+                    && (is_turn_activity(&message) || (message["method"] == "session/request_permission"
+                        && (deepseek.is_none() || message.get("id").is_some())))
                 {
-                    admit_activity_prompt(&mut pending,&mut active,&events,&generation,&session_id);
+                    admit_activity_prompt(&mut pending, &mut active, &events, &generation, &session_id);
                 }
                 if let Some(method) = message.get("method").and_then(Value::as_str) {
                     if message.get("id").is_some() {
@@ -453,17 +506,13 @@ pub(super) async fn run(
                             if active.is_none() || loading_request_id.is_some() || cancelling_turn_id.is_some()
                                 || message.pointer("/params/sessionId").and_then(Value::as_str) != Some(session_id.as_str())
                                 || message.pointer("/params/_meta/isReplay").and_then(Value::as_bool) == Some(true) {
-                                if let Err(error) = write_message(&stdin,json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})).await { break error.to_string(); }
+                                if let Err(error) = cancel_permission(&stdin, &id).await { break error.to_string(); }
                                 continue;
                             }
                             if permission_policy == PermissionPolicy::Interactive {
-                                if active.is_none() || message.pointer("/params/sessionId").and_then(Value::as_str) != Some(session_id.as_str()) || message.pointer("/params/_meta/isReplay").and_then(Value::as_bool) == Some(true) {
-                                    if let Err(error) = write_message(&stdin,json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})).await { break error.to_string(); }
-                                    continue;
-                                }
-                                let (token, permission) = pending_request(&message, &active.as_ref().expect("live ACP permission").turn_id);
+                                let (token, permission) = pending_request(message, &active.as_ref().expect("live ACP permission").turn_id);
                                 if let Ok(mut items) = permissions.lock() { items.insert(token, permission); }
-                                let _ = events.send(AnalystEvent {generation:generation.clone(),requested_delegation_id:None,message:json!({"method":"thread/status/changed","params":{"threadId":session_id,"status":{"type":"active","activeFlags":["waitingOnApproval"]}}})});
+                                publish_permission_status(&events, &generation, &session_id, true);
                                 let _ = events.send(AnalystEvent {generation:generation.clone(),requested_delegation_id:None,message:json!({"method":"cccc/approvalRequired","params":{"threadId":session_id}})});
                                 continue;
                             }
@@ -472,7 +521,9 @@ pub(super) async fn run(
                             if let Err(error) = write_message(&stdin, json!({"jsonrpc":"2.0","id":id,"result":result})).await {
                                 break error.to_string();
                             }
-                            if !allowed {
+                            if deepseek.is_some() {
+                                silence.progress(Instant::now());
+                            } else if !allowed {
                                 publish_approval_required(
                                     &events,
                                     &generation,
@@ -530,7 +581,7 @@ pub(super) async fn run(
                             Ok(false) => {}
                             Err(error) => break error,
                         }
-                        handle_notification(
+                        let finished = handle_notification(
                             method,
                             &message,
                             &events,
@@ -540,6 +591,20 @@ pub(super) async fn run(
                             &mut tool_calls,
                             diagnostic_values,
                         );
+                        if permission_policy == PermissionPolicy::Interactive
+                            && let (Some(call_id), Some(turn)) = (finished, active.as_ref())
+                        {
+                            let closed = permissions.lock().ok().and_then(|mut items| {
+                                let request = take_finished_request(&mut items, turn, call_id)?;
+                                Some((request, !items.is_empty()))
+                            });
+                            if let Some((request, still_waiting)) = closed {
+                                if let Err(error) = cancel_permission(&stdin, &request.message["id"]).await {
+                                    break error.to_string();
+                                }
+                                publish_permission_status(&events, &generation, &session_id, still_waiting);
+                            }
+                        }
                         if active.is_none() {
                             deferred_settlement = None;
                             cancelling_turn_id = None;
@@ -569,7 +634,15 @@ pub(super) async fn run(
                 if loading_request_id == Some(id) {
                     loading_request_id = None;
                 }
-                let result = if let Some(error) = message.get("error") {
+                let failure = match (&deepseek, &kind, message.get("error")) {
+                    (Some(policy), PendingKind::Prompt { .. }, Some(error)) => {
+                        Some(deepseek::Failure::record(policy, &generation, error, diagnostic_values))
+                    }
+                    _ => None,
+                };
+                let result = if let Some(failure) = &failure {
+                    Err(failure.error())
+                } else if let Some(error) = message.get("error") {
                     let method = match &kind {
                         PendingKind::Request { method, .. } => method.as_str(),
                         PendingKind::Prompt { .. } => "session/prompt",
@@ -620,8 +693,29 @@ pub(super) async fn run(
                         response,
                         ..
                     } => {
+                        let timeout = std::mem::take(&mut silence).timed_out;
+                        let cancelling = cancelling_turn_id.as_deref() == Some(turn_id.as_str());
+                        let gate = failure.as_ref().is_some_and(|error| error.stop);
+                        if deepseek.is_some()
+                            && let Some(error) = deepseek::pending_rejection(
+                                &message, failure.as_ref(), cancelling, timeout,
+                            )
+                            && let Some(response) = response
+                        {
+                            clear_unadmitted_turn(&mut active, &turn_id);
+                            super::events::publish(&events, &generation, json!({
+                                "method":"cccc/pendingInput",
+                                "params":{"threadId":session_id,"turnId":null}
+                            }));
+                            cancelling_turn_id = None;
+                            let _ = response.send(Err(error));
+                            if gate {
+                                break "DeepSeek manual restart required".to_owned();
+                            }
+                            continue;
+                        }
                         match result {
-                            Err(error) if response.is_some() => {
+                            Err(error) if response.is_some() && deepseek.is_none() => {
                                 clear_unadmitted_turn(&mut active, &turn_id);
                                 let cancelled = cancelling_turn_id.as_deref() == Some(turn_id.as_str());
                                 let error = if cancelled {
@@ -681,9 +775,23 @@ pub(super) async fn run(
                                         }
                                         settled => settled,
                                     },
+                                    Err(error) if reports_unknown_execution(runtime, &message) => {
+                                        ("unconfirmed", Some(error.to_string()))
+                                    }
                                     Err(error) => ("failed", Some(error.to_string())),
                                 };
-                                if prompt_completion != PromptCompletion::BoundedPostResponseDrain {
+                                if deepseek.is_some() {
+                                    let (status, detail) = if timeout {
+                                        ("failed", deepseek::timeout_detail())
+                                    } else {
+                                        (status, failure.map(|failure| failure.detail).unwrap_or_else(|| json!(error)))
+                                    };
+                                    settle_report(&events, &generation, &session_id, &turn_id, status, detail, &mut active);
+                                    cancelling_turn_id = None;
+                                    if gate {
+                                        break "DeepSeek manual restart required".to_owned();
+                                    }
+                                } else if prompt_completion != PromptCompletion::BoundedPostResponseDrain {
                                     settle_turn(
                                         &events,
                                         &generation,
@@ -718,6 +826,30 @@ pub(super) async fn run(
             }
         }
     };
+    if deepseek.is_some()
+        && let Some(id) = active
+            .as_ref()
+            .filter(|turn| turn.admitted)
+            .map(|turn| turn.turn_id.clone())
+    {
+        let detail = if silence.timed_out {
+            json!({"code":"timeout","message":deepseek::TIMEOUT})
+        } else {
+            json!(super::diagnostic::sanitize(
+                &terminal_error,
+                diagnostic_values
+            ))
+        };
+        settle_report(
+            &events,
+            &generation,
+            &session_id,
+            &id,
+            "failed",
+            detail,
+            &mut active,
+        );
+    }
     open_prompt.store(false, Ordering::Release);
     if let Ok(mut items) = permissions.lock() {
         items.clear();
@@ -853,26 +985,28 @@ fn flush_notifications(
     }
 }
 
+async fn cancel_permission(stdin: &Arc<Mutex<ChildStdin>>, id: &Value) -> io::Result<()> {
+    write_message(
+        stdin,
+        json!({
+            "jsonrpc":"2.0", "id":id, "result":{"outcome":{"outcome":"cancelled"}}
+        }),
+    )
+    .await
+}
+
 async fn expire_permissions(
     stdin: &Arc<Mutex<ChildStdin>>,
-    permissions: &Arc<Mutex<std::collections::BTreeMap<String, Value>>>,
-    all: bool,
+    permissions: &Arc<Mutex<Permissions>>,
 ) -> io::Result<()> {
     let expired = {
         let mut items = permissions
             .lock()
             .map_err(|_| io::Error::other("ACP permission state lock poisoned"))?;
-        let keys = items
-            .iter()
-            .filter(|(_, message)| all || message["_cccc_turn_id"].is_string())
-            .map(|(key, _)| key.clone())
-            .collect::<Vec<_>>();
-        keys.into_iter()
-            .filter_map(|key| items.remove(&key))
-            .collect::<Vec<_>>()
+        std::mem::take(&mut *items)
     };
-    for message in expired {
-        write_message(stdin,json!({"jsonrpc":"2.0","id":message["id"],"result":{"outcome":{"outcome":"cancelled"}}})).await?;
+    for request in expired.into_values() {
+        cancel_permission(stdin, &request.message["id"]).await?;
     }
     Ok(())
 }
@@ -1124,6 +1258,16 @@ fn prompt_admission_kind(message: &str) -> io::ErrorKind {
     }
 }
 
+fn reports_unknown_execution(runtime: &str, response: &Value) -> bool {
+    // Hermes identifies a lost turn on the prompt's error reply. Match its
+    // marker before diagnostic formatting or redaction.
+    runtime == "hermes"
+        && response["error"]["message"]
+            .as_str()
+            .and_then(|message| message.split(':').next())
+            == Some("unknown_execution")
+}
+
 fn rpc_error(
     runtime: &str,
     method: &str,
@@ -1145,7 +1289,12 @@ fn rpc_error(
             ("qoder", "Authentication required: Authentication is required.") => {
                 return AcpAuthenticationRequired::QoderSignIn.into_io();
             }
-            ("vibe", "Missing API key for mistral provider.") => {
+            // Vibe 3.2.3 signs in to Mistral by default and refuses with the first
+            // sentence; with that sign-in turned off it names the missing API key.
+            (
+                "vibe",
+                "Sign in to Mistral to continue." | "Missing API key for mistral provider.",
+            ) => {
                 return AcpAuthenticationRequired::VibeCredentials.into_io();
             }
             // Copilot CLI and Kimi Code, signed out, refuse both methods this way.
@@ -1161,6 +1310,13 @@ fn rpc_error(
             }
             ("droid", message) if message.starts_with("Authentication required:") => {
                 return AcpAuthenticationRequired::DroidSignIn.into_io();
+            }
+            // Auggie 1.3.0 gives this specific refusal on session/new.
+            (
+                "auggie",
+                "Authentication required: Run `auggie auth login` in your terminal, then retry.",
+            ) if method == "session/new" => {
+                return AcpAuthenticationRequired::AuggieSignIn.into_io();
             }
             // Grok Build answers a new session this way when signed out. A load is
             // left to its own resume handling.
@@ -1219,9 +1375,19 @@ fn rpc_error(
 
 #[cfg(test)]
 mod tests {
-    use super::{PrivateValues, admit_matching_native_input, rpc_error};
-
+    use super::{PrivateValues, admit_matching_native_input, reports_unknown_execution, rpc_error};
     use serde_json::json;
+
+    #[test]
+    fn hermes_unknown_execution_keeps_its_distinct_rpc_outcome() {
+        let unknown =
+            json!({"error":{"code":-32603,"message":"unknown_execution: gateway lost the turn"}});
+        assert!(reports_unknown_execution("hermes", &unknown));
+        assert!(!reports_unknown_execution("devin", &unknown));
+        let ordinary =
+            json!({"error":{"code":-32603,"message":"Failed to start unknown_execution"}});
+        assert!(!reports_unknown_execution("hermes", &ordinary));
+    }
 
     #[test]
     fn only_antigravity_session_setup_maps_its_captured_authentication_refusal() {
@@ -1324,10 +1490,14 @@ mod tests {
         use std::io::ErrorKind;
 
         let no_key = json!({"code":-32000,"message":"Missing API key for mistral provider."});
+        let signed_out = json!({"code":-32000,"message":"Sign in to Mistral to continue."});
         let busy = json!({"code":-32603,"message":"A turn is already running"});
         let private = PrivateValues::DiagnosticsAndAdmission(vec!["running".into()]);
-        for method in ["session/new", "session/load"] {
-            let error = rpc_error("vibe", method, &no_key, &private);
+        for (method, refusal) in ["session/new", "session/load"]
+            .into_iter()
+            .flat_map(|method| [(method, &signed_out), (method, &no_key)])
+        {
+            let error = rpc_error("vibe", method, refusal, &private);
             assert_eq!(
                 AcpAuthenticationRequired::from_io(&error),
                 Some(AcpAuthenticationRequired::VibeCredentials)
@@ -1335,7 +1505,7 @@ mod tests {
             assert!(error.to_string().contains("vibe-acp --setup"));
             assert!(!error.to_string().contains("Qoder"));
             assert!(
-                AcpAuthenticationRequired::from_io(&rpc_error("qoder", method, &no_key, &private))
+                AcpAuthenticationRequired::from_io(&rpc_error("qoder", method, refusal, &private))
                     .is_none()
             );
             let no_qoder_login = json!({"code":-32000,"message":"Authentication required: Authentication is required."});
@@ -1349,8 +1519,10 @@ mod tests {
                 .is_none()
             );
         }
-        let error = rpc_error("vibe", "session/prompt", &no_key, &private);
-        assert!(AcpAuthenticationRequired::from_io(&error).is_none());
+        for refusal in [&signed_out, &no_key] {
+            let error = rpc_error("vibe", "session/prompt", refusal, &private);
+            assert!(AcpAuthenticationRequired::from_io(&error).is_none());
+        }
         assert_eq!(
             rpc_error("vibe", "session/prompt", &busy, &private).kind(),
             ErrorKind::WouldBlock
@@ -1367,6 +1539,35 @@ mod tests {
 
     use std::io;
     use tokio::sync::broadcast;
+    #[test]
+    fn auggie_requires_its_own_sign_in_refusal_on_a_new_session() {
+        use crate::ops::codex_voice_analyst::AcpAuthenticationRequired as Auth;
+        let message =
+            "Authentication required: Run `auggie auth login` in your terminal, then retry.";
+        let private = PrivateValues::DiagnosticsOnly(Vec::new());
+        let reason = |runtime, method, code, message: &str| {
+            let error = json!({"code":code, "message":message});
+            Auth::from_io(&rpc_error(runtime, method, &error, &private))
+        };
+        assert_eq!(
+            reason("auggie", "session/new", -32000, message),
+            Some(Auth::AuggieSignIn)
+        );
+        for method in ["session/load", "session/prompt"] {
+            assert_eq!(reason("auggie", method, -32000, message), None);
+        }
+        assert_eq!(reason("auggie", "session/new", -32603, message), None);
+        assert_eq!(reason("devin", "session/new", -32000, message), None);
+        assert_eq!(
+            reason(
+                "auggie",
+                "session/new",
+                -32000,
+                "Authentication required: other"
+            ),
+            None
+        );
+    }
 
     #[test]
     fn diagnostic_only_private_values_preserve_prompt_admission() {

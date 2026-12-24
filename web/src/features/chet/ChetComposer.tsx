@@ -6,7 +6,7 @@ import { Textarea } from "../../components/ui/textarea";
 import type { ProcessRecoveryOwner } from "../../services/api/processRecovery";
 import { chetRefusalText } from "./chetText";
 import type { ChetComposerProblem } from "./useChetConversation";
-import { isComposerSendKeystroke, useComposerSendKey } from "../../stores/composerSendKey";
+import { isComposerSendKeystroke } from "../../stores/composerSendKey";
 
 function Notice({
   tone,
@@ -47,8 +47,7 @@ export function ChetComposer({
   onSend,
   onDismissProblem,
   onReviewRecovery,
-  voiceStatus,
-  voiceActions,
+  sendBlocked = "",
 }: {
   draft: string;
   storageAvailable: boolean;
@@ -58,12 +57,9 @@ export function ChetComposer({
   onSend(): void;
   onDismissProblem(): void;
   onReviewRecovery(owners: ProcessRecoveryOwner[]): void;
-  /** Voice choices and call state, shown at the start of the action row. */
-  voiceStatus?: ReactNode;
-  /** Voice controls placed beside Send. */
-  voiceActions?: ReactNode;
+  /** Why nothing can be sent now (Chet is stopped); the draft stays editable. */
+  sendBlocked?: string;
 }) {
-  const sendKey = useComposerSendKey();
   const { t } = useTranslation("modals");
 
   let notice: ReactNode = null;
@@ -105,43 +101,45 @@ export function ChetComposer({
       data-chet-composer
       onSubmit={(event) => {
         event.preventDefault();
-        onSend();
+        if (!sendBlocked) onSend();
       }}
     >
       <div className="mx-auto flex max-w-3xl flex-col gap-2">
         {notice}
         {/* One box for the text and its actions; a style may draw it as a single surface. */}
-        <div className="flex flex-col gap-2" data-chet-composer-box>
+        <div className="relative min-w-0" data-chet-composer-box>
           <Textarea
-            className="min-h-16 max-h-40 resize-none"
+            className="min-h-16 max-h-40 w-full resize-none pr-24"
             value={draft}
             rows={2}
             aria-label={t("chet.composer.inputLabel")}
             placeholder={t("chet.composer.placeholder")}
-            title={
-              // The title mirrors the composer's send-key preference: Enter sends only
-              // when that preference is set, and the hint says so.
-              sendKey === "enter" ? t("chat:sendKeyEnter") : t("chet.composer.sendHint")
-            }
+            title={t("chat:sendKeyEnter")}
             onChange={(event) => onText(event.target.value)}
             onKeyDown={(event) => {
               const native = event.nativeEvent as KeyboardEvent & { keyCode?: number };
               if (native.isComposing || native.keyCode === 229) return;
               if (event.key !== "Enter") return;
-              if (!isComposerSendKeystroke(sendKey, event)) return;
+              if (!isComposerSendKeystroke(event)) return;
               event.preventDefault();
-              onSend();
+              if (!sendBlocked) onSend();
             }}
           />
-          <div className="flex min-w-0 flex-wrap items-center gap-2" data-chet-composer-actions>
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">{voiceStatus}</div>
-            <div className="ml-auto flex flex-none flex-wrap items-center justify-end gap-2">
-              {voiceActions}
-              <Button type="submit" size="sm" className="max-sm:min-h-11" disabled={!draft.trim()}>
-                <SendIcon size={15} aria-hidden="true" />
-                {t("chet.composer.send")}
-              </Button>
-            </div>
+          {/* Send floats in the box's bottom-right corner, so no row is spent on it. */}
+          <div
+            className="absolute bottom-2 right-2 flex items-center gap-2"
+            data-chet-composer-actions
+          >
+            <Button
+              type="submit"
+              size="sm"
+              className="max-sm:min-h-11"
+              disabled={!draft.trim() || Boolean(sendBlocked)}
+              title={sendBlocked || undefined}
+            >
+              <SendIcon size={15} aria-hidden="true" />
+              {t("chet.composer.send")}
+            </Button>
           </div>
         </div>
       </div>

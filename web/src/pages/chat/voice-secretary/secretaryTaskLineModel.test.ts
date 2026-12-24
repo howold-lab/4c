@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { SecretaryTaskSummary } from "../../../types";
-import { secretaryTaskNeedsAttention, summarizeSecretaryTasks } from "./secretaryTaskLineModel";
+import {
+  secretaryTaskNeedsAttention,
+  secretaryTaskRequiresInlineAction,
+  summarizeSecretaryTasks,
+} from "./secretaryTaskLineModel";
 
 const base: SecretaryTaskSummary = {
   task_id: "t",
@@ -35,5 +39,12 @@ describe("secretary task line summary", () => {
       kind: "recent",
       count: 1,
     });
+  });
+
+  it("only auto-expands inline for needs_user, conflict, or handoff proposals", () => {
+    expect(secretaryTaskRequiresInlineAction(task({ phase: "failed" }))).toBe(false);
+    expect(secretaryTaskRequiresInlineAction(task({ phase: "unconfirmed" }))).toBe(false);
+    expect(secretaryTaskRequiresInlineAction(task({ phase: "needs_user" }))).toBe(true);
+    expect(secretaryTaskRequiresInlineAction(task({ phase: "conflict" }))).toBe(true);
   });
 });

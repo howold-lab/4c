@@ -3,6 +3,7 @@
 Cross-tool collaboration boundaries and role guidance. Individual tool parameters live in each MCP tool schema.
 
 - Terminal output is not delivered; deliver replies and files through CCCC tools.
+- The user can invite a member or Chet into a Group's terminal, the user's own shell in that Group's workspace. Only the invited agent can use `cccc_group_terminal`; read first, pass the version your latest read returned with each write, and act on the stated reason when a write is refused. Use your own tools for your own work.
 - If the client blocks a tool call, report the actual tool name and error. A host refusal is not evidence that CCCC executed the operation. Await user guidance before retrying that operation, including through a different tool.
 
 ## Canonical Message Delivery

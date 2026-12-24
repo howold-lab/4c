@@ -5,7 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { Actor, LedgerEvent } from "../../types";
 import { MessageBubble } from "../MessageBubble";
 
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (key: string, fields?: { names: string }) =>
+      key === "webModelDelivery.forMembers" ? fields?.names : key,
+  }),
+}));
 
 const worker = { id: "worker", title: "Worker", runtime: "codex", enabled: true } as Actor;
 
@@ -30,13 +35,13 @@ let host: HTMLDivElement;
 let root: Root;
 let onShowRecipients: ReturnType<typeof vi.fn<() => void>>;
 
-async function render(event: LedgerEvent, readOnly = false) {
+async function render(event: LedgerEvent, readOnly = false, actors: Actor[] = [worker]) {
   await act(async () =>
     root.render(
       <MessageBubble
         event={event}
-        actorById={new Map([["worker", worker]])}
-        actors={[worker]}
+        actorById={new Map(actors.map((a) => [a.id, a]))}
+        actors={actors}
         displayNameMap={new Map([["worker", "Worker"]])}
         agentState={null}
         taskById={new Map()}

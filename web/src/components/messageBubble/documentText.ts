@@ -41,9 +41,22 @@ async function readLimited(response: Response, limit: number) {
   return bytes;
 }
 
+export class DocumentFetchError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`HTTP ${status}`);
+    this.status = status;
+  }
+}
+
+export function isDocumentMissingError(error: unknown): boolean {
+  return error instanceof DocumentFetchError && (error.status === 404 || error.status === 410);
+}
+
 async function request(href: string, signal: AbortSignal) {
   const response = await fetch(href, { credentials: "same-origin", signal });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) throw new DocumentFetchError(response.status);
   return response;
 }
 

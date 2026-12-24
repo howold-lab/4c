@@ -9,5 +9,6 @@ pub mod membership;
 pub mod messaging;
 pub mod sessions;
 pub mod setup;
+pub mod shared;
 pub mod status;
 pub mod update;

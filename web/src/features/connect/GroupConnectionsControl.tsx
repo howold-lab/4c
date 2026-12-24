@@ -81,35 +81,25 @@ function GroupConnectionsDialog({
       }}
     >
       <DialogContent
-        className="w-[min(calc(100vw-2rem),60rem)] max-h-[calc(100dvh-2rem)] gap-4 p-4 max-sm:max-h-[calc(100dvh-1rem)] max-sm:w-[calc(100vw-1rem)] sm:p-6"
+        className="w-[min(calc(100vw-2.5rem),74rem)] max-h-[calc(100dvh-2.5rem)] gap-0 p-0 max-sm:h-[calc(100dvh-1rem)] max-sm:max-h-[calc(100dvh-1rem)] max-sm:w-[calc(100vw-1rem)] sm:h-[min(calc(100dvh-3rem),52rem)]"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           if (document.activeElement === document.body && returnFocus.current?.isConnected)
             returnFocus.current.focus();
         }}
       >
-        <DialogTitle
-          title={`${t("groupConnections.title")} · ${currentTitle}`}
-          className="line-clamp-2 shrink-0 break-words pr-8 text-lg font-semibold [overflow-wrap:anywhere]"
-        >
-          {t("groupConnections.title")} · {currentTitle}
-        </DialogTitle>
-        <DialogDescription className="shrink-0 text-sm leading-relaxed">
-          {t("groupConnections.description")}
-        </DialogDescription>
-        {/* Leaving clears connect_invite, so the invitation review keeps its own flow without the link. */}
-        {!invitation && current && (
-          <ExistingSessionsHint onOpen={() => onOpenExistingSessions(current)} />
-        )}
-        {/* One scrolling body keeps actions reachable even with long names on short screens. */}
-        <div
-          role="region"
-          aria-label={t("groupConnections.title")}
-          tabIndex={0}
-          className="min-h-0 flex-1 overflow-y-auto"
-        >
-          <div className="flex flex-col gap-3">
-            {invitation && (
+        <header className="shrink-0 space-y-1 px-4 pb-3 pt-4 sm:px-7 sm:pb-3.5 sm:pt-6">
+          <DialogTitle
+            title={`${t("groupConnections.title")} · ${currentTitle}`}
+            className="line-clamp-2 break-words pr-8 text-base font-semibold [overflow-wrap:anywhere] sm:text-xl"
+          >
+            {t("groupConnections.title")} · {currentTitle}
+          </DialogTitle>
+          <DialogDescription className="text-xs leading-relaxed text-[var(--color-text-secondary)] sm:text-sm">
+            {t("groupConnections.description")}
+          </DialogDescription>
+          {invitation && (
+            <div className="pt-2">
               <SelectMenu
                 value={current}
                 options={groups.map((group) => ({
@@ -119,25 +109,36 @@ function GroupConnectionsDialog({
                 onChange={setChosen}
                 ariaLabel={t("groupConnections.localGroup")}
                 align="start"
-                className="w-full"
+                className="w-full sm:max-w-md"
                 contentClassName="w-[var(--radix-popover-trigger-width)]"
                 triggerProps={{ "data-connect-group-select": "true" }}
               />
-            )}
-            <div className="min-h-64 flex-1">
-              <GroupConnectionsPanel
-                key={current}
-                groupId={current}
-                groupTitle={currentTitle}
-                invitation={invitation}
-                onOpenAccount={() => {
-                  onClose();
-                  onOpenAccount();
-                }}
-              />
             </div>
-          </div>
+          )}
+        </header>
+        {/* 主区域独立承载 Tab 与滚动内容，避免切 Tab 时弹窗高度跳动。 */}
+        <div
+          role="region"
+          aria-label={t("groupConnections.title")}
+          tabIndex={0}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 sm:px-7"
+        >
+          <GroupConnectionsPanel
+            key={current}
+            groupId={current}
+            groupTitle={currentTitle}
+            invitation={invitation}
+            fill
+            onOpenAccount={() => {
+              onClose();
+              onOpenAccount();
+            }}
+          />
         </div>
+        {/* 次要快捷入口收纳到底栏，避免抢占头部主操作视线；邀请复核流程中隐藏。 */}
+        {!invitation && current && (
+          <ExistingSessionsHint variant="footer" onOpen={() => onOpenExistingSessions(current)} />
+        )}
       </DialogContent>
     </Dialog>
   );

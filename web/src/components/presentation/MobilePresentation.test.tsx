@@ -49,7 +49,7 @@ describe("mobile presentation entry", () => {
     host.remove();
   });
 
-  it("keeps the header entry usable for an empty presentation", async () => {
+  it("hides the header entry when presentation is empty and closed, and shows it while open", async () => {
     const onOpen = vi.fn();
     await act(async () =>
       root.render(
@@ -61,9 +61,21 @@ describe("mobile presentation entry", () => {
         />,
       ),
     );
+    expect(host.querySelector("button")).toBeNull();
+
+    await act(async () =>
+      root.render(
+        <PresentationTrigger
+          presentation={null}
+          attentionSlots={{}}
+          isDark={false}
+          isOpen
+          onOpen={onOpen}
+        />,
+      ),
+    );
     const button = host.querySelector("button");
-    expect(button?.getAttribute("aria-label")).toBe("Open presentation");
-    expect(button?.getAttribute("aria-expanded")).toBe("false");
+    expect(button?.getAttribute("aria-expanded")).toBe("true");
     await act(async () => button?.click());
     expect(onOpen).toHaveBeenCalledTimes(1);
   });

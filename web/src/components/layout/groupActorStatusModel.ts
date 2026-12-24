@@ -5,8 +5,8 @@ import { getActorDisplayWorkingState } from "../../utils/terminalWorkingState";
 
 /**
  * A bar speaks the member dock's vocabulary. A Group that is not open is read from its member
- * list, which the sidebar refetches every few seconds (GROUP_BARS_REFRESH_MS), so its
- * working and idle states can lag by that much.
+ * list, which the sidebar refetches when the global stream reports a member's activity, and
+ * every GROUP_BARS_REFRESH_MS in case such a report was missed.
  */
 export type ActorBarTone = RuntimeRingTone;
 

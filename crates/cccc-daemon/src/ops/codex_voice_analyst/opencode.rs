@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod command;
+pub(in crate::ops) use command::{matches_opencode_auto_switch, validate_kilo_member_command};
 #[cfg(test)]
 mod launch_tests;
 mod lifecycle;
@@ -29,10 +30,12 @@ const MIN_MANAGED_VERSION: (u64, u64, u64) = (2, 1, 4);
 
 pub(super) struct PreparedOpenCode {
     runtime: super::ActorRuntime,
+    auto: bool,
     launch_prefix: Vec<String>,
     acp_arguments: Vec<String>,
     tui_arguments: Vec<String>,
     model: Option<String>,
+    pub(super) verify_continuation: bool,
     agent: Option<String>,
 }
 
@@ -68,10 +71,12 @@ pub(super) fn prepare(
     let parsed = command::parse_arguments(&configured[1..])?;
     Ok(PreparedOpenCode {
         runtime,
+        auto: parsed.auto,
         launch_prefix,
         acp_arguments: parsed.acp_arguments,
         tui_arguments: parsed.tui_arguments,
         model: parsed.model,
+        verify_continuation: false,
         agent: parsed.agent,
     })
 }

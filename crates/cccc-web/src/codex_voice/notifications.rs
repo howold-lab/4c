@@ -4,6 +4,8 @@ use cccc_core::voice_notifications as store;
 use cccc_daemon::experimental_codex_voice::VoiceDelegationAdmission;
 use std::time::Duration;
 
+pub(crate) use cccc_daemon::session_owner::chet::history::notification_result_text;
+
 impl ActiveSession {
     pub(crate) fn start_notifications(
         self: &Arc<Self>,
@@ -11,7 +13,7 @@ impl ActiveSession {
         events: LedgerEventHub,
         principal: crate::auth::Principal,
     ) {
-        if self.analyst.is_none() {
+        if self.analyst().is_none() {
             return;
         }
         let weak = Arc::downgrade(self);
@@ -49,7 +51,7 @@ impl ActiveSession {
         home: &HomeLayout,
         principal: &crate::auth::Principal,
     ) -> Result<()> {
-        let Some(analyst) = self.analyst.as_ref() else {
+        let Some(analyst) = self.analyst() else {
             return Ok(());
         };
         if !principal.current_admin(home)? {
@@ -62,6 +64,7 @@ impl ActiveSession {
             if !self.info().connected
                 || *self.notification_paused.borrow()
                 || !principal.current_admin(home)?
+                || analyst.restart_required()
             {
                 break;
             }
@@ -84,7 +87,9 @@ impl ActiveSession {
                     delegation_id,
                     text,
                 } => {
-                    let delivered = analyst.submit_native_voice_input(&text).await;
+                    let delivered = analyst
+                        .submit_native_voice_input(&delegation_id, &text)
+                        .await;
                     if !matches!(delivered, Ok(true)) {
                         let rolled_back =
                             analyst.analyst.reject_native_input(&delegation_id).await?;
@@ -102,5 +107,20 @@ impl ActiveSession {
             store::accepted(home, &item.source, generation)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn source_bearing_update_needs_text_even_when_a_formal_request_completed() {
+        assert_eq!(
+            super::notification_result_text("completed", " "),
+            super::notification_result_text("failed", ""),
+        );
+        assert_eq!(
+            super::notification_result_text("completed", "Answer"),
+            "Answer"
+        );
     }
 }

@@ -109,6 +109,7 @@ pub(crate) fn write_from_attachment(
     registry: &AttachmentRegistry,
     attachment_id: u64,
     data: &[u8],
+    current: impl Fn() -> bool,
 ) -> Result<bool, RuntimeError> {
     if data.is_empty() {
         return Ok(true);
@@ -120,16 +121,29 @@ pub(crate) fn write_from_attachment(
         .input_gate();
     // Revocation is authoritative here too: a dropped or replaced attachment
     // must release the input lane even if its Actor has stopped reading.
-    let revoked = || !matches!(registry.is_writer(attachment_id), Ok(true));
+    let revoked = || !current() || !matches!(registry.is_writer(attachment_id), Ok(true));
     let Some(_guard) = crate::cancellation::lock_interruptibly(&gate, &revoked)? else {
         return Ok(false);
     };
-    let writer = session
-        .lock()
-        .map_err(|_| RuntimeError::Poisoned)?
-        .input_writer_from_attachment(registry, attachment_id)?;
-    let Some(writer) = writer else {
-        return Ok(false);
+    let (writer, collaboration, observation) = {
+        let mut session = session.lock().map_err(|_| RuntimeError::Poisoned)?;
+        let Some(writer) = session.input_writer_from_attachment(registry, attachment_id)? else {
+            return Ok(false);
+        };
+        let collaboration = session.group_terminal_collaboration().cloned();
+        let observation = collaboration
+            .as_ref()
+            .map(|_| session.group_terminal_observation(false));
+        (writer, collaboration, observation)
     };
-    crate::pty_input::write_input_interruptibly(&writer, data, &revoked)
+    if let Some((collaboration, observation)) = collaboration.zip(observation) {
+        let report = crate::group_terminal::terminal_report(data);
+        let cancelled = || revoked() || (!report && collaboration.user_input_blocked());
+        let progress =
+            crate::pty_input::write_input_interruptibly_tracked(&writer, data, &cancelled)?;
+        collaboration.record_user_input(data, progress.written, observation)?;
+        progress.result.map_err(RuntimeError::from)
+    } else {
+        crate::pty_input::write_input_interruptibly(&writer, data, &revoked)
+    }
 }

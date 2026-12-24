@@ -22,7 +22,7 @@ use tokio::{
 pub(crate) struct LocalRelay {
     pub address: SocketAddr,
     pub service: RelayService,
-    access: Arc<RelayAccess>,
+    pub(crate) access: Arc<RelayAccess>,
     listener: JoinHandle<()>,
     reaper: JoinHandle<()>,
 }

@@ -8,6 +8,10 @@ interface Props {
   fallback?: ReactNode;
   /** The child renders a modal outside normal page flow. */
   overlay?: boolean;
+  /** Called before clearing the error so callers can reset cached lazy loaders. */
+  onReset?: () => void;
+  /** Optional escape hatch for overlay boundaries to close the broken modal and return to chat. */
+  onDismiss?: () => void;
 }
 
 interface State {
@@ -34,6 +38,12 @@ export class ErrorBoundary extends Component<Props, State> {
   };
 
   handleReset = () => {
+    this.props.onReset?.();
+    this.setState({ hasError: false, error: null });
+  };
+
+  handleDismiss = () => {
+    this.props.onDismiss?.();
     this.setState({ hasError: false, error: null });
   };
 
@@ -58,7 +68,17 @@ export class ErrorBoundary extends Component<Props, State> {
           <p className="mb-6 max-w-[400px] text-sm">
             {this.state.error?.message || i18n.t("layout:unexpectedError")}
           </p>
-          <div className="flex gap-3">
+          <div className="flex flex-wrap justify-center gap-3">
+            {this.props.onDismiss ? (
+              <button
+                type="button"
+                onClick={this.handleDismiss}
+                className={buttonVariants({ variant: "ghost" })}
+                data-lcd-key
+              >
+                {i18n.t("common:close")}
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={this.handleReset}

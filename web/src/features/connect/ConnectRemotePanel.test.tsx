@@ -16,7 +16,9 @@ const mocks = vi.hoisted(() => ({
   t: (key: string, options?: { name?: string }) => (options?.name ? key + " " + options.name : key),
 }));
 vi.mock("../../services/api/base", () => ({ apiJson: mocks.request }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: mocks.t }) }));
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: mocks.t, i18n: { language: "zh" } }),
+}));
 
 let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;

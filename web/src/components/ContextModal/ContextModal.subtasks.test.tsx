@@ -513,13 +513,15 @@ it("deletes only what was confirmed, and says so when that changed", async () =>
 });
 
 const drawer = () => document.querySelector("[data-task-detail]");
+const escape = () =>
+  act(async () => {
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  });
 
 it("closes the details first on Tasks and closes the context directly from another tab", async () => {
   await openParent();
-  const escape = () =>
-    act(async () => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
   expect(drawer()).not.toBeNull();
   await escape();
   expect(drawer()).toBeNull();
@@ -682,11 +684,6 @@ it("says nothing was deleted when the task could not be checked first", async ()
   expect(mocks.refresh).not.toHaveBeenCalled();
 });
 
-const escape = () =>
-  act(async () => {
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
-  });
-
 it("cancels a keyboard drag with Escape without closing Project Context", async () => {
   root = createRoot(host);
   await act(async () => root.render(modal()));
@@ -708,6 +705,16 @@ it("closes only the task editor on Escape", async () => {
   await escape();
 
   expect(drawer()).toBeNull();
+  expect(mocks.close).not.toHaveBeenCalled();
+});
+
+it("keeps the selected task and draft when Escape is cancelled", async () => {
+  await openParent();
+  await edit({ title: "Keep editing" });
+  await escape();
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(mocks.board?.selectedTaskId).toBe(parent.id);
+  expect(editor().taskDraft?.title).toBe("Keep editing");
   expect(mocks.close).not.toHaveBeenCalled();
 });
 

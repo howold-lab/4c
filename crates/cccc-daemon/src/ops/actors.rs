@@ -66,14 +66,14 @@ fn prompt(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
 
 fn list(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let group = load(home, request)?;
-    authorize(&group, request, ActorAction::List, "")?;
+    authorize(home, &group, request, ActorAction::List, "")?;
     object(json!({"actors": super::actor_listing::list(home, &group, request)?}))
 }
 
 fn add(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let group_id = required_arg(request, "group_id")?;
     let group = store(home)?.load(&group_id).map_err(OpError::not_found)?;
-    authorize(&group, request, ActorAction::Add, "")?;
+    authorize(home, &group, request, ActorAction::Add, "")?;
     let mut actor = actor_from_args(request)?;
     actor.runtime.require_active()?;
     let private_env = private_env_arg(request)?;
@@ -108,6 +108,16 @@ fn add(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         ));
     }
     if let Err(error) = remove_persisted_headless_state(home, &group_id, &added.id) {
+        return Err(super::actor_saga::rollback_added(
+            home,
+            &group_id,
+            &added.id,
+            OpError::io(error),
+        ));
+    }
+    // A member re-created under an earlier name starts without the
+    // conversations saved for it on any runtime.
+    if let Err(error) = runtime_session::retire_all(home, &group_id, &added.id) {
         return Err(super::actor_saga::rollback_added(
             home,
             &group_id,
@@ -173,7 +183,7 @@ fn update(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let group_id = required_arg(request, "group_id")?;
     let actor_id = required_arg(request, "actor_id")?;
     let group = store(home)?.load(&group_id).map_err(OpError::not_found)?;
-    authorize(&group, request, ActorAction::Update, &actor_id)?;
+    authorize(home, &group, request, ActorAction::Update, &actor_id)?;
     super::actor_switch::refuse_pending(home, &group_id, &actor_id)?;
     let profile_id = string_arg(request, "profile_id").unwrap_or_default();
     let profile_action = string_arg(request, "profile_action").unwrap_or_default();
@@ -201,6 +211,7 @@ fn update(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
                         "group_id"
                             | "actor_id"
                             | "by"
+                            | "by_group_id"
                             | "caller_id"
                             | "is_admin"
                             | "allowed_groups"
@@ -217,6 +228,7 @@ fn update(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         "group_id",
         "actor_id",
         "by",
+        "by_group_id",
         "caller_id",
         "is_admin",
         "allowed_groups",
@@ -457,6 +469,7 @@ fn update(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         && !was_running
         && !setup_open
         && actor_runtime::user_confirmation_retry(request)
+        && !actor_runtime::start_refused(home, &updated_group, &actor)
     {
         super::local_headless::retry_confirmation(&group_id, &actor_id).map_err(OpError::io)?;
     }
@@ -673,7 +686,7 @@ fn remove(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     let group_id = required_arg(request, "group_id")?;
     let actor_id = required_arg(request, "actor_id")?;
     let group = store(home)?.load(&group_id).map_err(OpError::not_found)?;
-    authorize(&group, request, ActorAction::Remove, &actor_id)?;
+    authorize(home, &group, request, ActorAction::Remove, &actor_id)?;
     // Its switch audit must not be lost with the member, and its Retry,
     // not a removal that may still fail, completes and resumes it.
     super::actor_switch::refuse_pending(home, &group_id, &actor_id)?;
@@ -812,7 +825,8 @@ fn remove(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
     ) {
         tracing::warn!(%error, %group_id, %actor_id, "post-commit MCP binding cleanup failed");
     }
-    if let Err(error) = runtime_session::remove(home, &group_id, &actor_id) {
+    // Every runtime's saved conversation: no member resolves them any more.
+    if let Err(error) = runtime_session::retire_all(home, &group_id, &actor_id) {
         tracing::warn!(%error, %group_id, %actor_id, "post-commit runtime session cleanup failed");
     }
     if let Err(error) = runtime_session::antigravity::remove(home, &group_id, &actor_id) {
@@ -955,7 +969,7 @@ pub(super) fn lifecycle_leading(
         "actor.stop" => ActorAction::Stop,
         _ => ActorAction::Restart,
     };
-    authorize(&group, request, action, &actor_id)?;
+    authorize(home, &group, request, action, &actor_id)?;
     if kind != "actor.stop" {
         // Stopping stays available; a start waits for the switch's retry.
         super::actor_switch::refuse_pending(home, &group_id, &actor_id)?;
@@ -1015,17 +1029,38 @@ pub(super) fn lifecycle_leading(
     };
     let replacing_running =
         runtime_was_running && matches!(kind, "actor.restart" | "actor.new_session");
-    let effective_runtime = if original_actor.external_session_id.is_empty()
-        && (matches!(kind, "actor.start" | "actor.restart") || replacing_running)
+    let effective = if original_actor.external_session_id.is_empty()
+        && matches!(kind, "actor.start" | "actor.restart" | "actor.new_session")
     {
-        Some(actor_profile_runtime::resolve(home, &original_actor)?.runtime)
+        Some(actor_profile_runtime::resolve(home, &original_actor)?)
     } else {
         None
     };
-    if replacing_running && effective_runtime == Some(cccc_contracts::ActorRuntime::Deepseek) {
+    if let Some(actor) = effective.as_ref()
+        && (kind != "actor.start" || !runtime_was_running)
+    {
+        actor_runtime::validate_start_command(actor, kind)?;
+        // A change the saved conversation cannot take is refused before the
+        // running member stops and before its delivery or resume state moves.
+        if kind != "actor.new_session"
+            && let Some(conflict) = super::runtime_session::precheck_and_note(home, &group, actor)
+        {
+            return Err(conflict.refusal());
+        }
+    }
+    if replacing_running
+        && effective
+            .as_ref()
+            .is_some_and(|actor| actor.runtime == ActorRuntime::Deepseek)
+    {
         super::deepseek_runtime::check_replacement(home, &group, &original_actor)?;
     }
-    let retry_runtime = effective_runtime.filter(|_| kind != "actor.new_session");
+    let retry_runtime = effective
+        .filter(|actor| {
+            kind != "actor.new_session"
+                && (actor.runtime != ActorRuntime::Grok || actor.runtime_mode == RuntimeMode::Acp)
+        })
+        .map(|actor| actor.runtime);
     let retry_claude_trust = retry_runtime == Some(cccc_contracts::ActorRuntime::Claude)
         && !super::local_headless::running(&group_id, &actor_id)
         && super::local_headless::waiting_for_workspace_trust(&group_id, &actor_id)
@@ -1198,12 +1233,9 @@ pub(super) fn lifecycle_leading(
     object(response)
 }
 
-/// A restart replaces the session: what it may hold is not sent again. A DeepSeek
-/// turn is the exception. It runs until the provider answers and its message stays
-/// undelivered until then, so relaunching DeepSeek runs it again, as Stop and Start
-/// do. Moving to another runtime stays a replacement.
+/// A restart replaces the session. Its unconfirmed work must not be replayed.
 pub(super) fn delivery_shutdown_reason(
-    home: &HomeLayout,
+    _home: &HomeLayout,
     group_id: &str,
     actor: &Actor,
     kind: &str,
@@ -1216,15 +1248,7 @@ pub(super) fn delivery_shutdown_reason(
     if !matches!(kind, "actor.restart" | "actor.new_session") {
         return Ok(actor_delivery::ShutdownReason::Stop);
     }
-    // Registered, not running: a failed turn that asks for a restart still owns its work.
-    let stays_on_deepseek = super::deepseek_runtime::registered_generation(group_id, &actor.id)
-        .is_some()
-        && actor_profile_runtime::resolve(home, actor)?.runtime == ActorRuntime::Deepseek;
-    Ok(if stays_on_deepseek {
-        actor_delivery::ShutdownReason::Stop
-    } else {
-        actor_delivery::ShutdownReason::Replace
-    })
+    Ok(actor_delivery::ShutdownReason::Replace)
 }
 
 #[derive(Clone, Copy)]
@@ -1318,12 +1342,9 @@ fn rollback_actor_lifecycle(
     ) && let Err(error) =
         actor_runtime::restore_runtime(home, original_group, &original_actor.id)
     {
-        if error.code == original.code
-            && super::codex_voice_analyst::AcpAuthenticationRequired::from_code(&original.code)
-                .is_some()
-        {
-            // Both launches are blocked on the same sign-in. The old session is
-            // stopped, and the caller still needs the actionable typed error.
+        if restore_refused_like_start(&original, &error, failures.is_empty()) {
+            // The old session is stopped, and the caller still needs the
+            // actionable typed error.
             original
                 .details
                 .insert("previous_runtime_stopped".into(), json!(true));
@@ -1346,6 +1367,23 @@ fn rollback_actor_lifecycle(
             ),
         )
     }
+}
+
+/// Whether restoring the stopped session was refused like its replacement:
+/// both blocked on the same sign-in, or, with the rest of the rollback done,
+/// both refused by the saved conversation for the same change that only a
+/// launch could find.
+fn restore_refused_like_start(original: &OpError, restore: &OpError, rolled_back: bool) -> bool {
+    if restore.code != original.code {
+        return false;
+    }
+    if super::codex_voice_analyst::AcpAuthenticationRequired::from_code(&original.code).is_some() {
+        return true;
+    }
+    rolled_back
+        && original.code == runtime_session::decision::Conflict::CODE
+        && original.details.get("reason").is_some()
+        && restore.details.get("reason") == original.details.get("reason")
 }
 
 fn actor_from_args(request: &DaemonRequest) -> Result<Actor, OpError> {
@@ -1448,18 +1486,38 @@ fn load(home: &HomeLayout, request: &DaemonRequest) -> Result<GroupDoc, OpError>
 }
 
 fn authorize(
+    home: &HomeLayout,
     group: &GroupDoc,
     request: &DaemonRequest,
     action: ActorAction,
     target: &str,
 ) -> Result<(), OpError> {
-    permissions::require_actor(
-        group,
-        &string_arg(request, "by").unwrap_or_else(|| "user".into()),
-        action,
-        target,
-    )
-    .map_err(OpError::invalid)
+    let by = string_arg(request, "by").unwrap_or_else(|| "user".into());
+    let caller_group = resolve_caller_group(home, group, request, &by)?;
+    permissions::require_actor_in(group, caller_group.as_ref(), &by, action, target)
+        .map_err(OpError::invalid)
+}
+
+fn resolve_caller_group(
+    home: &HomeLayout,
+    group: &GroupDoc,
+    request: &DaemonRequest,
+    by: &str,
+) -> Result<Option<GroupDoc>, OpError> {
+    let who = by.trim();
+    if who.is_empty() || who == "user" || who == "system" {
+        return Ok(None);
+    }
+    let Some(by_group_id) = string_arg(request, "by_group_id")
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty() && value.as_str() != group.group_id.as_str())
+    else {
+        return Ok(None);
+    };
+    let caller = store(home)?
+        .load(&by_group_id)
+        .map_err(|_| OpError::invalid(format!("unknown caller group: {by_group_id}")))?;
+    Ok(Some(caller))
 }
 
 fn append_event(
@@ -1472,10 +1530,57 @@ fn append_event(
     let mut event = Event::new(kind, group_id);
     event.by = string_arg(request, "by").unwrap_or_else(|| "user".into());
     event.data = data.as_object().cloned().unwrap_or_default();
+    if !matches!(event.by.trim(), "" | "user" | "system")
+        && let Some(by_group_id) = string_arg(request, "by_group_id")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty() && value != group_id)
+    {
+        event
+            .data
+            .insert("by_group_id".into(), Value::String(by_group_id));
+    }
     ledger::append(
         &store(home)?.ledger_path(group_id).map_err(OpError::io)?,
         &event,
     )
     .map_err(OpError::io)?;
     Ok(event)
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    use super::*;
+    use runtime_session::decision::Conflict;
+
+    #[test]
+    fn a_restore_refused_like_its_start_keeps_the_typed_error() {
+        let start = Conflict::Settings.refusal();
+        assert!(restore_refused_like_start(
+            &start,
+            &Conflict::Settings.refusal(),
+            true
+        ));
+        // Another reason, another error or an unfinished rollback stays a
+        // rollback failure.
+        assert!(!restore_refused_like_start(
+            &start,
+            &Conflict::Storage.refusal(),
+            true
+        ));
+        assert!(!restore_refused_like_start(
+            &start,
+            &OpError::new("runtime_start_failed", "spawn"),
+            true
+        ));
+        assert!(!restore_refused_like_start(
+            &start,
+            &Conflict::Settings.refusal(),
+            false
+        ));
+        let bare = || OpError::new(Conflict::CODE, "no reason");
+        assert!(!restore_refused_like_start(&bare(), &bare(), true));
+        // The same sign-in keeps its error as before.
+        let sign_in = || OpError::new("qoder_login_required", "sign in");
+        assert!(restore_refused_like_start(&sign_in(), &sign_in(), false));
+    }
 }

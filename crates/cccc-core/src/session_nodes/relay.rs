@@ -91,14 +91,14 @@ pub fn status(home: &HomeLayout) -> io::Result<SessionNodeRelayStatus> {
     let state = store::read(home)?;
     let public_url = public_url(home)?;
     Ok(SessionNodeRelayStatus {
-        enabled: state.relay_enabled,
+        enabled: !state.relay_off,
         effective: public_url.is_some() && enabled_address(&state).is_some(),
         public_url,
     })
 }
 
 pub(super) fn enabled_address(state: &store::State) -> Option<SocketAddr> {
-    if !state.relay_enabled {
+    if state.relay_off {
         return None;
     }
     state

@@ -32,7 +32,16 @@ it("finds and maps matches in very long notes, also when casing lengthens a char
   expect(taskSearchMatch(task({ notes: edge }), "zz")?.match).toBe("ZZ");
 });
 
-it("finds every daemon-searchable field without assuming a rendered width", () => {
+it("starts the lead-in at a whole word and finds a match in a long title", () => {
+  const notes = "We discussed the rollback plan and then the flaky cache test again";
+  expect(taskSearchMatch(task({ notes }), "cache")?.before).toBe("…and then the flaky ");
+  const title = "A long title that runs past the two lines a card shows, about zebra crossings";
+  const found = taskSearchMatch(task({ title }), "zebra");
+  expect(found?.field).toBe("title");
+  expect(found?.match).toBe("zebra");
+});
+
+it("finds every searchable scalar field without assuming a rendered width", () => {
   const fields = ["title", "id", "outcome", "notes", "assignee", "priority", "handoff_to"] as const;
   for (const field of fields) {
     const text = `prefix needle-${field} suffix`;
@@ -44,6 +53,22 @@ it("finds every daemon-searchable field without assuming a rendered width", () =
   }
   expect(taskSearchMatch(task({ notes: "nothing" }), "   ")).toBeNull();
   expect(taskSearchMatch(task({ notes: "nothing" }), "absent")).toBeNull();
+});
+
+it("quotes the first matching checklist item only after other fields, without joining rows", () => {
+  const checklist = [
+    { id: "internal-key", text: "First pass", status: "waiting_review" },
+    { id: "b", text: `${"准备".repeat(60)}İZ done`, status: "done" },
+    { id: "c", text: "Next İZ", status: "pending" },
+  ];
+  const value = task({ checklist });
+  const found = taskSearchMatch(value, " i̇z ");
+  expect(found).toMatchObject({ field: "checklist", match: "İZ", after: " done" });
+  expect(found?.before.startsWith("…")).toBe(true);
+  expect(taskSearchMatch(task({ checklist, notes: "İZ" }), "İZ")?.field).toBe("notes");
+  expect(taskSearchMatch(value, "pass准备")).toBeNull();
+  expect(taskSearchMatch(value, "waiting_review")).toBeNull();
+  expect(taskSearchMatch(value, "internal-key")).toBeNull();
 });
 
 it("returns indexes for the exact displayed title, including casing expansion and emoji", () => {

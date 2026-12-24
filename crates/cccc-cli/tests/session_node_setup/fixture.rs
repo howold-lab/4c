@@ -1,5 +1,4 @@
-#[path = "../session_node_support/daemon.rs"]
-mod daemon;
+use crate::session_node_daemon as daemon;
 use cccc_contracts::{DaemonRequest, session_node::SessionNodeEndpoint};
 use cccc_core::{HomeLayout, local_sessions::NativeHost, session_nodes::ClientDescriptor};
 use std::{

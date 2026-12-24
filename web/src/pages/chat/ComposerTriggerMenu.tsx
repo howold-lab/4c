@@ -34,21 +34,29 @@ export function ComposerTriggerMenu({
 }) {
   const controller = useMemo(createTriggerMenuController, []);
   useEffect(() => {
-    // A restored draft or late catalogue may already have a valid trigger at the caret.
-    const field = fieldRef.current;
-    if (
-      !open ||
-      controller.getMatch() ||
-      !field ||
-      field !== field.ownerDocument.activeElement ||
-      field.value !== text ||
-      field.selectionStart !== field.selectionEnd
-    )
-      return;
-    const caret = field.selectionStart;
-    const mention = findComposerMentionAtCaret(text, caret);
-    const trigger = mention ? text[mention.start] : /^\/\S*$/.test(text.slice(0, caret)) ? "/" : "";
-    if (trigger) void controller.open({ trigger });
+    // Rapid edits can replace the list before the editor reconciles its match.
+    // Recheck after selection and item registration.
+    if (!open) return;
+    const frame = requestAnimationFrame(() => {
+      const field = fieldRef.current;
+      if (
+        controller.getMatch() ||
+        !field ||
+        field !== field.ownerDocument.activeElement ||
+        field.value !== text ||
+        field.selectionStart !== field.selectionEnd
+      )
+        return;
+      const caret = field.selectionStart;
+      const mention = findComposerMentionAtCaret(text, caret);
+      const trigger = mention
+        ? text[mention.start]
+        : /^\/\S*$/.test(text.slice(0, caret))
+          ? "/"
+          : "";
+      if (trigger) void controller.open({ trigger });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [controller, fieldRef, open, text]);
   const triggers = useMemo<TriggerDefinition[]>(() => {
     const contacts = mentions.filter((item) => item.kind === "agent");

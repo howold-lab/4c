@@ -18,9 +18,12 @@ const ITEM_LABEL: Record<StatusBarItem, string> = {
  */
 export function HostStatusLine({
   enabled,
+  variant = "sidebar",
 }: {
   /** Whether to read and show now: a private Web administrator, with the sidebar in view. */
   enabled: boolean;
+  /** sidebar：移动端抽屉底部纵向展示；statusbar：桌面端 24px 细底栏横向展示。 */
+  variant?: "sidebar" | "statusbar";
 }) {
   const { t, i18n } = useTranslation("layout");
   const { items } = useStatusBarPrefs();
@@ -54,15 +57,29 @@ export function HostStatusLine({
           data-host-status
           data-stale={stale || undefined}
           className={classNames(
-            // A phone's drawer is fixed to the screen, so the last row keeps clear of its home bar.
-            "grid w-full shrink-0 grid-cols-[minmax(0,1fr)_auto] gap-x-3 border-t border-[var(--glass-border-subtle)] px-4 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom,0px))] text-left text-xs leading-5 tabular-nums md:pb-1.5 text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--glass-tab-bg)] hover:text-[var(--color-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-text-secondary)]",
+            variant === "statusbar"
+              ? "inline-flex h-full shrink-0 items-center gap-3 rounded px-1.5 text-[11px] leading-none tabular-nums text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--glass-tab-bg)] hover:text-[var(--color-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-text-secondary)]"
+              : // A phone's drawer is fixed to the screen, so the last row keeps clear of its home bar.
+                "grid w-full shrink-0 grid-cols-[minmax(0,1fr)_auto] gap-x-3 border-t border-[var(--glass-border-subtle)] px-4 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom,0px))] text-left text-xs leading-5 tabular-nums md:pb-1.5 text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--glass-tab-bg)] hover:text-[var(--color-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-text-secondary)]",
             stale ? "opacity-60" : "",
           )}
         >
           {rows.map((row) => (
-            <span key={row.item} className="contents" data-host-status-item={row.item}>
-              <span className="min-w-0 truncate">{row.label}</span>
-              <span className="text-right">{row.value}</span>
+            <span
+              key={row.item}
+              className={variant === "statusbar" ? "inline-flex items-center gap-1" : "contents"}
+              data-host-status-item={row.item}
+            >
+              <span className={variant === "statusbar" ? "opacity-75" : "min-w-0 truncate"}>
+                {row.label}
+              </span>
+              <span
+                className={
+                  variant === "statusbar" ? "text-[var(--color-text-secondary)]" : "text-right"
+                }
+              >
+                {row.value}
+              </span>
             </span>
           ))}
         </button>

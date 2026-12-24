@@ -81,6 +81,7 @@ it("checks from a notice once and waits for confirmation of the fresh version", 
   expect(api.checkForUpdate).toHaveBeenCalledTimes(1);
   expect(consumed).toHaveBeenCalledTimes(1);
   expect(text()).toContain('update.confirmText {"version":"0.4.61"}');
+  expect(text()).toContain("update.terminalsEnd");
   expect(api.startUpdate).not.toHaveBeenCalled();
   await click("common:cancel");
   expect(api.startUpdate).not.toHaveBeenCalled();
@@ -182,10 +183,55 @@ it("offers keeping agents through a release update when the host can, checked on
   await click("update.check");
   expect(button("update.updateAndRestart")).toBeUndefined();
   await click("update.updateNow");
-  expect(text()).toContain('update.confirmKeep {"version":"0.4.59"}');
+  // The sentence names the choices by the labels on their buttons.
+  expect(text()).toContain(
+    'update.confirmKeep {"version":"0.4.59","keep":"update.keepAgents","restart":"update.restartAgents"}',
+  );
+  // Keeping agents alone still ends the shells.
+  expect(text()).toContain("update.terminalsEnd");
   expect(button("update.updateNow")).toBeUndefined();
+  expect(button("update.keepAgentsAndTerminals")).toBeUndefined();
   await click("update.keepAgents");
   expect(api.startUpdate).toHaveBeenCalledWith({ source: "release", version: "0.4.59" }, "keep");
+});
+
+it("names the Group terminals on the keep choice when the host keeps them too", async () => {
+  vi.mocked(api.checkForUpdate).mockResolvedValue({
+    ok: true,
+    result: {
+      check: newer,
+      in_place: true,
+      local_restart: false,
+      release_keep: true,
+      keeps_group_terminals: true,
+    },
+  });
+  await render();
+  await click("update.check");
+  await click("update.updateNow");
+  expect(button("update.keepAgents")).toBeUndefined();
+  expect(button("update.keepAgentsAndTerminals")).toBeDefined();
+  expect(text()).toContain('"keep":"update.keepAgentsAndTerminals"');
+  expect(text()).toContain('update.terminalsEndOnRestart {"restart":"update.restartAgents"}');
+
+  // The restart into a rebuilt program asks the same host.
+  vi.mocked(api.checkForUpdate).mockResolvedValue({
+    ok: true,
+    result: {
+      check: { ...rebuilt({ allowed: true, refusals: [] }), installation: "standalone" },
+      in_place: true,
+      local_restart: true,
+      keeps_group_terminals: true,
+    },
+  });
+  vi.mocked(api.fetchUpdateStatus).mockResolvedValue(status({}, true));
+  root.unmount();
+  root = createRoot(host);
+  await render();
+  await click("update.restart");
+  expect(button("update.keepAgents")).toBeUndefined();
+  expect(button("update.keepAgentsAndTerminals")?.disabled).toBe(false);
+  expect(text()).toContain('update.terminalsEndOnRestart {"restart":"update.restartAgents"}');
 });
 
 it("says when agents meant to keep running were not checked after the update stopped CCCC", async () => {
@@ -218,6 +264,108 @@ it("says when agents meant to keep running were not checked after the update sto
   await render();
   expect(text()).not.toContain("update.agents.notObserved");
 });
+
+it("names the Group terminals an update kept, by their Group", async () => {
+  const terminal = (group_id: string, title: string | null) => ({
+    group_id,
+    generation: "s1",
+    owner_id: "o1",
+    title,
+  });
+  vi.mocked(api.fetchUpdateStatus).mockResolvedValue(
+    status({
+      last: installed({
+        mode: "keep",
+        agents: {
+          state: "unconfirmed",
+          reattached: [],
+          restarted: [],
+          not_back: [],
+          unconfirmed: [],
+          group_terminals: {
+            retained: [terminal("g_same", "Night shift")],
+            not_back: [],
+            unconfirmed: [terminal("g_unsure", null)],
+          },
+        },
+      }),
+    }),
+  );
+  await render();
+  expect(text()).toContain('update.agents.terminalsRetained {"names":"Night shift"}');
+  expect(text()).toContain('update.agents.terminalsUnconfirmed {"names":"g_unsure"}');
+  expect(text()).not.toContain("update.agents.terminalsNotBack");
+  // How to move the kept terminals to the new build follows their row, once.
+  const shown = text();
+  expect(shown.split(terminalsHint)).toHaveLength(2);
+  expect(shown.indexOf('update.agents.terminalsRetained {"names":"Night shift"}')).toBeLessThan(
+    shown.indexOf(terminalsHint),
+  );
+  expect(shown.indexOf(terminalsHint)).toBeLessThan(
+    shown.indexOf('update.agents.terminalsUnconfirmed {"names":"g_unsure"}'),
+  );
+});
+
+const terminalsHint =
+  'update.agents.terminalsRetainedHint {"close":"chat:groupTerminal.close","open":"chat:groupTerminal.open"}';
+
+it.each([
+  [
+    "a local restart to another version",
+    true,
+    { result: "restarted", from_version: "0.4.80", to_version: "0.4.81" },
+  ],
+  [
+    "a restart of the same version",
+    false,
+    { result: "restarted", from_version: "0.4.81", to_version: "0.4.81" },
+  ],
+  ["an update with no earlier version", false, { from_version: null }],
+  ["an update that stopped agents", false, { mode: "restart" }],
+  ["an update that never started", false, { result: "not_started" }],
+  ["an abandoned update", false, { result: "abandoned" }],
+  ["an update not yet confirmed", false, { result: "unconfirmed" }],
+  ["agents kept by recovery", false, { result: "kept" }],
+  ["an undone update", false, { result: "undone" }],
+  ["an update that kept no terminal", false, { retained: [] }],
+] as const)(
+  "after %s, the hint on reopening kept Group terminals shows: %s",
+  async (_case, hinted, over) => {
+    const terminal = (group_id: string, title: string | null) => ({
+      group_id,
+      generation: "s1",
+      owner_id: "o1",
+      title,
+    });
+    const { retained = [terminal("g_same", "Night shift")], ...record } = over as Record<
+      string,
+      unknown
+    > & { retained?: ReturnType<typeof terminal>[] };
+    vi.mocked(api.fetchUpdateStatus).mockResolvedValue(
+      status({
+        last: installed({
+          mode: "keep",
+          ...record,
+          agents: {
+            state: "observed",
+            reattached: [],
+            restarted: [],
+            not_back: [],
+            unconfirmed: [],
+            group_terminals: { retained, not_back: [], unconfirmed: [terminal("g_unsure", null)] },
+          },
+        }),
+      }),
+    );
+    await render();
+    // The kept terminals are still named, so a missing hint is this rule's doing.
+    if (retained.length > 0) {
+      expect(text()).toContain('update.agents.terminalsRetained {"names":"Night shift"}');
+    }
+    if (hinted) expect(text()).toContain(terminalsHint);
+    else expect(text()).not.toContain("update.agents.terminalsRetainedHint");
+  },
+);
 
 it("a lost answer waits for a result recorded after the start, never an earlier one", async () => {
   vi.useFakeTimers();
@@ -407,6 +555,24 @@ it("shows why agents cannot keep running and opens the named member on request",
             display_name: null,
             message: "fixture sentence the page does not show",
           },
+          // A Group terminal, named by its Group, with no member to open.
+          {
+            code: "group_terminal_unconfirmed",
+            group_id: "g_1",
+            actor_id: null,
+            owner_id: "o1",
+            display_name: "Night shift",
+            message: "fixture terminal sentence the page does not show",
+          },
+          // A member that waits for a manual start, with its member to open.
+          {
+            code: "member_manual_start_required",
+            group_id: "g_1",
+            actor_id: "helper",
+            owner_id: null,
+            display_name: "Helper",
+            message: "fixture manual start sentence the page does not show",
+          },
         ],
       }),
       in_place: false,
@@ -435,12 +601,23 @@ it("shows why agents cannot keep running and opens the named member on request",
   );
   expect(text()).not.toContain('"reason":"update.keepReason.owner_unreachable"');
   expect(text()).not.toContain("fixture sentence the page does not show");
+  expect(text()).toContain(
+    'update.keepReasonFor {"name":"Night shift","reason":"update.keepReason.group_terminal_unconfirmed"}',
+  );
+  expect(text()).not.toContain("fixture terminal sentence the page does not show");
+  expect(text()).toContain(
+    'update.keepReasonFor {"name":"Helper","reason":"update.keepReason.member_manual_start_required"}',
+  );
+  expect(text()).not.toContain("fixture manual start sentence the page does not show");
   const memberButtons = [...host.querySelectorAll("button")].filter(
     (element) => element.textContent === "update.viewMember",
   );
-  expect(memberButtons).toHaveLength(3);
+  expect(memberButtons).toHaveLength(4);
   await act(async () => memberButtons[1].click());
   expect(openMember).toHaveBeenCalledExactlyOnceWith("g_1", "lead");
+  await act(async () => memberButtons[3].click());
+  expect(openMember).toHaveBeenCalledTimes(2);
+  expect(openMember).toHaveBeenLastCalledWith("g_1", "helper");
   expect(api.startUpdate).not.toHaveBeenCalled();
 
   await click("update.restartAgents");

@@ -524,14 +524,19 @@ export async function newActorSession(groupId: string, actorId: string) {
   }
 }
 
-export async function fetchActorPrivateEnvKeys(groupId: string, actorId: string) {
+/** `dormant` also reads names kept behind a linked Profile, which are otherwise refused. */
+export async function fetchActorPrivateEnvKeys(
+  groupId: string,
+  actorId: string,
+  opts?: { dormant?: boolean },
+) {
   return apiJson<{
     group_id: string;
     actor_id: string;
     keys: string[];
     masked_values?: Record<string, string>;
   }>(
-    `/api/v1/groups/${encodeURIComponent(groupId)}/actors/${encodeURIComponent(actorId)}/env_private?by=user`,
+    `/api/v1/groups/${encodeURIComponent(groupId)}/actors/${encodeURIComponent(actorId)}/env_private?by=user${opts?.dormant ? "&dormant=true" : ""}`,
   );
 }
 

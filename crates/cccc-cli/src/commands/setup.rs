@@ -83,7 +83,7 @@ pub fn run(home: &HomeLayout, args: SetupArgs) -> Result<()> {
         );
         return Ok(());
     }
-    if args.runtime_mode == "acp" && runtime != "antigravity" {
+    if acp && !matches!(runtime, "antigravity" | "grok") {
         if !matches!(
             runtime,
             "auggie" | "copilot" | "devin" | "kimi" | "kiro" | "hermes" | "droid"
@@ -100,7 +100,7 @@ pub fn run(home: &HomeLayout, args: SetupArgs) -> Result<()> {
         );
         return Ok(());
     }
-    if args.runtime_mode == "acp" {
+    if acp && runtime == "antigravity" {
         // Antigravity ACP runs the user's own agy. Setup only finds it, or runs agy's
         // terminal sign-in, the same one interactive agy uses; nothing is installed.
         if args.login {
@@ -261,7 +261,14 @@ fn setup_one(
                 None,
                 std::time::Duration::from_secs(30),
                 32_768,
-            )?;
+            )
+            .map_err(|error| {
+                if missing_program(&error, &cwd) {
+                    std::io::Error::new(error.kind(), cccc_daemon::antigravity_acp_setup::NOT_FOUND)
+                } else {
+                    error
+                }
+            })?;
             if !output.status.success() || output.stdout_truncated || output.stderr_truncated {
                 return Err(std::io::Error::other(
                     "Antigravity MCP setup failed; verify that the installed agy supports `mcp add` and its configuration is writable",
@@ -282,9 +289,11 @@ fn setup_one(
             executable,
             "grok",
         )?;
+        let acp = args.runtime_mode == "acp";
         return Ok(json!({
-            "runtime":runtime,"mode":"managed_session","status":"ready",
-            "managed":true,"mcp":"native_registry","path":path,
+            "runtime":runtime,"runtime_mode":args.runtime_mode,
+            "mode":if acp {"managed_session"} else {"terminal"},"status":"ready",
+            "managed":acp,"mcp":"native_registry","path":path,
             "note":"Only Grok's cccc MCP entry is managed. Other imported MCP servers remain available; standalone Grok also uses this native entry."
         }));
     }
@@ -387,7 +396,14 @@ pub(super) fn codex_mcp_entry(home: &HomeLayout, cwd: &Path) -> Result<Option<se
         std::time::Duration::from_secs(30),
         32_768,
     )
-    .context(CODEX_INSPECTION_ERROR)?;
+    .map_err(|error| {
+        let message = if missing_program(&error, cwd) {
+            "codex CLI not found"
+        } else {
+            CODEX_INSPECTION_ERROR
+        };
+        anyhow::Error::new(error).context(message)
+    })?;
     parse_codex_registry(&output)
 }
 
@@ -480,6 +496,12 @@ fn add_command(runtime: &str, executable: &Path) -> Result<Vec<String>> {
     cccc_core::runtime_mcp::from_name(runtime)
         .and_then(|runtime| cccc_core::runtime_mcp::add_command(runtime, executable))
         .ok_or_else(|| anyhow::anyhow!("runtime {runtime} requires manual MCP setup"))
+}
+
+/// A launch fails with NotFound both when the program is absent and when its
+/// working directory is; only the first means the CLI is not installed.
+fn missing_program(error: &std::io::Error, cwd: &Path) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound && cwd.is_dir()
 }
 
 fn absolute(path: &str) -> Result<std::path::PathBuf> {

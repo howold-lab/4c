@@ -7,7 +7,15 @@ import * as switchState from "../../features/runtimeSwitch/runtimeSwitchState";
 import { useGroupStore, useModalStore, useUIStore } from "../../stores";
 import i18n, { i18nReady } from "../../i18n";
 import type { Actor } from "../../types";
+import { suggestActorId } from "./actorCreateModel";
 import { useAppModalActorActions } from "./useAppModalActorActions";
+
+it("suggests ordinary names and skips this member's already assigned IDs", () => {
+  const ids = ["bob-antigravity-1", "antigravity-2"];
+  expect(suggestActorId("antigravity", [], "bob")).toBe("antigravity-1");
+  expect(suggestActorId("antigravity", ids, "bob")).toBe("antigravity-3");
+  expect(suggestActorId("antigravity", ids)).toBe("antigravity-1");
+});
 
 describe("useAppModalActorActions confirmation", () => {
   it("preserves the result and confirmation state of each save path", async () => {
@@ -51,7 +59,13 @@ describe("useAppModalActorActions confirmation", () => {
           actors: [actor],
           groups: [{ group_id: "g" }],
         });
-        useUIStore.setState({ activeTab: "chat", busy: "", notice: null });
+        useUIStore.setState({
+          terminalReveal: null,
+          terminalRevealNonce: 0,
+          chatSessions: {},
+          busy: "",
+          notice: null,
+        });
         useModalStore.getState().setEditingActor(actor);
         vi.spyOn(api, "fetchActors").mockResolvedValue({
           ok: true,
@@ -143,12 +157,14 @@ describe("useAppModalActorActions confirmation", () => {
         if (failed) {
           expect(failure).toEqual(new Error("rollback_failed: Fixture persistence failure"));
           expect(setEditingActor).not.toHaveBeenCalled();
-          expect(useUIStore.getState().activeTab).toBe("chat");
+          expect(useUIStore.getState().terminalReveal).toBeNull();
           expect(useUIStore.getState().notice).toBeNull();
         } else {
           expect(failure).toBeUndefined();
           expect(setEditingActor).toHaveBeenLastCalledWith(null);
-          expect(useUIStore.getState().activeTab).toBe(waiting ? actor.id : "chat");
+          const ui = useUIStore.getState();
+          expect(ui.terminalReveal?.actorId ?? null).toBe(waiting ? actor.id : null);
+          if (waiting) expect(ui.chatSessions.g.workView).toBe("terminals");
           if (waitingAt === "save_only")
             expect(useUIStore.getState().notice?.message).toContain("Saved for the next start");
           else expect(useUIStore.getState().notice).toBeNull();

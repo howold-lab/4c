@@ -128,6 +128,7 @@ impl GroupStore {
     pub fn load(&self, group_id: &str) -> io::Result<GroupDoc> {
         let mut group: GroupDoc = read_yaml(&self.group_dir(group_id)?.join("group.yaml"))?;
         group.extra.remove(RETIRED_WEB_MODEL_DELIVERY_PREFERENCES);
+        crate::shared_group::store::restore_join_boundary(&self.home, group_id, &mut group)?;
         for actor in &mut group.actors {
             actor.normalize_runtime_constraints();
         }
@@ -247,6 +248,14 @@ impl GroupStore {
 
     pub fn state_dir(&self, group_id: &str) -> io::Result<std::path::PathBuf> {
         Ok(self.group_dir(group_id)?.join("state"))
+    }
+
+    /// Resolve a validated state path without initializing the home during a read.
+    pub(crate) fn state_dir_at(
+        home: &HomeLayout,
+        group_id: &str,
+    ) -> io::Result<std::path::PathBuf> {
+        Self { home: home.clone() }.state_dir(group_id)
     }
 
     #[must_use]
@@ -485,7 +494,8 @@ fn move_import_entry(
     }
 }
 
-fn validate_group_id(value: &str) -> io::Result<()> {
+/// Check the spelling accepted by the group store without touching the filesystem.
+pub fn validate_group_id(value: &str) -> io::Result<()> {
     let valid = value.starts_with("g_")
         && value.len() >= 5
         && value

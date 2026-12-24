@@ -83,6 +83,8 @@ export interface VirtualMessageListProps {
   hasActiveFilters?: boolean;
   isFilteredEmpty?: boolean;
   emptyMessage?: string;
+  /** 将主时间线中连续的 Agent 内部协作消息折叠为轻量可展开横条。 */
+  collapseInternalChatter?: boolean;
   /** False means no request started; started requests continue to report state through props. */
   onLoadMore?: () => void | false | Promise<void | false>;
 }

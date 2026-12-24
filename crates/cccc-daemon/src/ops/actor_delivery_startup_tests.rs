@@ -1,7 +1,7 @@
 //! Offline PTY fixtures for ready input and the early paste-mode startup race.
 //! They do not establish provider receipt or completion of login/trust dialogs.
 use super::*;
-use cccc_contracts::{DaemonRequest, Event, RunnerKind};
+use cccc_contracts::{DaemonRequest, Event, GroupState, RunnerKind};
 use cccc_core::{GroupStore, HomeLayout};
 use std::collections::BTreeMap;
 
@@ -26,44 +26,17 @@ fn antigravity_first_payload_survives_early_input_mode_during_initialization() {
     );
 }
 
+// All adapters share a Python PTY fixture. Copilot covers repeated Enter
+// and restart with ACP already saved. Kimi covers single Enter.
 #[test]
 fn copilot_native_delivery_survives_saved_acp_mode() {
-    exercise_pending_acp_mode(ActorRuntime::Copilot);
-}
-
-#[test]
-fn devin_native_delivery_survives_saved_acp_mode() {
-    exercise_pending_acp_mode(ActorRuntime::Devin);
+    let native = ("Native fixture\r\n>", false);
+    exercise_startup(&[native, native], Some(ActorRuntime::Copilot));
 }
 
 #[test]
 fn kimi_native_delivery_survives_saved_acp_mode() {
-    exercise_pending_acp_mode(ActorRuntime::Kimi);
-}
-
-#[test]
-fn auggie_native_delivery_survives_saved_acp_mode() {
-    exercise_pending_acp_mode(ActorRuntime::Auggie);
-}
-
-#[test]
-fn kiro_native_delivery_survives_saved_acp_mode() {
-    exercise_pending_acp_mode(ActorRuntime::Kiro);
-}
-#[test]
-fn droid_native_delivery_survives_saved_acp_mode() {
-    exercise_pending_acp_mode(ActorRuntime::Droid);
-}
-
-fn exercise_pending_acp_mode(runtime: ActorRuntime) {
-    // Copilot exercises a second native generation with ACP already saved. Each other
-    // native adapter still runs its own two observable submissions in a real PTY.
-    let native = ("Native fixture\r\n>", false);
-    if runtime == ActorRuntime::Copilot {
-        exercise_startup(&[native, native], Some(runtime));
-    } else {
-        exercise_startup(&[native], Some(runtime));
-    }
+    exercise_startup(&[("Native fixture\r\n>", false)], Some(ActorRuntime::Kimi));
 }
 
 fn captured_startup(layout: &str) -> String {

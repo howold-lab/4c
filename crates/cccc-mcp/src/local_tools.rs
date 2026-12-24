@@ -342,12 +342,43 @@ async fn file(
                 .into(),
         );
     }
-    let path = if raw.starts_with("state/blobs/") {
+    let path = if let Some(digest) = raw.strip_prefix("state/blobs/") {
         let group_id = args
             .get("group_id")
             .and_then(Value::as_str)
             .ok_or("group_id is required")?;
-        cccc_core::blobs::resolve(home, group_id, raw).map_err(|error| error.to_string())?
+        let resolve = || cccc_core::blobs::resolve(home, group_id, raw);
+        match resolve() {
+            Ok(path) => path,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && cccc_core::shared_group::SharedGroupStore::for_local(home, group_id)
+                        .is_ok_and(|share| share.is_some()) =>
+            {
+                // Never request a peer attachment on behalf of another Group.
+                if cccc_core::home::context_var("CCCC_GROUP_ID")
+                    .is_some_and(|id| !id.is_empty() && id != group_id)
+                {
+                    return Err("attachment belongs to another Group".into());
+                }
+                let mut request = Map::new();
+                for key in [
+                    "group_id",
+                    "by",
+                    "_cccc_web_binding",
+                    "_cccc_native_binding",
+                ] {
+                    if let Some(value) = args.get(key) {
+                        request.insert(key.into(), value.clone());
+                    }
+                }
+                request.insert("sha256".into(), json!(digest));
+                daemon(client, "shared_group_attachment_fetch", request).await?;
+                revalidate(home, args)?;
+                resolve().map_err(|error| error.to_string())?
+            }
+            Err(error) => return Err(error.to_string().into()),
+        }
     } else {
         crate::repo::resolve(root, &scope_relative(root, raw), false)?
     };
@@ -465,14 +496,30 @@ async fn send_files(
 
 pub(super) fn command(args: &Map<String, Value>) -> Result<Vec<String>, String> {
     if let Some(values) = args.get("command").and_then(Value::as_array) {
-        return Ok(values
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect());
+        let mut parts = Vec::with_capacity(values.len());
+        for value in values {
+            let part = value
+                .as_str()
+                .ok_or("command array elements must be strings")?;
+            parts.push(part.to_owned());
+        }
+        if parts
+            .first()
+            .is_none_or(|program| program.trim().is_empty())
+        {
+            return Err("command is required".into());
+        }
+        return Ok(parts);
     }
     let raw = first_non_blank(args, &["cmd", "command"]).ok_or("cmd is required")?;
-    shell_words::split(raw).map_err(|error| error.to_string())
+    let parts = shell_words::split(raw).map_err(|error| error.to_string())?;
+    if parts
+        .first()
+        .is_none_or(|program| program.trim().is_empty())
+    {
+        return Err("cmd is required".into());
+    }
+    Ok(parts)
 }
 
 pub(super) fn command_cwd(root: &Path, args: &Map<String, Value>) -> Result<PathBuf, String> {
@@ -569,7 +616,8 @@ fn timeout(args: &Map<String, Value>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::timeout;
+    use super::{command, send_paths, timeout};
+    use crate::local_patch::apply as apply_codex_patch;
 
     use serde_json::json;
 
@@ -753,5 +801,91 @@ mod tests {
             .cloned()
             .expect("legacy arguments");
         assert_eq!(timeout(&legacy), 45);
+    }
+
+    #[test]
+    fn shell_command_skips_an_empty_primary_alias() {
+        let args = json!({"cmd":" ","command":"printf fallback"})
+            .as_object()
+            .cloned()
+            .expect("arguments");
+
+        assert_eq!(command(&args).expect("command"), ["printf", "fallback"]);
+    }
+
+    #[test]
+    fn shell_command_rejects_non_string_array_elements_and_blank_programs() {
+        let parse = |value: serde_json::Value| command(value.as_object().expect("arguments"));
+        assert_eq!(
+            parse(json!({"command":["printf","%s",""]})).expect("empty argument stays valid"),
+            ["printf", "%s", ""]
+        );
+        for invalid in [
+            json!({"command":["git","checkout",123]}),
+            json!({"command":["rm","-rf",null]}),
+            json!({"command":[true]}),
+        ] {
+            let error = parse(invalid.clone()).expect_err("non-string element");
+            assert!(error.contains("strings"), "{invalid}: {error}");
+        }
+        for empty in [
+            json!({"command":[]}),
+            json!({"command":["","arg"]}),
+            json!({"command":["  ","arg"]}),
+            json!({"cmd":"\"\""}),
+        ] {
+            assert!(parse(empty.clone()).is_err(), "{empty}");
+        }
+    }
+
+    #[test]
+    fn file_send_refuses_paths_and_parses_mode_like_message_send() {
+        let args = |value: serde_json::Value| value.as_object().cloned().expect("arguments");
+        for value in [
+            json!({"paths":["a.png"]}),
+            json!({"path":"a.png","paths":["b.png"]}),
+            json!({"path":["a.png"],"paths":["b.png"]}),
+        ] {
+            assert!(
+                send_paths(&args(value.clone()))
+                    .expect_err("paths")
+                    .starts_with("invalid_args: use path, not paths;"),
+                "{value}"
+            );
+        }
+        let mode = |value: serde_json::Value| {
+            crate::argument_normalization::message_mode(&mut args(value), "mail")
+        };
+        assert_eq!(
+            mode(json!({"mode":"request_reply"})).expect("explicit"),
+            "request_reply"
+        );
+        for value in [
+            json!({"mode":"attention"}),
+            json!({"mode":null}),
+            json!({"mode":3}),
+            json!({"message_mode":"send"}),
+        ] {
+            assert!(mode(value.clone()).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn applies_codex_add_update_and_delete_sections() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(temp.path().join("edit.txt"), "alpha\nbeta\ngamma\n").expect("edit");
+        std::fs::write(temp.path().join("delete.txt"), "gone\n").expect("delete");
+        let patch = "*** Begin Patch\n*** Update File: edit.txt\n@@\n alpha\n-beta\n+changed\n gamma\n*** Add File: added.txt\n+new\n+file\n*** Delete File: delete.txt\n*** End Patch";
+        let files = apply_codex_patch(temp.path(), patch).expect("patch");
+        assert_eq!(files, ["edit.txt", "added.txt", "delete.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("edit.txt")).expect("edit"),
+            "alpha\nchanged\ngamma\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("added.txt")).expect("added"),
+            "new\nfile\n"
+        );
+        assert!(!temp.path().join("delete.txt").exists());
     }
 }

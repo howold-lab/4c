@@ -17,6 +17,10 @@ import { GroupLatestAge, GroupLatestLine } from "./GroupLatestLine";
 import { GroupStatusIndicator } from "./GroupStatusIndicator";
 import { GroupPendingIndicator } from "../../features/pendingReplies/PendingIndicator";
 import { usePendingGroupLabel } from "../../features/pendingReplies/usePendingGroupLabel";
+import { useVoiceCallMarks } from "../../features/codexVoice/useVoiceCallTargetMarks";
+import { VoiceCallTargetBadge } from "../../features/codexVoice/voiceCallMark";
+import { SharedGroupBadge } from "../../features/sharedGroups/SharedGroupBadge";
+import { useSharedGroupLabel } from "../../features/sharedGroups/useSharedGroupLabel";
 
 interface GroupSidebarItemProps {
   group: GroupMeta;
@@ -81,7 +85,17 @@ export function GroupSidebarItem({
   const { t } = useTranslation("layout");
   const status = getGroupStatusFromSource(group);
   const groupTitle = group.title || gid;
-  const rowTitle = formatSidebarGroupTooltip(groupTitle, t(GROUP_STATUS_LABEL_KEYS[status.key]));
+  // The realtime voice is talking to a member of this Group: the same mark as the member's tile.
+  const inVoiceCall = useVoiceCallMarks(gid);
+  const inVoiceCallLabel = inVoiceCall ? t("chat:voiceCall.inCall") : "";
+  const { sharedLabel, readOnlyLabel } = useSharedGroupLabel(group);
+  const rowTitle = [
+    formatSidebarGroupTooltip(groupTitle, t(GROUP_STATUS_LABEL_KEYS[status.key])),
+    sharedLabel,
+    inVoiceCallLabel,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   if (isCollapsed) {
     const initial = groupTitle.charAt(0).toUpperCase();
@@ -97,7 +111,7 @@ export function GroupSidebarItem({
         onMouseEnter={onWarm}
         onFocus={onWarm}
         title={rowTitle}
-        aria-label={collapsedLabel}
+        aria-label={[collapsedLabel, sharedLabel, inVoiceCallLabel].filter(Boolean).join(" · ")}
       >
         {isActive && (
           <span className="absolute left-0 top-3 bottom-3 w-0.75 rounded-r bg-[rgb(35,36,37)] dark:bg-white animate-in slide-in-from-left-1 duration-200" />
@@ -113,6 +127,14 @@ export function GroupSidebarItem({
         >
           {initial}
         </span>
+        {inVoiceCall ? (
+          <VoiceCallTargetBadge
+            small
+            label={inVoiceCallLabel}
+            className="absolute bottom-0.5 right-0.5"
+          />
+        ) : null}
+        <SharedGroupBadge label={sharedLabel} readOnlyLabel={readOnlyLabel} collapsed />
         <GroupPendingIndicator groupId={gid} collapsed />
       </button>
     );
@@ -144,7 +166,7 @@ export function GroupSidebarItem({
           <div className="flex min-w-0 flex-1 items-start gap-2" data-group-row-main>
             <GroupStatusIndicator status={status} />
             <span className="flex min-w-0 flex-1 flex-col py-0.5">
-              <span className="flex w-full min-w-0 items-baseline gap-2">
+              <span className="flex w-full min-w-0 items-baseline gap-1.5">
                 <span
                   data-sidebar-group-name=""
                   className={classNames(
@@ -160,6 +182,8 @@ export function GroupSidebarItem({
                 >
                   {groupTitle}
                 </span>
+                <SharedGroupBadge label={sharedLabel} readOnlyLabel={readOnlyLabel} />
+                {inVoiceCall ? <VoiceCallTargetBadge label={inVoiceCallLabel} /> : null}
                 {isArchived ? null : <GroupLatestAge groupId={gid} />}
               </span>
               {isArchived ? null : <GroupLatestLine groupId={gid} />}

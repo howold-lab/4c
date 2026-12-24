@@ -137,7 +137,7 @@ select prereleases. To install a specific version, set `CCCC_VERSION` on the
 installer process, for example:
 
 ```bash
-curl -fsSL https://dweb-channel.github.io/4c/install.sh | CCCC_VERSION=0.4.68 sh
+curl -fsSL https://dweb-channel.github.io/4c/install.sh | CCCC_VERSION=0.4.86 sh
 ```
 
 On Windows, set `$env:CCCC_VERSION` before running the installer. If latest-release

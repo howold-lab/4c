@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use cccc_contracts::{DaemonRequest, DaemonResponse, RunnerKind};
+use cccc_contracts::{DaemonRequest, DaemonResponse, RunnerKind, group_terminal};
 use cccc_core::{GroupStore, HomeLayout};
 use cccc_runtime::{TerminalAttachMode, TerminalAttachment, TerminalInput};
 use serde_json::{Value, json};
@@ -19,6 +19,16 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     #[cfg(unix)]
+    if request.op == group_terminal::ATTACH_OP && crate::ops::group_terminal::uses_owner(&home) {
+        return crate::session_owner::runtime::proxy_group_terminal(
+            &mut stream,
+            &home,
+            &request,
+            shutdown,
+        )
+        .await;
+    }
+    #[cfg(unix)]
     if request.op == "term_attach"
         && crate::session_owner::runtime::proxy_attachment(&mut stream, &request, shutdown.clone())
             .await?
@@ -28,13 +38,13 @@ where
     handle_guarded(stream, home, request, shutdown, None).await
 }
 
-type AdmissionGuard = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+pub(crate) type AdmissionGuard = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 pub(crate) async fn handle_guarded<S>(
     mut stream: BufReader<S>,
     home: HomeLayout,
     request: DaemonRequest,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
     guard: Option<AdmissionGuard>,
 ) -> Result<()>
 where
@@ -42,7 +52,11 @@ where
 {
     let prepare_guard = guard.clone();
     let size_updates = request.op == "term_attach";
-    let mut attachment = match tokio::task::spawn_blocking(move || {
+    let group_input = request.op == group_terminal::ATTACH_OP;
+    let group_terminal_generation = group_input
+        .then(|| crate::dispatch::string_arg(&request, "generation"))
+        .flatten();
+    let attachment = match tokio::task::spawn_blocking(move || {
         if prepare_guard.as_ref().is_some_and(|guard| !guard()) {
             return Err(DaemonResponse::failure(
                 "stale_epoch",
@@ -66,14 +80,46 @@ where
             return Ok(());
         }
     };
-    let response = attach_response(&attachment, size_updates);
+    send_attachment(
+        stream,
+        attachment,
+        shutdown,
+        guard,
+        size_updates,
+        group_terminal_generation,
+    )
+    .await
+}
+
+pub(crate) async fn send_attachment<S>(
+    mut stream: BufReader<S>,
+    mut attachment: TerminalAttachment,
+    mut shutdown: watch::Receiver<bool>,
+    guard: Option<AdmissionGuard>,
+    size_updates: bool,
+    group_terminal_generation: Option<String>,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let group_input = group_terminal_generation.is_some();
+    let mut response = attach_response(&attachment, size_updates);
+    if let Some(generation) = group_terminal_generation {
+        response.result.remove("actor_id");
+        response
+            .result
+            .insert("group_id".into(), json!(attachment.actor_id()));
+        response
+            .result
+            .insert("generation".into(), json!(generation));
+    }
     write_response(stream.get_mut(), &response).await?;
 
     let input = attachment.input();
     let (read, write) = tokio::io::split(stream);
     tokio::select! {
         result = pump_output(write, &mut attachment) => result,
-        result = pump_input_guarded(read, input, INPUT_WRITE_TIMEOUT, guard) => result,
+        result = pump_input_guarded(read, input, INPUT_WRITE_TIMEOUT, guard, group_input) => result,
         changed = shutdown.changed() => {
             changed.ok();
             Ok(())
@@ -85,6 +131,12 @@ fn prepare(
     home: &HomeLayout,
     request: &DaemonRequest,
 ) -> Result<TerminalAttachment, DaemonResponse> {
+    if request.op == cccc_contracts::group_terminal::ATTACH_OP {
+        let (group, generation) = crate::ops::group_terminal::attach_target(home, request)
+            .map_err(|error| DaemonResponse::failure(error.code, error.message))?;
+        return crate::ops::group_terminal::attach_local(&group, &generation, request)
+            .map_err(|error| DaemonResponse::failure(error.code, error.message));
+    }
     if request.op == "voice_secretary_terminal_attach" {
         return crate::ops::voice_secretary::terminal::attach(home, request)
             .map_err(|error| DaemonResponse::failure(error.code, error.message));
@@ -101,7 +153,11 @@ fn prepare(
     let actor = cccc_core::actors::find(&group, &actor_id).ok_or_else(|| {
         DaemonResponse::failure("actor_not_found", format!("actor not found: {actor_id}"))
     })?;
-    if (actor.runner == RunnerKind::Headless || crate::ops::actor_runtime::is_structured(actor))
+    let runtime_headless = crate::ops::local_headless::structured_state(&group_id, &actor_id)
+        .is_some_and(|owner| owner["running"] == true && owner["runner"] == "headless");
+    if (runtime_headless
+        || actor.runner == RunnerKind::Headless
+        || crate::ops::actor_runtime::is_structured(actor))
         && !crate::ops::actor_runtime::has_primary_pty(&group_id, &actor_id)
     {
         let mut response = DaemonResponse::failure(
@@ -197,7 +253,7 @@ fn attach_response(attachment: &TerminalAttachment, size_updates: bool) -> Daemo
     DaemonResponse::success(result.as_object().cloned().unwrap_or_default())
 }
 
-async fn write_response<W>(write: &mut W, response: &DaemonResponse) -> Result<()>
+pub(crate) async fn write_response<W>(write: &mut W, response: &DaemonResponse) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
@@ -229,17 +285,25 @@ async fn pump_input_guarded<R>(
     input: TerminalInput,
     write_timeout: std::time::Duration,
     guard: Option<AdmissionGuard>,
+    group_input: bool,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
 {
     let mut buffer = [0_u8; 16 * 1024];
     loop {
-        let count = read.read(&mut buffer).await?;
-        if count == 0 {
-            return Ok(());
-        }
-        let data = buffer[..count].to_vec();
+        let data = if group_input {
+            let Some(payload) = read_group_terminal_input(&mut read).await? else {
+                return Ok(());
+            };
+            payload
+        } else {
+            let count = read.read(&mut buffer).await?;
+            if count == 0 {
+                return Ok(());
+            }
+            buffer[..count].to_vec()
+        };
         let writer = input.clone();
         let guard = guard.clone();
         // A stalled write prevents reading EOF from a disconnected client.
@@ -248,19 +312,35 @@ where
         tokio::time::timeout(
             write_timeout,
             tokio::task::spawn_blocking(move || {
-                if guard.as_ref().is_some_and(|guard| !guard()) {
+                let current = || guard.as_ref().is_none_or(|guard| guard());
+                if !current() {
                     return Err(cccc_runtime::RuntimeError::Io(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         "terminal controller was replaced",
                     )));
                 }
-                writer.write(&data)
+                writer.write_guarded(&data, current)
             }),
         )
         .await
         .map_err(|_| anyhow!("terminal input stalled"))?
         .map_err(|error| anyhow!("terminal input task failed: {error}"))??;
     }
+}
+
+async fn read_group_terminal_input<R: AsyncRead + Unpin>(read: &mut R) -> Result<Option<Vec<u8>>> {
+    let mut prefix = [0_u8; 4];
+    if read.read(&mut prefix[..1]).await? == 0 {
+        return Ok(None);
+    }
+    read.read_exact(&mut prefix[1..]).await?;
+    let length = u32::from_be_bytes(prefix) as usize;
+    if length > group_terminal::MAX_INPUT_FRAME_BYTES {
+        return Err(anyhow!("Group terminal input frame is too large"));
+    }
+    let mut payload = vec![0; length];
+    read.read_exact(&mut payload).await?;
+    Ok(Some(payload))
 }
 
 fn non_blank(request: &DaemonRequest, name: &str) -> Option<String> {
@@ -326,7 +406,13 @@ mod tests {
         drop(client);
         let result = tokio::time::timeout(
             Duration::from_secs(1),
-            pump_input_guarded(server, attachment.input(), Duration::from_millis(50), None),
+            pump_input_guarded(
+                server,
+                attachment.input(),
+                Duration::from_millis(50),
+                None,
+                false,
+            ),
         )
         .await;
         // The outer stream select drops this owner on the pump's error.
@@ -340,6 +426,71 @@ mod tests {
                 .expect_err("stalled input")
                 .to_string(),
             "terminal input stalled"
+        );
+    }
+
+    #[tokio::test]
+    async fn group_terminal_input_keeps_message_boundaries() {
+        let first = vec![b'p'; 20_000];
+        let second = b"\x1b[D";
+        let (mut writer, mut reader) = tokio::io::duplex(1024);
+        let send = async {
+            writer
+                .write_u32(first.len() as u32)
+                .await
+                .expect("first frame prefix");
+            writer
+                .write_all(&first)
+                .await
+                .expect("first frame contents");
+            writer
+                .write_u32(second.len() as u32)
+                .await
+                .expect("second frame prefix");
+            writer
+                .write_all(second)
+                .await
+                .expect("second frame contents");
+            writer.shutdown().await.expect("close input stream");
+        };
+        let receive = async {
+            assert_eq!(
+                read_group_terminal_input(&mut reader)
+                    .await
+                    .expect("read first frame"),
+                Some(first.clone())
+            );
+            assert_eq!(
+                read_group_terminal_input(&mut reader)
+                    .await
+                    .expect("read second frame")
+                    .as_deref(),
+                Some(second.as_slice())
+            );
+            assert!(
+                read_group_terminal_input(&mut reader)
+                    .await
+                    .expect("read input EOF")
+                    .is_none()
+            );
+        };
+        tokio::join!(send, receive);
+    }
+
+    #[tokio::test]
+    async fn group_terminal_input_rejects_incomplete_or_oversized_frames() {
+        for input in [vec![0, 0], vec![0, 0, 0, 3, b'a']] {
+            assert!(
+                read_group_terminal_input(&mut input.as_slice())
+                    .await
+                    .is_err()
+            );
+        }
+        let prefix = ((group_terminal::MAX_INPUT_FRAME_BYTES + 1) as u32).to_be_bytes();
+        assert!(
+            read_group_terminal_input(&mut prefix.as_slice())
+                .await
+                .is_err()
         );
     }
 }

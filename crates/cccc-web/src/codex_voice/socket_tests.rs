@@ -91,6 +91,7 @@ async fn voice_sockets_revoke_idle_terminals_and_report_notification_failure() {
         .await
         .expect("fake Analyst");
     let runtime = Arc::new(AnalystRuntime::new(
+        None,
         workdir,
         analyst,
         launch_runtime,
@@ -214,15 +215,17 @@ async fn voice_sockets_revoke_idle_terminals_and_report_notification_failure() {
     let call_generation = call.generation().to_owned();
     let session = Arc::new(ActiveSession {
         provider_connection: None,
+        bridge: None,
         verbosity: Default::default(),
         notification_paused: tokio::sync::watch::channel(false).0,
         call,
-        analyst: Some(Arc::clone(&runtime)),
+        analyst: StdMutex::new(Some(Arc::clone(&runtime))),
         client_session_id: "fixture".into(),
         offer_digest: [0; 32],
         answer_sdp: String::new(),
         voice: "cove".into(),
         connection_state: AtomicU8::new(CONNECTION_UNATTACHED),
+        realtime: None,
     });
     assert!(session.matches_start(
         "fixture",
@@ -312,15 +315,17 @@ async fn voice_sockets_revoke_idle_terminals_and_report_notification_failure() {
     let pending_generation = pending_call.generation().to_owned();
     let pending = Arc::new(ActiveSession {
         provider_connection: None,
+        bridge: None,
         verbosity: Default::default(),
         notification_paused: tokio::sync::watch::channel(true).0,
         call: pending_call,
-        analyst: Some(Arc::clone(&runtime)),
+        analyst: StdMutex::new(Some(Arc::clone(&runtime))),
         client_session_id: "already-paused".into(),
         offer_digest: [0; 32],
         answer_sdp: String::new(),
         voice: "cove".into(),
         connection_state: AtomicU8::new(CONNECTION_UNATTACHED),
+        realtime: None,
     });
     state.codex_voice.state.lock().await.active = Some(pending);
     let mut request =

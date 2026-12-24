@@ -48,10 +48,20 @@ pub(super) struct Update {
     pub clear_credentials: bool,
 }
 
+/// Bailian realtime recognition models for 16 kHz audio, and whether Singapore serves each one.
+/// Only `fun-asr-realtime` is offered there; the 8 kHz telephone models are left out.
+const BAILIAN_MODELS: &[(&str, bool)] = &[
+    ("fun-asr-realtime", true),
+    ("fun-asr-realtime-2026-02-28", false),
+    ("paraformer-realtime-v2", false),
+];
+
 impl Config {
     pub fn validate(&self, provider: Provider) -> Result<(), AsrError> {
         if !["beijing", "singapore"].contains(&self.region.as_str())
-            || !["fun-asr-realtime", "paraformer-realtime-v2"].contains(&self.model.as_str())
+            || !BAILIAN_MODELS.iter().any(|(model, singapore)| {
+                *model == self.model && (*singapore || self.region != "singapore")
+            })
             || !["api_key", "app_token"].contains(&self.auth_mode.as_str())
             || (provider == Provider::Bailian && self.auth_mode != "api_key")
             || ![

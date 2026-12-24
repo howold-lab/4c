@@ -61,6 +61,7 @@ function renderStatic(
   options: {
     groupId?: string;
     displayNameMap?: Map<string, string>;
+    sharedNames?: { wire: string; names: Map<string, string> };
     groupLabelById?: Record<string, string>;
   } = {},
 ) {
@@ -70,6 +71,7 @@ function renderStatic(
       actorById={new Map()}
       actors={[]}
       displayNameMap={options.displayNameMap ?? new Map()}
+      sharedNames={options.sharedNames}
       agentState={null}
       taskById={new Map()}
       isDark={false}
@@ -662,4 +664,38 @@ describe("MessageBubble resourcePanel", () => {
     ]);
     expect(items[1].resource).toMatchObject({ blobGroupId: "blob-owner", eventId: "event-mixed" });
   });
+});
+
+it("uses current shared names for chat, keeping previous shares and recorded titles distinct", () => {
+  const sharedNames = {
+    wire: "wg_new",
+    names: new Map([
+      ["user:alice", "Alice"],
+      ["reviewer", "代码审阅"],
+      ["evan-qa", "测试 · evan-qa"],
+    ]),
+  };
+  const show = (by: string, data: Record<string, unknown>, shared = true) => {
+    host.innerHTML = renderStatic(
+      { id: "msg", kind: "chat.message", by, data: { text: "hello", ...data } },
+      shared ? { sharedNames } : {},
+    );
+    return {
+      name: host.querySelector(".lcd-row-name")?.textContent,
+      avatar: host.querySelector(".lcd-tile")?.textContent?.trim(),
+      route: host.querySelector(".lcd-row-route")?.textContent,
+    };
+  };
+  const sg = { wire_group: "wg_new" };
+  const human = show("user:alice", { sg, to: ["reviewer"] });
+  expect(human.name).toBe("Alice");
+  expect(human.avatar).toBe("A");
+  expect(human.route).toContain("代码审阅");
+  expect(show("user:ghost", { sg })).toMatchObject({ name: "user:ghost", avatar: "G" });
+  expect(show("evan-qa", { sg, sender_title: "测试" }).name).toBe("测试 · evan-qa");
+  expect(show("evan-qa", { sg, sender_title: "原署名" }).name).toBe("原署名");
+  expect(show("user:alice", { sg: { wire_group: "wg_old" } }).name).toBe("user:alice");
+  expect(show("user:alice", {}).name).toBe("user:alice");
+  expect(show("user:alice", { sg, to: ["@all"] }).route).toContain("sharedChat.all");
+  expect(show("user", { to: ["@all"] }, false).route).toContain("@all");
 });

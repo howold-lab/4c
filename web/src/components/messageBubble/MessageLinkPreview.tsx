@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { readFrameProof } from "../../features/connect/protocol";
 import type { MessageLinkPreview as Preview } from "../../utils/messageLinkPreview";
@@ -22,6 +22,14 @@ export function MessageLinkPreview({
   const { t } = useTranslation("chat");
   const [actionsTarget, setActionsTarget] = useState<HTMLSpanElement | null>(null);
   const { kind, href, label, downloadHref } = preview;
+  const [missingHref, setMissingHref] = useState("");
+  const handleMissingChange = useCallback(
+    (missing: boolean) => {
+      setMissingHref((previous) => (missing ? href : previous === href ? "" : previous));
+    },
+    [href],
+  );
+  const missingOnDevice = Boolean(downloadHref && missingHref === href);
   // This site's files need the embedded cookie partition, which a new tab leaves.
   const openHref = downloadHref && readFrameProof(window.location) ? undefined : href;
   const failedText = t(openHref ? "linkPreviewFailed" : "documentPreviewFailed");
@@ -31,9 +39,9 @@ export function MessageLinkPreview({
       onClose={onClose}
       dialogLabel={t("documentPreviewDialog")}
       title={label}
-      downloadHref={downloadHref}
+      downloadHref={missingOnDevice ? undefined : downloadHref}
       downloadName={label}
-      openHref={openHref}
+      openHref={missingOnDevice ? undefined : openHref}
       image={kind === "image"}
       actionsRef={setActionsTarget}
     >
@@ -54,6 +62,8 @@ export function MessageLinkPreview({
           title={label}
           isDark={isDark}
           failedText={failedText}
+          missingText={downloadHref ? t("attachmentNotOnDevice") : undefined}
+          onMissingChange={downloadHref ? handleMissingChange : undefined}
           actionsTarget={actionsTarget}
           toggleButtonClassName={dialogIconKey}
           toggleIconClassName="h-[18px] w-[18px]"

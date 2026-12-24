@@ -1,4 +1,4 @@
-use axum::extract::{DefaultBodyLimit, Multipart, Path, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
 use cccc_core::avatar::{AvatarError, MAX_AVATAR_BYTES};
@@ -23,14 +23,21 @@ pub fn routes() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES + 64 * 1024))
 }
 
+#[derive(serde::Deserialize)]
+struct SecretKeysQuery {
+    #[serde(default)]
+    dormant: bool,
+}
+
 async fn secret_keys(
     State(state): State<AppState>,
     Path((group_id, actor_id)): Path<(String, String)>,
+    Query(query): Query<SecretKeysQuery>,
 ) -> ApiResult {
     call(
         &state,
         "actor_env_private_keys",
-        object(json!({"group_id":group_id,"actor_id":actor_id})),
+        object(json!({"group_id":group_id,"actor_id":actor_id,"dormant":query.dormant})),
     )
     .await
 }

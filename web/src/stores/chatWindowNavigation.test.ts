@@ -53,6 +53,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   useGroupStore.getState().settleChatWindowPending("g");
   useUIStore.getState().dismissNotice();
   useUIStore.getState().setSmallScreen(false);
@@ -207,4 +208,107 @@ it("abandons the read when the user switches Groups and does not open it on retu
   expect(bucket().chatWindowPending).toBeNull();
   expect(bucket().chatWindow).toBe(oldWindow);
   expect(urlCenter()).toBe("old");
+});
+
+function startFromAnotherGroup() {
+  window.history.replaceState({ prior: true }, "", "/ui/?group=other&event=past&lang=ja#notes");
+  useGroupStore.setState({ chatByGroup: { g: { ...EMPTY_CHAT_BUCKET } } });
+  return useGroupStore.getState();
+}
+
+it("links a cached background target without a read and retires only its own link", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const store = startFromAnotherGroup();
+  store.setEvents([message("one"), message("two")], "g");
+  await store.openChatWindow("g", "one", { mode: "go" });
+  const first = bucket().chatWindowPending!.requestId;
+  expect(urlCenter()).toBe("one");
+  await store.openChatWindow("g", "two", { mode: "go" });
+  store.settleChatWindowPending("g", first);
+  expect(urlCenter()).toBe("two");
+  expect(readWindow).not.toHaveBeenCalled();
+  store.settleChatWindowPending("g");
+  expect(location.search).toBe("?group=g&lang=ja");
+  expect(history.state).toEqual({ prior: true });
+});
+
+it("keeps cancellation available when the live list wins the race in the background", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const store = startFromAnotherGroup();
+  let finish!: (result: typeof unavailable) => void;
+  readWindow.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  const opening = store.openChatWindow("g", "target", { mode: "go" });
+  store.setEvents([message("target")], "g");
+  finish(unavailable);
+  expect(await opening).toBe(true);
+  expect(urlCenter()).toBe("target");
+  store.settleChatWindowPending("g");
+  expect(urlCenter()).toBeNull();
+  readWindow.mockResolvedValueOnce(unavailable);
+  expect(await store.openChatWindow("g", "gone", { mode: "go" })).toBe(false);
+  expect(urlCenter()).toBeNull();
+});
+
+it.each([true, false])(
+  "retires a timed out read but keeps a live background target (arrived: %s)",
+  async (arrived) => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const store = startFromAnotherGroup();
+    readWindow.mockReturnValueOnce(new Promise(() => {}));
+    const opening = store.openChatWindow("g", "target", { mode: "go" });
+    if (arrived) store.setEvents([message("target")], "g");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await opening).toBe(arrived);
+    expect(readWindow.mock.calls[0][2]?.signal?.aborted).toBe(true);
+    expect(urlCenter()).toBe(arrived ? "target" : null);
+    store.settleChatWindowPending("g");
+    expect(urlCenter()).toBeNull();
+  },
+);
+
+it("keeps the requested message across a reload while switching Groups", async () => {
+  const store = startFromAnotherGroup();
+  readWindow.mockResolvedValueOnce(windowAt("target"));
+  const opening = store.openChatWindow("g", "target", { mode: "go" });
+  expect(bucket().chatWindow).toBeNull();
+  expect(new URLSearchParams(location.search).get("group")).toBe("g");
+  expect(urlCenter()).toBe("target");
+  expect(await opening).toBe(true);
+  expect(urlCenter()).toBe("target");
+  expect(location.hash).toBe("#notes");
+  expect(history.state).toEqual({ prior: true });
+});
+
+it("drops a failed link but leaves a link the page opened with alone", async () => {
+  const store = startFromAnotherGroup();
+  readWindow.mockResolvedValue(unavailable);
+  expect(await store.openChatWindow("g", "gone", { mode: "go" })).toBe(false);
+  expect(location.search).toBe("?group=g&lang=ja");
+  window.history.replaceState({}, "", "/ui/?group=g&event=original");
+  expect(await store.openChatWindow("g", "original", { mode: "go" })).toBe(false);
+  expect(urlCenter()).toBe("original");
+});
+
+it("gives the latest click its own address until the reader switches Groups", async () => {
+  const store = startFromAnotherGroup();
+  readWindow.mockReturnValue(new Promise(() => {}));
+  const first = store.openChatWindow("g", "first", { mode: "go" });
+  const next = store.openChatWindow("g", "next", { mode: "go" });
+  const repeat = store.openChatWindow("g", "next", { mode: "go" });
+  await Promise.all([first, next]);
+  expect(urlCenter()).toBe("next");
+  store.setSelectedGroupId("other");
+  await repeat;
+  expect(urlCenter()).toBeNull();
+});
+
+it("leaves a newer navigation alone when an earlier read is cancelled", async () => {
+  const store = startFromAnotherGroup();
+  readWindow.mockReturnValue(new Promise(() => {}));
+  const opening = store.openChatWindow("g", "target", { mode: "go" });
+  window.history.replaceState({}, "", "/ui/?group=other&event=target");
+  store.settleChatWindowPending("g");
+  await opening;
+  expect(location.search).toBe("?group=other&event=target");
 });

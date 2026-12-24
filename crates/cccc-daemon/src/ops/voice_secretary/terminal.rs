@@ -216,22 +216,6 @@ fn unavailable() -> OpError {
     )
 }
 
-fn size(request: &DaemonRequest) -> Result<Option<(u16, u16)>, OpError> {
-    if !request.args.contains_key("cols") && !request.args.contains_key("rows") {
-        return Ok(None);
-    }
-    let dimension = |name: &str, minimum: u64| {
-        request
-            .args
-            .get(name)
-            .and_then(Value::as_u64)
-            .filter(|value| (minimum..=4096).contains(value))
-            .and_then(|value| u16::try_from(value).ok())
-            .ok_or_else(|| OpError::new("invalid_args", format!("invalid terminal {name}")))
-    };
-    Ok(Some((dimension("cols", 10)?, dimension("rows", 2)?)))
-}
-
 fn require_live(resident: &resident::Resident, session: &AnalystSession) -> Result<(), OpError> {
     if !resident.available.load(Ordering::Acquire) || !session.process_running() {
         Err(unavailable())
@@ -245,7 +229,7 @@ pub(crate) fn attach(
     home: &HomeLayout,
     request: &DaemonRequest,
 ) -> Result<TerminalAttachment, OpError> {
-    let initial_size = size(request)?.unwrap_or((120, 32));
+    let initial_size = crate::ops::terminal::checked_size(request)?.unwrap_or((120, 32));
     if let Some(id) = confirmation_target(home, request)? {
         return attach_running(request, &id, initial_size);
     }
@@ -319,20 +303,38 @@ fn attach_running(
     result.map_err(|_| unavailable())
 }
 
+fn attachment_id(request: &DaemonRequest) -> Result<u64, OpError> {
+    request
+        .args
+        .get("attachment_id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| OpError::new("invalid_args", "attachment_id is required"))
+}
+
+pub(super) fn attachment_status(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
+    let target = target(home, request)?;
+    require_live(&target.resident, &target.session)?;
+    let writable = cccc_runtime::attachment_writable(
+        TERMINAL_SCOPE,
+        target.session.generation(),
+        attachment_id(request)?,
+    )
+    .map_err(|_| unavailable())?;
+    object(json!({"terminal_writable":writable}))
+}
+
 pub(super) fn resize(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
-    let (cols, rows) =
-        size(request)?.ok_or_else(|| OpError::new("invalid_args", "terminal size is required"))?;
-    let attachment_id = || {
-        request
-            .args
-            .get("attachment_id")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| OpError::new("invalid_args", "attachment_id is required"))
-    };
+    let (cols, rows) = crate::ops::terminal::checked_size(request)?
+        .ok_or_else(|| OpError::new("invalid_args", "terminal size is required"))?;
     if let Some(id) = confirmation_target(home, request)? {
-        let resized =
-            cccc_runtime::resize_from_attachment(TERMINAL_SCOPE, &id, attachment_id()?, cols, rows)
-                .map_err(|_| unavailable())?;
+        let resized = cccc_runtime::resize_from_attachment(
+            TERMINAL_SCOPE,
+            &id,
+            attachment_id(request)?,
+            cols,
+            rows,
+        )
+        .map_err(|_| unavailable())?;
         return object(json!({"resized":resized}));
     }
     let TerminalTarget {
@@ -345,15 +347,10 @@ pub(super) fn resize(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     require_live(&resident, &session)?;
-    let attachment_id = request
-        .args
-        .get("attachment_id")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| OpError::new("invalid_args", "attachment_id is required"))?;
     let resized = cccc_runtime::resize_from_attachment(
         TERMINAL_SCOPE,
         session.generation(),
-        attachment_id,
+        attachment_id(request)?,
         cols,
         rows,
     )

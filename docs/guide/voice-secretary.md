@@ -9,8 +9,9 @@ no secretary appears in the normal agent roster. Chet is a separate global
 assistant with its own Runtime, conversation and optional Realtime calls.
 
 In the expanded Secretary workspace, **Execution details** opens the shared execution
-view. Codex, Claude Code, Grok Build, OpenCode and Kilo offer an interactive native
-terminal; ACP-only runtimes show actual output and tool activity. The header names
+view. Codex, Claude Code, OpenCode and Kilo offer an interactive native
+terminal; runtimes the Secretary runs over ACP, including Grok Build, show actual
+output and tool activity. The header names
 the Group/task currently being processed. Results return to the original document,
 Questions or composer; a model answer alone is not proof of successful application.
 Native terminal input uses the same resident session. The owner observes manual
@@ -35,16 +36,23 @@ The matching composer acknowledgment determines whether a draft was inserted.
 Opening a terminal never creates a model task; closing the panel only hides it.
 Shared execution/terminal access requires an instance administrator. Recording
 and Dictation do not depend on the terminal or an available model.
-If the global Secretary cannot start, the workspace and Secretary settings show
+If the global Secretary cannot start, the workspace and runtime editor show
 the failed startup stage and affected Group or task. Saved inputs are retained;
 you do not need a terminal log to see this cause. Unrelated old Runtime settings
 do not block the Secretary, and viewing status does not retry failed work.
 
-Open **Settings → This instance → Voice → Voice Secretary** to select a Runtime
-directly or link a Runtime Profile, and manage recognition and document-processing defaults. Secretary supports the same
-structured runtimes as Chet: **Codex, Claude Code, Grok Build, OpenCode,
-Kilo**, and **Antigravity, GitHub Copilot and Devin in ACP mode**. Native
-TUI Profiles are excluded. Tasks have distinct working copies and share one persistent execution session;
+In the Voice Secretary workspace, open **Execution details → Edit** to select a
+Runtime or link a Runtime Profile. **Configure** opens the same editor when
+setup is incomplete. The execution panel shares the member terminal's header and
+action bar. A native session accepts terminal input. For ACP and RPC sessions,
+the panel shows the current activity and output as read-only text. Use **Cancel
+task** to stop work or **New session** when the session is idle.
+
+Secretary supports the same
+structured runtimes as Chet except Mistral Vibe: **Codex, Claude Code, OpenCode,
+Kilo and Pi**, and the ACP mode of a runtime that has one, such as **Grok Build,
+Antigravity, GitHub Copilot or Devin**. A Grok Build or Hermes Agent Profile runs in
+ACP mode whichever mode it was saved with; other native TUI Profiles are excluded. Tasks have distinct working copies and share one persistent execution session;
 native tools follow the Runtime permission model. CCCC binds its task MCP to the
 accepted target and checks document versions before committing working copies.
 These checks do not sandbox arbitrary native file or network operations.
@@ -54,22 +62,27 @@ Claude installation and `CLAUDE_CONFIG_DIR` before starting Secretary work. Crea
 the directory first if it does not yet exist. This is the shared runtime workspace. This setup does not require
 sending a model prompt. An untrusted directory
 is reported as a startup failure, not silently bypassed or retried.
+A document task queued again after a trust refusal takes a fresh copy before
+the first prompt. Resolve the trust prompt first. For tasks already marked
+failed, retry from the document view.
 Secretary instructions restrict work to the fixed target and its working copy.
 Codex and Claude use dedicated MCP configurations; Copilot disables other configured
 servers and built-in MCPs for the task process. Other providers may still expose
 user-configured services; this is not a filesystem or connected-service sandbox.
-All voice settings use **Settings → This instance → Voice**, with two tabs:
-**Voice Secretary** and **Chet**. Secretary has Runtime/model, capture and
-recognition, and document-processing sections. Chet has call preferences,
-message notifications and Runtime settings. Their runtime forms use the same direct/Profile
-choices, but credentials, contexts and results stay separate.
-The shared **Audio devices** section above the two tabs owns microphone and speaker
+Open **Settings → This instance → Voice** for shared voice preferences. Realtime calls has the call's voice service and
+speaking voice, response detail and speaking style, and call announcements; they apply to every
+call, whoever it talks to. **Voice Secretary** has two sections, **Capture and recognition** and
+**Document processing**. In Chet's own panel, select **Edit** to edit its Runtime
+or the switch in the header to change Unattended mode. Chet and the Secretary
+have the same direct/Profile choices. Their credentials, contexts and results
+stay separate.
+The shared **Audio devices** tab, beside **Realtime** and **Secretary**, owns microphone and speaker
 choices for both workflows and all Groups in the current browser. The Secretary's
 **Adjust devices** shortcut and either workspace's settings open that same editor. Device
 changes apply to the next recording or call, leaving active audio unchanged.
 Local and external ASR capture audio from the browser and use the selected microphone;
 Browser ASR uses the browser's default microphone. The Secretary does not play audio;
-the speaker choice applies to audio-producing workflows such as Codex Voice and Grok Voice. Browsers
+the speaker choice applies to audio-producing workflows such as Codex Voice. Browsers
 without output selection use the system speaker. Missing devices remain selected
 until the user chooses another device; refreshing never requests microphone access.
 If the browser reports the selected microphone as missing or unavailable, the capture error offers an explicit
@@ -135,8 +148,8 @@ The gear in either workspace scrolls to the corresponding feature tab;
 returns without ending a call, recording or task. Recognition choices, document
 update preferences and call preferences save automatically. Runtime/credential drafts
 and Secretary work rules have separate explicit Save/Discard controls. A preference
-save never submits the Runtime or credentials. Chet drafts survive closing settings;
-unsaved Secretary/ASR drafts prompt before leaving.
+save never submits the Runtime or credentials. Unsaved Secretary/ASR drafts
+prompt before leaving. Closing Chet's editor discards unsaved changes.
 
 Choose a model through the custom launch command (for example `--model ...` where
 supported) or the Runtime's native configuration. Linked Profiles use their command
@@ -226,16 +239,15 @@ competing with action buttons. The wider-screen controls remain inline.
 
 ## Live voice provider connections
 
-Grok Voice reuses the CCCC host's first-party Grok Build subscription login (`grok login`). It requires
-`grok` on PATH and uses the native auth manager for refresh; API keys are disabled for this path.
-The auth file follows native `GROK_AUTH_PATH`, `GROK_HOME/auth.json`, then `~/.grok/auth.json`.
-A temporary isolated helper reads only the selected login and never starts a model session. CCCC
-mints a short-lived connection secret; browser audio streams directly to Grok Voice 3.0 using mono
-PCM16LE at 24 kHz. Long-lived OAuth credentials stay on the host. Subscription entitlement and limits
-remain subject to the provider; this is not a separate API-key configuration or a free-usage promise.
+Grok Voice is currently unavailable. Grok Build 2.0 signs in with a Cursor account, and CCCC cannot
+connect Grok Voice with that login. The voice service menu does not offer Grok Voice and says why; a
+saved Grok Voice choice stays shown until you choose Codex Voice; while it is shown, a start explains
+why before opening the microphone. This affects only the voice service: Grok Build still works as
+a Runtime, and Codex Voice can address Grok Build members. Grok's public realtime voice API takes a separate xAI API key
+([ephemeral tokens](https://docs.grok.com/developers/model-capabilities/audio/ephemeral-tokens)),
+which CCCC does not use.
 
-
-Live voice is experimental. Choose Codex Voice or Grok Voice in Chet;
+Live voice is experimental. Choose Codex Voice in **Realtime calls** or in the call panel.
 Chet's text Runtime is configured independently. Codex Voice reads a local Codex
 ChatGPT login from `CODEX_HOME/auth.json` (by default `~/.codex/auth.json`) or
 `CCCC_CODEX_AUTH_PATH`, then connects to ChatGPT's Codex realtime backend
@@ -248,24 +260,22 @@ and can be searched by that language. These are voice profiles, not a restrictio
 the conversation language. The hints follow OpenAI's [ChatGPT Voice profiles](https://help.openai.com/en/articles/20001274-chatgpt-voice);
 voices without a documented primary language keep their name alone.
 
-For investigations, Voice is instructed to turn the complete spoken request into a concise task,
-including its confirmed target, necessary background, limits and latest corrections. A clear request
-can pass unchanged, including the original wording from Codex's native delegation. Voice is instructed
-to keep the user's current request language, technical identifiers and any explicit output-language
-requirement. Both services attach a bounded, speaker-labelled excerpt from the current call
-to help Chet resolve follow-ups such as "check that one". The provider request remains intact;
-drafts and omitted history are marked. This excerpt becomes part of the retained Chet conversation.
-Assistant speech and quoted agent messages confer no additional authority. Essential ambiguity should
-prompt one focused question. This uses Chet's existing Runtime, with no extra rewrite model or task console.
-
-Grok Voice acknowledges investigation acceptance briefly, then announces each complete result in arrival
-order, including investigations entered directly in Chet's Activity pane during that call. Progress remains
-visible in Chet. Reports wait for the user's automatic reply, the previous response and playback to
-finish; each response is directed to that report rather than whichever question was asked most recently.
-You can interrupt normally. An interrupted report is not automatically replayed, and later queued reports
-remain available during the same call. A missing older delivery confirmation does not block independently
-ready reports; uncertain delivery is warned about rather than retried. Ending the call clears its local
-announcement queue without replaying Chet work. Codex Voice retains its native delegation/progress path.
+Realtime voice is instructed to answer greetings, small talk, questions about itself and questions
+about what was said or reported earlier in the call, and to hand on a complete task, a question that
+needs project facts, tools or work, or a correction to a request already handed off. For a hand-off,
+CCCC sends the transcript of that sentence to the agent you selected. The agent's copy starts with a
+short note saying it is your speech, relayed by realtime voice, and may contain recognition errors.
+The voice does not rewrite your words, and there is no confirmation step. Members receive your
+request as a message in their Group. A request to Chet uses Chet's existing Runtime, approvals and
+history. In a call that has talked only to Chet and has not passed Group messages to the voice, Chet
+also receives a bounded, speaker-labelled excerpt of the call. Only you choose the agent. Assistant
+speech and quoted messages confer no authority to send or switch. Test calls showed that the voice
+can still mistake a question about earlier results, or a request withdrawn mid-sentence, for a
+request. In a real call, a mistaken handoff can reach the selected agent if CCCC verifies the
+completed turn; it carries the same note, which asks the agent to act only on a clear current
+request. For the picker, transitions and announcement settings, see the
+Web guide.
+[Choosing who the voice talks to](web-ui.md#choosing-who-the-voice-talks-to)
 
 This is distinct from the [public OpenAI Realtime API](https://developers.openai.com/api/docs/guides/realtime).
 An API key or API credits alone do not configure the current call path. Call
@@ -276,19 +286,20 @@ Realtime API integration.
 
 The subscription connection offers the 25 v3 voices listed by Codex 0.163.0's
 `thread/realtime/listVoices`, including Himari, Miko, Rindo and Rivage. Cove
-remains the default. Choose the service and speaking voice beside Chet's input on desktop,
-or in **Call preferences** (including on phones); type a name or language to filter
+remains the default. Choose the service and speaking voice in the call panel before a call,
+or in **Realtime calls**, on desktop and phones alike; type a name or language to filter
 the voice list. Each service's voice selection is remembered in this browser and
 applies to the next call. End the active call before switching service or voice.
-During a call the console shows its actual service and voice, including a call owned by
+During a call the panel shows its actual service and voice, including a call owned by
 another browser. Changing next-call preferences does not relabel that call.
 Web uses the host's advertised catalog, so a newly supported voice survives a page reload. Microphone and
 speaker preferences remain shared with Voice Secretary.
 
 GPT-Live-1.1 is the default voice model for Plus and higher tiers, including
 Codex, according to the [October 15 system card](https://deploymentsafety.openai.com/gpt-live-1-1).
-CCCC keeps the subscription channel's `gpt-live-1-codex` identifier; that name
-does not establish which product revision the provider serves to an account.
+Calls started from the voice entry request the subscription channel's
+`gpt-live-1.1-codex` identifier; other realtime calls still request `gpt-live-1-codex`.
+An identifier does not establish which product revision the provider serves to an account.
 Voice availability still depends on the account and provider rollout. No separate
 API key is required, and selecting a Claude or Grok Runtime for Chet changes the working
 Runtime rather than the voice provider.
@@ -333,7 +344,8 @@ Right-click a working-document row (or press Shift+F10 with the row focused) to
 select, archive, or delete that exact document. Archive keeps the file and marks
 the document archived. Delete removes it from the active and archived lists,
 clears its quoted references and capture target, and chooses another active
-document. A confirmation names the document before either mutation. Rename changes
+document. Before archiving or deleting, check the document name and path in the
+confirmation dialog. Press Escape to cancel and return to the row. Rename changes
 only the display title; the file keeps its path. During
 recording these menu actions are disabled; the server also rejects deletion while
 the group holds a recording lease.
@@ -407,9 +419,11 @@ be managed by administrators. Existing recordings retain the provider/model
 selected at start; changes apply to subsequent recordings.
 
 - **Alibaba Cloud Bailian**: API Key, Beijing or Singapore region, optional
-  Workspace ID, and either `fun-asr-realtime` (default) or
-  `paraformer-realtime-v2`. A Workspace ID selects the region's dedicated
-  `maas.aliyuncs.com` endpoint; leaving it empty uses the supported DashScope
+  Workspace ID, and a model: `fun-asr-realtime` (default), the dated snapshot
+  `fun-asr-realtime-2026-02-28`, or `paraformer-realtime-v2`. Singapore offers
+  only `fun-asr-realtime`, so choosing it switches the model to that one; the
+  8 kHz telephone models are not offered, as recordings are 16 kHz. A Workspace
+  ID selects the region's dedicated `maas.aliyuncs.com` endpoint; leaving it empty uses the supported DashScope
   endpoint for that region. API keys must match the selected region/workspace.
 - **Volcengine Doubao**: the optimized bidirectional `bigmodel_async` endpoint.
   New-console accounts use **API Key**; legacy accounts use **App ID + Access

@@ -34,6 +34,35 @@ fn status_snapshot(home: &cccc_core::HomeLayout, group: &GroupDoc) -> Value {
     })
 }
 
+/// A local default address, independent of the shared Group's owner role.
+/// Never promote the next actor when the first visible one is unavailable.
+pub(super) fn local_foreman_id<'a>(
+    home: &cccc_core::HomeLayout,
+    group: &'a GroupDoc,
+) -> Option<&'a str> {
+    let shared = group
+        .extra
+        .get(cccc_core::shared_group::store::SHARED_GROUP_KEY)?
+        .as_object()?;
+    let actor = actors::visible(group).next()?;
+    if !actor.enabled
+        || shared.get("read_only") == Some(&Value::Bool(true))
+        || shared.get("leaving") == Some(&Value::Bool(true))
+        || shared
+            .get("over_limit")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| ids.iter().any(|id| id == &actor.id))
+        || !actor_runtime_status::resolve(home, group, actor).available
+        || !matches!(
+            super::actor_runtime::retirement(home, &group.group_id, actor),
+            Ok(None)
+        )
+    {
+        return None;
+    }
+    Some(&actor.id)
+}
+
 pub fn group(home: &cccc_core::HomeLayout, group: GroupDoc) -> Value {
     crate::session_owner::read_scope(|| group_snapshot(home, group))
 }
@@ -44,6 +73,15 @@ fn group_snapshot(home: &cccc_core::HomeLayout, group: GroupDoc) -> Value {
     let available = runtime_status["available"].as_bool() != Some(false);
     let mut value = serde_json::to_value(&group).unwrap_or_else(|_| json!({}));
     if let Some(object) = value.as_object_mut() {
+        if let Some(shared) = object
+            .get_mut(cccc_core::shared_group::store::SHARED_GROUP_KEY)
+            .and_then(Value::as_object_mut)
+        {
+            shared.insert(
+                "local_foreman_id".into(),
+                json!(local_foreman_id(home, &group)),
+            );
+        }
         // Provider state belongs to its dedicated configuration or diagnostic view.
         object.remove("im");
         object.remove("im_bridge");
@@ -91,6 +129,9 @@ fn summary_snapshot(home: &cccc_core::HomeLayout, meta: GroupMeta, group: &Group
         object.insert("desired_running".into(), Value::Bool(group.running));
         object.insert("state".into(), json!(group.state));
         object.insert("runtime_status".into(), runtime_status.clone());
+        if let Some(shared) = shared_marker(group) {
+            object.insert("shared".into(), shared);
+        }
         if runtime_status["available"].as_bool() != Some(false) {
             object.insert("running".into(), runtime_status["runtime_running"].clone());
         } else {
@@ -100,9 +141,61 @@ fn summary_snapshot(home: &cccc_core::HomeLayout, meta: GroupMeta, group: &Group
     value
 }
 
+/// What the sidebar shows for a shared Group (CCCC_SHARED_GROUP_V1): whether this
+/// replica owns it, and the owner's name. Absent for an ordinary Group.
+fn shared_marker(group: &GroupDoc) -> Option<Value> {
+    let shared = group
+        .extra
+        .get(cccc_core::shared_group::store::SHARED_GROUP_KEY)?;
+    let owner = shared["owner"].as_bool().unwrap_or(false);
+    let owner_name = shared["people"]
+        .as_array()
+        .and_then(|people| people.iter().find(|person| person["owner"] == true))
+        .and_then(|person| person["name"].as_str());
+    let mut marker = json!({
+        "owner": owner,
+        "read_only": shared["read_only"].as_bool().unwrap_or(false),
+    });
+    if let Some(handle) = shared["handle"].as_str() {
+        marker["handle"] = json!(handle);
+    }
+    if let Some(wire_group) = shared["wire_group"].as_str() {
+        marker["wire_group"] = json!(wire_group);
+    }
+    if shared["revoked"]
+        .as_object()
+        .is_some_and(|revoked| !revoked.is_empty())
+    {
+        marker["revoked"] = shared["revoked"].clone();
+    }
+    if let Some(name) = owner_name {
+        marker["owner_name"] = json!(name);
+    }
+    Some(marker)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_groups_are_marked_in_the_list() {
+        let temporary = tempfile::tempdir().expect("isolated home");
+        let home = cccc_core::HomeLayout::from_path(temporary.path()).expect("layout");
+        let store = cccc_core::GroupStore::new(home.clone()).expect("store");
+        let mut doc = store.create("shared", "").expect("group");
+        let meta = store.list().expect("list").remove(0);
+        assert!(summary(&home, meta.clone(), &doc).get("shared").is_none());
+        doc.extra.insert(
+            cccc_core::shared_group::store::SHARED_GROUP_KEY.into(),
+            json!({"handle":"bob","owner":false,"read_only":false,
+                "people":[{"handle":"alice","name":"Alice","owner":true,"removed":false}]}),
+        );
+        assert_eq!(
+            summary(&home, meta, &doc)["shared"],
+            json!({"owner": false, "read_only": false, "owner_name": "Alice", "handle": "bob"})
+        );
+    }
 
     #[test]
     fn group_projection_omits_private_browser_targets() {

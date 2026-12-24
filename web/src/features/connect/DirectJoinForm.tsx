@@ -127,7 +127,7 @@ export function DirectJoinForm({
           </div>
         </section>
       )}
-      <div className="sticky bottom-0 z-10 flex justify-end border-t border-[var(--glass-border-subtle)] bg-[var(--glass-bg)] py-3">
+      <div className="flex justify-end pt-1">
         <Button
           type="submit"
           className="w-full shrink-0 sm:w-auto"

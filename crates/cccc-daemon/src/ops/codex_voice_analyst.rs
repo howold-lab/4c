@@ -11,11 +11,16 @@ mod acp;
 pub(crate) use acp::{sanitize_diagnostic, sanitize_multiline as sanitize_multiline_diagnostic};
 mod antigravity;
 mod claude;
+pub(crate) use claude::analyst_confirmation_error;
 pub(crate) use claude::capture_host_environment as claude_host_environment;
+pub(super) use claude::config_dir as managed_claude_config_dir;
+pub(super) use claude::validate_model_flag as validate_claude_model_flag;
 pub(crate) use claude::{claude_config_dir, load_claude_settings};
 mod control;
 mod grok;
+pub(crate) use grok::accepts_session_id as grok_accepts_session_id;
 mod grok_voice_auth;
+mod hermes_gateway;
 pub(crate) use grok_voice_auth::{grok_voice_bearer, grok_voice_credentials_available};
 mod kilo_input;
 mod launch;
@@ -31,7 +36,10 @@ pub(crate) use native_acp::{
 mod launch_claude;
 mod launch_codex;
 mod launch_command;
-pub(super) use launch_command::is_bare_runtime_program;
+pub(super) use launch_command::{
+    codex_app_server_command, codex_member_arguments, is_bare_runtime_program,
+};
+mod launch_deepseek;
 mod launch_grok;
 mod launch_native_acp;
 mod launch_opencode;
@@ -40,6 +48,7 @@ mod launch_secretary;
 pub(crate) mod lifecycle_timing;
 mod native_input;
 mod opencode;
+pub(super) use opencode::{matches_opencode_auto_switch, validate_kilo_member_command};
 mod pi_rpc;
 #[cfg(test)]
 pub(crate) use pi_rpc::{
@@ -126,10 +135,11 @@ pub enum AcpAuthenticationRequired {
     KiroSignIn,
     DroidSignIn,
     GrokSignIn,
+    AuggieSignIn,
 }
 
 impl AcpAuthenticationRequired {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::AntigravitySignIn,
         Self::QoderSignIn,
         Self::VibeCredentials,
@@ -138,6 +148,7 @@ impl AcpAuthenticationRequired {
         Self::KiroSignIn,
         Self::DroidSignIn,
         Self::GrokSignIn,
+        Self::AuggieSignIn,
     ];
 
     pub const fn runtime(self) -> ActorRuntime {
@@ -150,6 +161,7 @@ impl AcpAuthenticationRequired {
             Self::KiroSignIn => ActorRuntime::Kiro,
             Self::DroidSignIn => ActorRuntime::Droid,
             Self::GrokSignIn => ActorRuntime::Grok,
+            Self::AuggieSignIn => ActorRuntime::Auggie,
         }
     }
 
@@ -163,13 +175,13 @@ impl AcpAuthenticationRequired {
             Self::KiroSignIn => "kiro_login_required",
             Self::DroidSignIn => "droid_login_required",
             Self::GrokSignIn => "grok_login_required",
+            Self::AuggieSignIn => "auggie_login_required",
         }
     }
 
     pub const fn guidance(self) -> &'static str {
         match self {
-            // For the Antigravity, Copilot, Kimi, Kiro and Grok codes the Web shows the
-            // login command with a copy key (web/src/utils/commandError.ts).
+            // Single-command sign-ins also have a copy button in web/src/utils/commandError.ts.
             Self::AntigravitySignIn => {
                 "Sign in to Antigravity on the CCCC host with `cccc setup --runtime antigravity --runtime-mode acp --login`, then start it again."
             }
@@ -193,6 +205,9 @@ impl AcpAuthenticationRequired {
             }
             Self::GrokSignIn => {
                 "Sign in to Grok on the CCCC host with `grok login`, then start it again."
+            }
+            Self::AuggieSignIn => {
+                "Sign in to Auggie on the CCCC host with `auggie auth login`, then start it again."
             }
         }
     }
@@ -246,6 +261,7 @@ pub(crate) fn remove_claude_actor_settings(
 
 use acp::AcpClient;
 use claude::ClaudeClient;
+pub(super) use hermes_gateway::CancelledBeforeStart as HermesCancelledBeforeStart;
 use pi_rpc::PiRpcClient;
 use process::ChildOwner;
 use protocol::ProtocolClient;
@@ -258,7 +274,7 @@ pub(crate) const MANAGED_AGENT_DELEGATION_ATTACHED_METHOD: &str =
     "cccc/managedAgent/delegationAttached";
 const CODEX_TURN_CORRELATION_KEY: &str = "cccc_turn_correlation_id";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LaunchConfig {
     pub workdir: PathBuf,
     pub runtime: ActorRuntime,
@@ -279,10 +295,16 @@ pub(crate) struct ActorLaunchConfig {
     pub(crate) runtime_mode: RuntimeMode,
     pub(crate) command: Vec<String>,
     pub(crate) environment: BTreeMap<String, String>,
+    /// What the member's own configuration sets, before the controller's host
+    /// environment is added. Resume decisions compare only these variables
+    /// and the provider's named ones, so a daemon started from another shell
+    /// still resumes.
+    pub(crate) member_environment: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy)]
 struct ManagedActorLaunch<'a> {
+    member_environment: &'a BTreeMap<String, String>,
     ids: (&'a str, &'a str),
     diagnostic_values: &'a [String],
     preferred_executable: Option<&'a Path>,
@@ -329,7 +351,7 @@ enum SessionPurpose {
     VoiceSecretary,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TurnReceipt {
     pub delegation_id: String,
     pub thread_id: String,
@@ -383,6 +405,18 @@ pub(crate) struct AnalystSession {
 pub(crate) struct PendingManagedStartup(Arc<ChildOwner>);
 
 impl PendingManagedStartup {
+    /// A launch whose cleanup failed still owns its process and capacity.
+    fn stop_after_failure(owner: &Arc<ChildOwner>, startup: io::Error) -> io::Error {
+        match owner.stop() {
+            Ok(()) => startup,
+            Err(cleanup) => io::Error::other(StartupCleanupFailure {
+                owner: Self(Arc::clone(owner)),
+                startup,
+                cleanup,
+            }),
+        }
+    }
+
     pub(crate) fn from_error(error: &io::Error) -> Option<Self> {
         error
             .get_ref()?
@@ -430,6 +464,7 @@ impl std::error::Error for StartupCleanupFailure {}
 enum ManagedProtocol {
     Codex(ProtocolClient),
     Acp(AcpClient),
+    Hermes(hermes_gateway::HermesGateway),
     OpenCode(opencode::v2::OpenCodeClient),
     Claude(ClaudeClient),
     Pi(PiRpcClient),
@@ -467,10 +502,11 @@ fn acp_mcp_server(
     })
 }
 
-fn add_voice_mcp_origin(
+fn add_mcp_session_identity(
     server: &mut Value,
     environment: &BTreeMap<String, String>,
     purpose: SessionPurpose,
+    generation: &str,
 ) {
     if purpose == SessionPurpose::VoiceSecretary
         && let Some(path) = environment.get("CCCC_SECRETARY_TASK_TOKEN_FILE")
@@ -479,12 +515,24 @@ fn add_voice_mcp_origin(
         env.push(serde_json::json!({"name":"CCCC_SECRETARY_TASK_TOKEN_FILE","value":path}));
     }
     if purpose == SessionPurpose::VoiceAnalyst
-        && let Some(origin) = environment.get(cccc_core::voice_notifications::ORIGIN_ENV)
         && let Some(env) = server["env"].as_array_mut()
     {
-        env.push(
-            serde_json::json!({"name":cccc_core::voice_notifications::ORIGIN_ENV,"value":origin}),
-        );
+        for name in [
+            cccc_core::voice_notifications::ORIGIN_ENV,
+            cccc_contracts::group_terminal::CHET_INSTANCE_ENV,
+        ] {
+            if let Some(value) = environment.get(name) {
+                env.push(serde_json::json!({"name":name,"value":value}));
+            }
+        }
+    }
+    if purpose == SessionPurpose::Actor
+        && let Some(env) = server["env"].as_array_mut()
+    {
+        env.push(serde_json::json!({
+            "name":cccc_contracts::group_terminal::MEMBER_INSTANCE_ENV,
+            "value":generation
+        }));
     }
 }
 
@@ -493,6 +541,7 @@ impl ManagedProtocol {
         match self {
             Self::Codex(protocol) => protocol.subscribe(),
             Self::Acp(protocol) => protocol.subscribe(),
+            Self::Hermes(protocol) => protocol.subscribe(),
             Self::OpenCode(protocol) => protocol.subscribe(),
             Self::Claude(protocol) => protocol.subscribe(),
             Self::Pi(protocol) => protocol.subscribe(),
@@ -503,10 +552,12 @@ impl ManagedProtocol {
         match self {
             Self::Codex(protocol) => protocol.respond(id, result).await,
             Self::Acp(protocol) => protocol.respond(id, result).await,
-            Self::Claude(_) | Self::Pi(_) | Self::OpenCode(_) => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "This managed Runtime does not expose generic JSON-RPC responses",
-            )),
+            Self::Claude(_) | Self::Pi(_) | Self::OpenCode(_) | Self::Hermes(_) => {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "This managed Runtime does not expose generic JSON-RPC responses",
+                ))
+            }
         }
     }
 
@@ -514,10 +565,12 @@ impl ManagedProtocol {
         match self {
             Self::Codex(protocol) => protocol.respond_error(id, error).await,
             Self::Acp(protocol) => protocol.respond_error(id, error).await,
-            Self::Claude(_) | Self::Pi(_) | Self::OpenCode(_) => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "This managed Runtime does not expose generic JSON-RPC responses",
-            )),
+            Self::Claude(_) | Self::Pi(_) | Self::OpenCode(_) | Self::Hermes(_) => {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "This managed Runtime does not expose generic JSON-RPC responses",
+                ))
+            }
         }
     }
 
@@ -531,6 +584,10 @@ impl ManagedProtocol {
                 if !protocol.close().await {
                     tracing::warn!("managed ACP client did not close in time and was aborted");
                 }
+                Ok(())
+            }
+            Self::Hermes(protocol) => {
+                protocol.close().await;
                 Ok(())
             }
             Self::Claude(protocol) => protocol.close().await,
@@ -549,7 +606,9 @@ impl ManagedProtocol {
     /// Process-backed providers are children and die with this process.
     async fn kill_request(&self) -> io::Result<()> {
         match self {
-            Self::Codex(_) | Self::Acp(_) | Self::Pi(_) | Self::OpenCode(_) => Ok(()),
+            Self::Codex(_) | Self::Acp(_) | Self::Pi(_) | Self::OpenCode(_) | Self::Hermes(_) => {
+                Ok(())
+            }
             Self::Claude(protocol) => protocol.kill_request().await,
         }
     }
@@ -567,6 +626,10 @@ impl ManagedProtocol {
                 io::ErrorKind::Unsupported,
                 "Pi RPC has no native terminal attachment",
             )),
+            Self::Hermes(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Hermes host prompts use the Gateway",
+            )),
         }
     }
 
@@ -576,7 +639,7 @@ impl ManagedProtocol {
             Self::Acp(protocol) => protocol.forget_native_input(delegation_id).await,
             Self::OpenCode(protocol) => protocol.forget_native_input(delegation_id).await,
             Self::Claude(protocol) => protocol.forget_native_input(delegation_id).await,
-            Self::Pi(_) => Ok(()),
+            Self::Pi(_) | Self::Hermes(_) => Ok(()),
         }
     }
 
@@ -584,6 +647,7 @@ impl ManagedProtocol {
         match self {
             Self::Claude(protocol) => protocol.running(),
             Self::Pi(protocol) => protocol.running(),
+            Self::Hermes(protocol) => protocol.running(),
             Self::OpenCode(protocol) => protocol.running(),
             Self::Codex(_) | Self::Acp(_) => true,
         }
@@ -602,6 +666,7 @@ impl ManagedProtocol {
                 let _ = protocol.events.send(event);
             }
             Self::Pi(protocol) => protocol.publish_for_test(event),
+            Self::Hermes(protocol) => protocol.publish_for_test(event),
             Self::OpenCode(protocol) => protocol.publish_for_test(event),
         }
     }
@@ -614,6 +679,8 @@ struct ConnectConfig {
     remote_tui_prefix: Vec<String>,
     environment: BTreeMap<String, String>,
     resume_thread_id: Option<String>,
+    /// A model or reasoning change the resumed thread must report back.
+    expected: Option<crate::ops::runtime_session::decision::Change>,
     process: Option<Arc<ChildOwner>>,
     delegations: HashMap<String, DelegationState>,
     purpose: SessionPurpose,

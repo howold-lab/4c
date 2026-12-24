@@ -1,5 +1,5 @@
 import { AppWindow } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { readFrameProof } from "../../features/connect/protocol";
 import {
@@ -39,6 +39,7 @@ export function AttachmentLightbox({
   const step = useAttachmentPreviewStore((state) => state.step);
   const close = useAttachmentPreviewStore((state) => state.close);
   const [actions, setActions] = useState<HTMLSpanElement | null>(null);
+  const [missingResourceKey, setMissingResourceKey] = useState("");
 
   // Another conversation has its own attachments; a preview does not follow there.
   useEffect(() => {
@@ -49,8 +50,18 @@ export function AttachmentLightbox({
     viewing?.panelGroupId === groupId
       ? items?.find((entry) => entry.resource.index === viewing.index)
       : undefined;
+  const currentKey = item ? resourceKey(item.resource) : "";
+  const handleMissingChange = useCallback(
+    (missing: boolean) => {
+      setMissingResourceKey((previous) =>
+        missing ? currentKey : previous === currentKey ? "" : previous,
+      );
+    },
+    [currentKey],
+  );
   if (!viewing || !item) return null;
   const { resource, title } = item;
+  const missingOnDevice = Boolean(currentKey && missingResourceKey === currentKey);
   const sequence = attachmentSequence(items, resource.index);
   // A picture still in the composer is a local file: its address ends when it is sent or
   // removed, so it is neither downloaded nor moved into the panel.
@@ -75,12 +86,14 @@ export function AttachmentLightbox({
       onClose={close}
       dialogLabel={t("documentPreviewDialog")}
       title={title}
-      downloadHref={draft ? undefined : links.downloadHref}
+      downloadHref={draft || missingOnDevice ? undefined : links.downloadHref}
       downloadName={links.downloadName}
       // As in the panel: a PDF can open in the browser's own viewer, except inside a Connect
       // frame, where a new tab would leave the frame's authorization behind.
       openHref={
-        resource.media === "pdf" && !readFrameProof(window.location) ? links.previewHref : undefined
+        !missingOnDevice && resource.media === "pdf" && !readFrameProof(window.location)
+          ? links.previewHref
+          : undefined
       }
       image={resource.media === "image"}
       actionsRef={setActions}
@@ -134,6 +147,7 @@ export function AttachmentLightbox({
         }
         toggleButtonClassName={dialogIconKey}
         toggleIconClassName="h-[18px] w-[18px]"
+        onMissingChange={handleMissingChange}
       />
     </MediaLightbox>
   );

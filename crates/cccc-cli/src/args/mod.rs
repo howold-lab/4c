@@ -199,6 +199,11 @@ pub enum CommandKind {
         #[command(subcommand)]
         action: DirectAction,
     },
+    /// Share a Group with other people's CCCC, or join one with a key.
+    Shared {
+        #[command(subcommand)]
+        action: SharedAction,
+    },
     /// Show the version, daemon state, active Group and available runtimes.
     Status,
     /// Check the environment and diagnose problems.
@@ -208,6 +213,9 @@ pub enum CommandKind {
     /// Prepare or report the MCP integration for an agent runtime.
     Setup(SetupArgs),
     /// Update CCCC through the installer that owns this executable.
+    #[command(
+        after_help = "Checking for updates leaves agents running. Installing an update while the daemon is running stops its agents. To keep agents running on Linux or native arm64 macOS, run these commands in order:\n  cccc daemon stop --keep-agents\n  cccc update\n  cccc daemon start"
+    )]
     Update(UpdateArgs),
     /// Print the CCCC version.
     Version,
@@ -291,6 +299,102 @@ pub enum DirectAction {
         group_id: String,
         /// Connection or approval ID.
         id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SharedAction {
+    /// Serve, fetch, or work on a shared Group's LAN project.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    Workspace(crate::lan_workspace::Args),
+    /// Keep a folder in step with every member of the Group.
+    Folder {
+        /// Target Group ID.
+        group_id: String,
+        /// Sync this folder from now on.
+        #[arg(long)]
+        path: Option<std::path::PathBuf>,
+        /// The agent that works in the folder. Without it, the folder is yours.
+        #[arg(long, default_value = "user")]
+        agent: String,
+        /// Also delete the missing files for everyone, after a large deletion was held.
+        #[arg(long, conflicts_with = "path")]
+        confirm_deletions: bool,
+        /// Let members exchange the folder directly from now on (owner only).
+        #[arg(long, conflicts_with_all = ["path", "confirm_deletions"])]
+        upgrade: bool,
+    },
+    /// Show shared Groups, their members and any join in progress.
+    Status {
+        /// Only this Group.
+        group_id: Option<String>,
+    },
+    /// Share a Group you own so others can join it with a key.
+    Share {
+        /// Target Group ID.
+        group_id: String,
+        /// Your name as other members see it (defaults to this computer's name).
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Create a join key for a Group you own and print it.
+    Invite {
+        /// Target Group ID.
+        group_id: String,
+        /// Seconds until expiry. Use 0 for no expiry.
+        #[arg(long, default_value_t = 86400)]
+        expires_in: i64,
+        /// Number of instances this key admits. Use 0 for unlimited.
+        #[arg(long, default_value_t = 1)]
+        max_uses: u32,
+    },
+    /// List a Group's join keys, without their secrets.
+    Keys {
+        /// Target Group ID.
+        group_id: String,
+    },
+    /// Revoke a join key. Members who already joined stay.
+    Revoke {
+        /// Target Group ID.
+        group_id: String,
+        /// Key ID from `cccc shared keys`.
+        key_id: String,
+    },
+    /// Join a shared Group: reads the key from standard input, keeping it out of shell history.
+    Join {
+        /// Your name as other members see it (defaults to this computer's name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Local working directory. With --workspace, main goes into a new project/ here.
+        #[arg(long)]
+        path: Option<String>,
+        /// Wait for admission and fetch main from the owner's LAN workspace.
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        #[arg(long, value_name = "OWNER_IP:PORT")]
+        workspace: Option<std::net::SocketAddr>,
+    },
+    /// Stop trying to join a Group.
+    CancelJoin {
+        /// The Group ID shown by `cccc shared status`.
+        group_id: String,
+    },
+    /// Leave a shared Group you joined. You stop writing at once and keep its history.
+    Leave {
+        /// Target Group ID.
+        group_id: String,
+    },
+    /// Remove a member from a Group you own. Their history stays.
+    Remove {
+        /// Target Group ID.
+        group_id: String,
+        /// The member's handle, as `cccc shared status` lists it.
+        handle: String,
+    },
+    /// Stop sharing. Keep this Group locally and leave other members read-only history.
+    #[command(visible_alias = "dissolve")]
+    StopSharing {
+        /// Target Group ID.
+        group_id: String,
     },
 }
 
@@ -456,6 +560,153 @@ mod tests {
             } else {
                 assert!(parsed.is_err(), "{flags:?}");
             }
+        }
+    }
+
+    #[test]
+    fn update_help_says_when_agents_stop_and_how_to_keep_them() {
+        let error = Cli::try_parse_from(["cccc", "update", "--help"]).expect_err("help exits");
+        assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelp);
+        let help = error.to_string();
+        let prose = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for sentence in [
+            "Update CCCC through the installer that owns this executable",
+            "Checking for updates leaves agents running.",
+            "Installing an update while the daemon is running stops its agents.",
+            "To keep agents running on Linux or native arm64 macOS, run these commands in order:",
+        ] {
+            assert!(prose.contains(sentence), "missing {sentence:?} in:\n{help}");
+        }
+        let steps: Vec<&str> = help
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cccc "))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                "cccc daemon stop --keep-agents",
+                "cccc update",
+                "cccc daemon start"
+            ],
+            "each step on its own line in:\n{help}"
+        );
+    }
+
+    #[test]
+    fn bare_and_port_option_launch_without_a_subcommand() {
+        let bare = Cli::try_parse_from(["cccc"]).expect("bare launch");
+        assert!(bare.command.is_none());
+        assert!(!bare.headless);
+        assert_eq!(bare.port, None);
+
+        let port = Cli::try_parse_from(["cccc", "--port", "0"]).expect("port launch");
+        assert!(port.command.is_none());
+        assert!(!port.headless);
+        assert_eq!(port.port, Some(0));
+    }
+
+    #[test]
+    fn parses_membership_verbs() {
+        assert!(matches!(
+            Cli::try_parse_from(["cccc", "login"])
+                .expect("login")
+                .command,
+            Some(CommandKind::Login)
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["cccc", "logout"])
+                .expect("logout")
+                .command,
+            Some(CommandKind::Logout)
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["cccc", "reach", "on"])
+                .expect("reach on")
+                .command,
+            Some(CommandKind::Reach {
+                action: ReachAction::On
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["cccc", "reach", "status"])
+                .expect("reach status")
+                .command,
+            Some(CommandKind::Reach {
+                action: ReachAction::Status
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["cccc", "reach", "install"])
+                .expect("reach install")
+                .command,
+            Some(CommandKind::Reach {
+                action: ReachAction::Install
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["cccc", "runtime", "antigravity-hook"])
+                .expect("antigravity hook")
+                .command,
+            Some(CommandKind::Runtime {
+                action: RuntimeAction::AntigravityHook
+            })
+        ));
+    }
+
+    #[test]
+    fn parses_exhibit_web_modes() {
+        let cli = Cli::try_parse_from(["cccc", "web", "--exhibit"]).expect("exhibit");
+        assert!(matches!(
+            cli.command,
+            Some(CommandKind::Web(WebArgs { exhibit: true, .. }))
+        ));
+
+        let cli = Cli::try_parse_from(["cccc", "web", "--mode", "exhibit"]).expect("mode");
+        assert!(matches!(
+            cli.command,
+            Some(CommandKind::Web(WebArgs {
+                mode: Some(WebModeArg::Exhibit),
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn parses_update_check() {
+        let cli = Cli::try_parse_from(["cccc", "update", "--check"]).expect("update check");
+        assert!(matches!(
+            cli.command,
+            Some(CommandKind::Update(UpdateArgs {
+                check: true,
+                channel: None,
+                offline: false,
+                self_check: false,
+                installer_check: false,
+                resume: None,
+                recover: None,
+            }))
+        ));
+    }
+
+    #[test]
+    fn the_installer_check_stands_alone() {
+        let cli =
+            Cli::try_parse_from(["cccc", "update", "--installer-check"]).expect("installer check");
+        assert!(matches!(
+            cli.command,
+            Some(CommandKind::Update(UpdateArgs {
+                installer_check: true,
+                check: false,
+                self_check: false,
+                ..
+            }))
+        ));
+        for other in ["--check", "--self-check"] {
+            assert!(
+                Cli::try_parse_from(["cccc", "update", "--installer-check", other]).is_err(),
+                "{other}"
+            );
         }
     }
 

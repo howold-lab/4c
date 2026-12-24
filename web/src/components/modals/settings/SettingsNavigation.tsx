@@ -64,10 +64,10 @@ export function SettingsNavigation({
         : "text-[var(--color-text-secondary)] hover:bg-[var(--glass-tab-bg-hover)] hover:text-[var(--color-text-primary)]"
     }`;
   const mobileScopeButtonClass = (active: boolean) =>
-    `min-w-0 flex-1 flex items-center justify-center px-3 py-2 rounded-xl text-sm min-h-[44px] font-medium transition-[background-color,border-color,color,box-shadow] ${
+    `min-w-0 flex-1 flex items-center justify-center px-3 py-1.5 rounded-lg text-[13px] min-h-[36px] touch-frame-text-key relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1 pointer-coarse:before:content-[''] font-medium transition-[background-color,color,box-shadow] ${
       active
-        ? "border border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg-active)] text-[var(--color-text-primary)] shadow-sm"
-        : "border border-transparent bg-transparent text-[var(--color-text-tertiary)] hover:bg-[var(--glass-tab-bg-hover)] hover:text-[var(--color-text-primary)]"
+        ? "bg-[var(--glass-tab-bg-active)] text-[var(--color-text-primary)] shadow-[0_1px_2px_rgba(17,18,20,0.08)] dark:shadow-none"
+        : "bg-transparent text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]"
     }`;
 
   return (
@@ -128,14 +128,14 @@ export function SettingsNavigation({
 
       <div className="sm:hidden flex flex-col flex-shrink-0">
         <div
-          className="px-4 py-3 border-b border-[var(--glass-border-subtle)]"
+          className="px-4 py-2 border-b border-[var(--glass-border-subtle)]"
           data-settings-scope-row
         >
           <div className="flex items-center gap-2">
             <div
               role="group"
               aria-label={t("navigation.targetScope")}
-              className="flex min-w-0 flex-1 items-stretch gap-2"
+              className="grid min-w-0 flex-1 grid-cols-2 rounded-xl bg-[var(--glass-tab-bg)] p-1"
               data-settings-scope-switch
             >
               <button
@@ -145,7 +145,7 @@ export function SettingsNavigation({
                 disabled={!groupId}
                 className={`${mobileScopeButtonClass(scope === "group")} disabled:opacity-40`}
               >
-                <span className="min-w-0 truncate">{t("navigation.thisGroup")}</span>
+                <span className="min-w-0">{t("navigation.thisGroup")}</span>
               </button>
 
               <button

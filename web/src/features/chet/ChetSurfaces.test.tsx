@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { ChetGroupContext } from "../../services/api/chet";
 import { ChetComposer } from "./ChetComposer";
+import { CodexVoiceAnalystPane } from "../codexVoice/CodexVoiceConsolePanes";
 import { ChetConversationPane } from "./ChetConversationPane";
 import type { VoiceConversationTurn } from "../codexVoice/codexVoiceProtocol";
 import type { CodexVoiceSessionController } from "../codexVoice/useCodexVoiceSessionController";
@@ -80,14 +81,16 @@ function key(init: KeyboardEventInit & { isComposing?: boolean }) {
   });
 }
 
-it("sends with Ctrl or Cmd + Enter only, never while an input method composes", () => {
+it("sends with Enter, but not with Shift+Enter or while an input method composes", () => {
   const props = composer("hello");
-  key({ key: "Enter" });
+  key({ key: "Enter", shiftKey: true });
+  key({ key: "Enter", isComposing: true });
   key({ key: "Enter", ctrlKey: true, isComposing: true });
   expect(props.onSend).not.toHaveBeenCalled();
+  key({ key: "Enter" });
   key({ key: "Enter", ctrlKey: true });
   key({ key: "Enter", metaKey: true });
-  expect(props.onSend).toHaveBeenCalledTimes(2);
+  expect(props.onSend).toHaveBeenCalledTimes(3);
   expect(buttonByText("chet.composer.send")?.disabled).toBe(false);
 });
 
@@ -135,6 +138,7 @@ it("says which folder Claude must trust before Chet can start", () => {
       history_write_failed: false,
       start_problem: { code: "claude_workspace_untrusted", workspace: "/home/u/.cccc/chet" },
       owner_busy: false,
+      manually_stopped: false,
     },
     historyError: null,
     loaded: true,
@@ -168,8 +172,6 @@ it("says which folder Claude must trust before Chet can start", () => {
         chet={chet}
         isDark={false}
         visible
-        analystExpanded={false}
-        onToggleAnalyst={vi.fn()}
         onReviewRecovery={vi.fn()}
       />,
     ),
@@ -177,7 +179,7 @@ it("says which folder Claude must trust before Chet can start", () => {
   expect(host.textContent).toContain('chet.startUntrusted:{"workspace":"/home/u/.cccc/chet"}');
 });
 
-it("embeds the confirmation terminal while confirmation_terminal is active and clears it once Chet starts", () => {
+it("shows one confirmation terminal in Activity until Chet starts", () => {
   const makeChet = (open: boolean) =>
     ({
       items: [],
@@ -220,40 +222,43 @@ it("embeds the confirmation terminal while confirmation_terminal is active and c
     analystWorking: false,
   } as unknown as CodexVoiceSessionController;
 
-  act(() =>
-    root.render(
-      <ChetConversationPane
-        controller={controller}
-        chet={makeChet(true)}
-        isDark={false}
-        visible
-        analystExpanded={false}
-        onToggleAnalyst={vi.fn()}
-        onReviewRecovery={vi.fn()}
-      />,
-    ),
-  );
+  const render = (open: boolean) => {
+    const chet = makeChet(open);
+    act(() =>
+      root.render(
+        <>
+          <ChetConversationPane
+            controller={controller}
+            chet={chet}
+            isDark={false}
+            visible
+            onReviewRecovery={vi.fn()}
+          />
+          <CodexVoiceAnalystPane
+            controller={controller}
+            chet={chet}
+            analystPhase=""
+            visible
+            terminalVisible={false}
+          />
+        </>,
+      ),
+    );
+  };
+  render(true);
+  expect(host.textContent).not.toContain("chet.startUntrusted");
+  expect(
+    host.querySelector("#codex-voice-conversation-pane [data-chet-confirmation-terminal]"),
+  ).toBeNull();
   const card = host.querySelector<HTMLElement>(
-    '[data-chet-confirmation-terminal="chet-confirm-42"]',
+    '#codex-voice-analyst-pane [data-chet-confirmation-terminal="chet-confirm-42"]',
   );
   expect(card).toBeTruthy();
   const term = card?.querySelector<HTMLElement>('[data-mock-native-terminal="chet-confirm-42"]');
   expect(term?.dataset.wsUrl).toContain("/api/v1/codex_voice/analysts/chet-confirm-42/terminal");
   expect(term?.dataset.disconnectedTitle).toContain("chet.confirmationTerminalClosed");
 
-  act(() =>
-    root.render(
-      <ChetConversationPane
-        controller={controller}
-        chet={makeChet(false)}
-        isDark={false}
-        visible
-        analystExpanded={false}
-        onToggleAnalyst={vi.fn()}
-        onReviewRecovery={vi.fn()}
-      />,
-    ),
-  );
+  render(false);
   expect(host.querySelector("[data-chet-confirmation-terminal]")).toBeNull();
 });
 
@@ -443,21 +448,21 @@ it("shows a voice request as the voice model's, with a neutral pending state", (
   expect(buttonByText("chet.sendAgain")).toBeUndefined();
 });
 
-it("says when a call's turn was not saved, or its saving is unconfirmed", () => {
-  const turn = (id: string, save?: VoiceConversationTurn["save"]): VoiceConversationTurn => ({
+it("names the voice's saved lines as the realtime voice, with no save notes of their own", () => {
+  const turn = (id: string, role: VoiceConversationTurn["role"]): VoiceConversationTurn => ({
     id,
-    role: "user",
+    role,
     text: id,
     final: true,
     callId: "c",
-    ...(save ? { save } : {}),
+    save: "saved",
   });
-  timeline([], {}, [turn("a", "pending"), turn("b", "saved"), turn("c")]);
-  expect(host.textContent).not.toContain("chet.transcriptNotSaved");
-  expect(host.textContent).not.toContain("chet.transcriptSaveUnconfirmed");
-  timeline([], {}, [turn("d", "not_saved"), turn("e", "unconfirmed")]);
-  expect(host.textContent).toContain("chet.transcriptNotSaved");
-  expect(host.textContent).toContain("chet.transcriptSaveUnconfirmed");
+  timeline([], {}, [turn("a", "user"), turn("b", "assistant")]);
+  // The voice is its own speaker, not Chet; lines that did not reach Chet's history stay with
+  // the call's own transcript.
+  expect(host.textContent).toContain("chet.realtimeVoice");
+  expect(host.textContent).toContain("chet.you");
+  expect(host.textContent).not.toContain("transcriptNotSaved");
 });
 
 it("shows the answer and a failure's error", () => {
@@ -657,4 +662,88 @@ it("keeps the reader's place when an earlier page arrives", () => {
   height = 1200;
   draw([request({ id: "older" }), existing, current, newer]);
   expect(view.scrollTop).toBe(300);
+});
+
+it("offers a new session only for a session that refuses to resume while nothing holds Chet", () => {
+  const base = {
+    items: [],
+    historyError: null,
+    loaded: true,
+    hasOlder: false,
+    loadingOlder: false,
+    loadOlder: vi.fn(),
+    skipped: 0,
+    problems: new Map(),
+    storageAvailable: true,
+    resentIds: new Set(),
+    sendAgain: vi.fn(),
+    retry: vi.fn(),
+    putBack: vi.fn(),
+    dismiss: vi.fn(),
+    draft: "",
+    composerProblem: null,
+    duplicateRisk: false,
+    setText: vi.fn(),
+    send: vi.fn(),
+    clearComposerProblem: vi.fn(),
+    lifecycleAction: null,
+    startNewChet: vi.fn(),
+  };
+  const status = {
+    generation: null,
+    preparing: [],
+    queued: [],
+    working: [],
+    history_write_failed: false,
+    start_problem: { code: "start_failed" },
+    owner_busy: false,
+    manually_stopped: false,
+    fresh_start_token: "tok",
+  };
+  const show = (over: Record<string, unknown>, call: unknown = null) => {
+    const chet = { ...base, ...over } as unknown as ChetConversation;
+    const controller = {
+      conversation: [],
+      call,
+      analystWorking: false,
+    } as unknown as CodexVoiceSessionController;
+    act(() =>
+      root.render(
+        <ChetConversationPane
+          controller={controller}
+          chet={chet}
+          isDark={false}
+          visible
+          onReviewRecovery={vi.fn()}
+        />,
+      ),
+    );
+    return buttonByText("chet.newSessionStart");
+  };
+  // Nothing to offer without the host's token, or while a session, a call or a change holds Chet.
+  expect(show({ status: { ...status, fresh_start_token: undefined } })).toBeUndefined();
+  expect(show({ status: { ...status, generation: "g" } })).toBeUndefined();
+  expect(show({ status: { ...status, owner_busy: true } })).toBeUndefined();
+  expect(show({ status, lifecycleAction: "start" })).toBeUndefined();
+  expect(show({ status }, { generation: "call" })).toBeUndefined();
+  // A token that no longer applies says so instead of a generic start failure.
+  show({
+    status: { ...status, fresh_start_token: undefined },
+    lifecycleError: { action: "start", code: "chet_generation_changed", message: "changed" },
+  });
+  expect(host.textContent).toContain("chet.newSessionStale");
+
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.stubGlobal("confirm", confirm);
+  try {
+    const button = show({ status })!;
+    expect(host.textContent).toContain("chet.resumeRefused");
+    act(() => button.click());
+    expect(confirm).toHaveBeenLastCalledWith("chet.newSessionStartConfirm");
+    expect(base.startNewChet).not.toHaveBeenCalled();
+    act(() => button.click());
+    expect(base.startNewChet).toHaveBeenCalledWith("tok");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

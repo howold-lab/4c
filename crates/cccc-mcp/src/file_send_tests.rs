@@ -165,6 +165,36 @@ async fn reviewed_text_requires_a_canonical_member_as_author() {
 }
 
 #[tokio::test]
+async fn reviewed_text_with_refs_or_a_question_says_how_to_send_it() {
+    let fixture = Fixture::new().await;
+    // No file exists: a read before the shape check would fail with another error.
+    for extra in [
+        json!({"refs": [{"kind": "task_ref", "task_id": "T1"}]}),
+        json!({"mode": "request_reply", "question": {"v": 1, "prompt": "Ship it?"}}),
+    ] {
+        let request = reviewed_body("missing.md", "Approved text", "extra");
+        let mut arguments = request.as_object().expect("arguments").clone();
+        arguments.insert("group_id".into(), json!(fixture.group_id));
+        arguments.insert("by".into(), json!("worker"));
+        arguments.extend(extra.as_object().expect("extra").clone());
+        let refused = crate::reviewed_body::prepare(&fixture.home, &fixture.client, &mut arguments)
+            .await
+            .expect_err("reviewed text goes in a message of its own");
+        assert_eq!(refused.code, "invalid_args", "{extra}");
+        assert!(
+            refused.message.ends_with(
+                "Use to=user and mode=send; only insight and idempotency_key may accompany it, \
+                 so send a question as a separate message."
+            ),
+            "{}",
+            refused.message
+        );
+        assert!(!arguments.contains_key("text"));
+    }
+    assert_eq!(fixture.messages(&fixture.group_id), 0);
+}
+
+#[tokio::test]
 async fn reviewed_text_is_recorded_unchanged_and_replays_only_the_same_send() {
     let fixture = Fixture::new().await;
     let text = "Approved 日本語\r\nKeep trailing space \n";
@@ -188,6 +218,8 @@ async fn reviewed_text_is_recorded_unchanged_and_replays_only_the_same_send() {
         .find(|event| event.id == id)
         .expect("sent event");
     assert_eq!(event.data["text"], text);
+    assert!(receipt["continuation"].is_string());
+    assert!(!event.data.contains_key("continuation"));
     assert!(!event.data.contains_key("reviewed_body"));
     assert!(!event.data.contains_key("path"));
 
@@ -197,6 +229,10 @@ async fn reviewed_text_is_recorded_unchanged_and_replays_only_the_same_send() {
         .expect("replay verified message");
     assert_eq!(replayed["structuredContent"]["event"]["id"], id);
     assert_eq!(replayed["structuredContent"]["duplicate"], true);
+    assert_eq!(
+        replayed["structuredContent"]["continuation"],
+        receipt["continuation"]
+    );
 
     let missing = fixture
         .call_tool(

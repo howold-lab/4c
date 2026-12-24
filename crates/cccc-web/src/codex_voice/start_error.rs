@@ -1,6 +1,8 @@
 use anyhow::Error;
 use cccc_core::voice_recording_lease::LeaseError;
-use cccc_daemon::experimental_codex_voice::{AcpAuthenticationRequired, RealtimeCallError};
+use cccc_daemon::experimental_codex_voice::{
+    AcpAuthenticationRequired, HermesLaunchFailure, RealtimeCallError,
+};
 use serde::Serialize;
 use std::io;
 
@@ -36,6 +38,63 @@ pub(crate) struct StartDiagnostic {
     request_kind: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tls_error: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum PreviousRuntime {
+    None,
+    Unchanged,
+    Restored,
+    Stopped,
+}
+
+impl std::fmt::Display for PreviousRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::None => "Chet could not validate these settings",
+            Self::Unchanged => "The current Chet session is unchanged",
+            Self::Restored => {
+                "Chet settings were rejected; previous settings and Runtime were restored"
+            }
+            Self::Stopped => "The previous Chet Runtime could not be restored",
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct GenerationChanged;
+
+impl std::fmt::Display for GenerationChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Chet's session changed. Refresh its status and try again.")
+    }
+}
+
+impl std::error::Error for GenerationChanged {}
+
+pub(crate) fn replacement_api_error(error: &Error) -> Option<ApiError> {
+    if let Some(gate) = super::chet_lifecycle::api_error(error) {
+        return Some(gate);
+    }
+    if let Some(changed) = error.downcast_ref::<GenerationChanged>() {
+        return Some(ApiError::conflict(
+            "chet_generation_changed",
+            changed.to_string(),
+            serde_json::json!({}),
+        ));
+    }
+    let problem = error.downcast_ref::<HermesLaunchFailure>()?;
+    let previous = match error.downcast_ref::<PreviousRuntime>() {
+        Some(PreviousRuntime::Unchanged) => "unchanged",
+        Some(PreviousRuntime::Restored) => "restored",
+        Some(PreviousRuntime::Stopped) => "stopped",
+        Some(PreviousRuntime::None) | None => "none",
+    };
+    Some(ApiError::bad_code(
+        problem.code(),
+        problem.to_string(),
+        serde_json::json!({"previous_runtime_status":previous}),
+    ))
 }
 
 pub(crate) fn authentication_refused(error: &Error) -> Option<AcpAuthenticationRequired> {
@@ -134,10 +193,17 @@ impl StartDiagnostic {
             }
         } else if let Some(lease) = error.downcast_ref::<LeaseError>() {
             stage = StartStage::Recording;
-            if lease.code == "assistant_voice_recording_busy" {
-                "codex_voice_recording_busy"
-            } else {
-                "codex_voice_recording_failed"
+            match lease.code {
+                "assistant_voice_recording_busy"
+                    if lease
+                        .details
+                        .get("active_lease")
+                        .is_some_and(|active| active["dispatch_target"] == "composer") =>
+                {
+                    "codex_voice_dictation_busy"
+                }
+                "assistant_voice_recording_busy" => "codex_voice_recording_busy",
+                _ => "codex_voice_recording_failed",
             }
         } else {
             match stage {
@@ -213,6 +279,9 @@ impl StartDiagnostic {
             }
             "codex_voice_recording_busy" => {
                 "Another voice session still holds recording access. Stop it or wait briefly, then try again."
+            }
+            "codex_voice_dictation_busy" => {
+                "Dictation is using the microphone. Stop dictation to start a realtime voice call."
             }
             "codex_voice_recording_failed" => {
                 "CCCC could not acquire or keep recording access. Try starting voice again."

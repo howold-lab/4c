@@ -139,6 +139,7 @@ time.sleep(30)
             &AtomicBool::new(false),
             &AtomicBool::new(false),
             None,
+            None,
         )
         .expect("submit")
     };
@@ -197,19 +198,39 @@ time.sleep(30)
         super::runtime::status(&group.group_id, &actor.id)
             .is_ok_and(|status| !status.running && status.startup_input_pending)
     });
-    let observe_exit =
-        || {
-            use crate::ops::actor_runtime::{reap_exited, reconcile_exited};
-            let exited = reap_exited().expect("observe closed held terminal");
-            assert!(exited.iter().any(|status| status.group_id == group.group_id
-                && status.started_at == closed.started_at));
-            reconcile_exited(&home, exited).expect("record exit");
+    let observe_exit = || {
+        let observed = controller::observe_owners_for_maintenance(&home).expect("observe owner");
+        let [exit] = observed.exited_terminals() else {
+            panic!("expected one held terminal exit");
         };
-    observe_exit();
+        assert_eq!(exit.status.started_at, closed.started_at);
+        let confirmed = exit.confirmed.clone().expect("current registration");
+        (observed, confirmed)
+    };
+    let reconcile = |observed: &super::OwnerObservations| {
+        crate::ops::actor_runtime::reconcile_observed_exits(&home, &group.group_id, observed)
+            .expect("record exit");
+    };
+    let (observed, original) = observe_exit();
+    assert!(original.lock().expect("confirmation").is_none());
+    reconcile(&observed);
+    let id = original
+        .lock()
+        .expect("confirmation")
+        .clone()
+        .expect("recorded");
+    let (again, same) = observe_exit();
+    assert!(std::sync::Arc::ptr_eq(&original, &same));
+    reconcile(&again);
     let closed_after_keep = keep();
     assert_eq!(closed_after_keep.started_at, closed.started_at);
     assert!(!closed_after_keep.running && closed_after_keep.startup_input_pending);
-    observe_exit();
+    assert!(!observed.is_current());
+    let (adopted, replacement) = observe_exit();
+    assert!(!std::sync::Arc::ptr_eq(&original, &replacement));
+    assert!(replacement.lock().expect("confirmation").is_none());
+    reconcile(&adopted);
+    assert_eq!(*replacement.lock().expect("confirmation"), Some(id));
     assert_eq!(
         cccc_core::ledger::read_all(&store.ledger_path(&group.group_id).expect("ledger"))
             .expect("read exit events")
@@ -280,7 +301,7 @@ fn antigravity_owner_binding_withholds_during_settle_and_survives_preserve_resta
                     "/bin/sh".into(),
                     "-c".into(),
                     format!(
-                        "stty raw -echo; printf '\\033[?2004h\\033]7501;state=error\\007'; exec cat > {}",
+                        "stty raw -echo; printf '\\033[?2004h\\033]7501;state=error\\007Antigravity CLI 1.5.16\\r\\n──────────\\r\\n>\\r\\n──────────\\r\\n? for shortcuts\\r\\n'; exec cat > {}",
                         received.display()
                     ),
                 ],
@@ -305,6 +326,11 @@ fn antigravity_owner_binding_withholds_during_settle_and_survives_preserve_resta
     .expect("start Antigravity terminal")
     .terminal
     .expect("terminal");
+    wait_until(|| {
+        !super::runtime::status(&group.group_id, &actor.id)
+            .expect("startup gate status")
+            .startup_input_pending
+    });
 
     // Owner recorded the launch binding directly; SessionStart makes it idle.
     cccc_core::antigravity_hook::apply_hook_payload(
@@ -360,6 +386,7 @@ fn antigravity_owner_binding_withholds_during_settle_and_survives_preserve_resta
         "mail waiting",
         &AtomicBool::new(false),
         &AtomicBool::new(false),
+        None,
         None,
     )
     .expect("submit early notice");
@@ -755,6 +782,7 @@ time.sleep(30)
             text,
             &AtomicBool::new(false),
             &AtomicBool::new(false),
+            None,
             None,
         )
         .expect("submit")

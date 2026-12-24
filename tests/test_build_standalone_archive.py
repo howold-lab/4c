@@ -69,15 +69,19 @@ def test_local_rebuilds_preserve_the_release_archive(
     assert release.read_bytes() == kept
 
 
-def test_builds_the_supported_macos_archive(tmp_path: Path) -> None:
+def test_builds_the_supported_macos_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _project(tmp_path)
     binary = tmp_path / "cccc"
     binary.write_bytes(b"release executable")
+    monkeypatch.setenv("CCCC_BUNDLED_LAYERFS", str(tmp_path / "missing-layerfs"))
     target = "aarch64-apple-darwin"
     package = f"cccc-v0.4.36-rc1-{target}"
     archive = build(binary, tmp_path / "dist", target=target, root=tmp_path)
     assert archive.name == package + ".tar.gz"
     assert archived_executable(archive, package + "/cccc") == binary.read_bytes()
+    assert archived_executable(archive, package + "/LICENSE") == b"license\n"
 
 
 def test_archive_is_reproducible(

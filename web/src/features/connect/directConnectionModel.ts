@@ -126,3 +126,23 @@ export function directRelationClosed(relation: DirectRelation): boolean {
     (relation.state !== "active" && relation.expired && !relation.initiated)
   );
 }
+
+/** Connections that need attention come first, so an approval or a failure is never buried on a later page. */
+function directRelationPriority(relation: DirectRelation): number {
+  const state = directRelationState(relation);
+  if (state === "needsApproval") return 0;
+  if (state === "connectionFailed") return 1;
+  if (
+    state === "pending" ||
+    state === "checkingApproval" ||
+    state === "invited" ||
+    state === "active"
+  )
+    return 2;
+  if (state === "online") return 3;
+  return 4;
+}
+
+export function sortDirectRelations(relations: DirectRelation[]): DirectRelation[] {
+  return [...relations].sort((a, b) => directRelationPriority(a) - directRelationPriority(b));
+}

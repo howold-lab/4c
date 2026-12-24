@@ -33,14 +33,9 @@ pub(super) fn accept(
     let path = store.ledger_path(&group.group_id).map_err(OpError::io)?;
     let key = format!("connect:cancel:{}", original.delivery_id);
     // Either a sender or a Group user may repeat the same cancellation intent.
-    let existing = ledger::read_all(&path)
-        .map_err(OpError::io)?
-        .into_iter()
-        .find(|event| {
-            event.kind == "chat.reply_request.cancelled"
-                && event.data.get("source_event_id").and_then(Value::as_str) == Some(&source.id)
-        });
-    if let Some(event) = existing {
+    if let Some(event) =
+        super::message_idempotency::find_cancellation(&path, &source.id).map_err(OpError::io)?
+    {
         return object(json!({"event":event,"duplicate":true}));
     }
     let binding = cccc_core::connect_peer::scoped_binding(
@@ -95,6 +90,7 @@ pub(super) fn accept(
             json!({"event":entry.source_event,"accepted":true,"queued":true,"delivery_id":id,"source_projected":projected,"duplicate":true}),
         );
     }
+    connect_outbound::require_writable(home, &group.group_id)?;
     let mut event = Event::new("chat.reply_request.cancelled", &group.group_id);
     event.by = by.into();
     event.scope_key = group.active_scope_key.clone();
@@ -220,7 +216,7 @@ pub(super) fn receive(
     event.by = by;
     event.scope_key = group.active_scope_key;
     event.data=json!({"source_event_id":original.as_ref().map(|event|&event.id),"client_id":key,"connect_cancel":cancel,"connect_cancel_sha256":digest,"not_delivered":original.is_none()}).as_object().expect("event").clone();
-    ledger::append(&path, &event).map_err(OpError::io)?;
+    ledger::append_connect_local(&path, &event).map_err(OpError::io)?;
     receipt(&event, cancel, &digest)
 }
 

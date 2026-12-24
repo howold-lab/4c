@@ -13,6 +13,52 @@
   display: none !important;
 }
 
+/* The header run control is the one place the Group state shows, so it keeps a
+   quiet dot and its word. Phones keep only the dot beside the chevron. */
+:root[data-ui-style="preview"] button[data-group-run-controls] .lcd-group-symbol {
+  display: inline-block !important;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 9999px;
+  font-size: 0;
+  background: var(--color-text-tertiary);
+}
+
+:root[data-ui-style="preview"] button[data-group-run-controls] .lcd-group-symbol > * {
+  display: none;
+}
+
+:root[data-ui-style="preview"]
+  button[data-group-run-controls]
+  .lcd-group-symbol[data-lcd-shape="run"] {
+  background: #10b981;
+}
+
+:root[data-ui-style="preview"]
+  button[data-group-run-controls]
+  .lcd-group-symbol[data-lcd-shape="paused"] {
+  background: #f59e0b;
+}
+
+:root[data-ui-style="preview"] button[data-group-run-controls] > span > span:last-child {
+  display: inline !important;
+}
+
+/* Room for the absolutely placed chevron beside the word. */
+:root[data-ui-style="preview"]
+  button[data-group-run-controls][data-group-run-control][aria-haspopup]
+  > span {
+  padding-right: 1.5rem !important;
+}
+
+@media (max-width: 639px) {
+  :root[data-ui-style="preview"] button[data-group-run-controls] > span > span:last-child {
+    display: none !important;
+  }
+}
+
 :root[data-ui-style="preview"]
   button[data-group-run-controls]
   > span[data-connection-state="connected"],
@@ -183,83 +229,76 @@
    warm paper in light. Component rules below read these tokens, so both themes share them.
    ========================================================= */
 
+/* 纯中性石墨暗色主题：主画布最深最安静，侧栏/底栏略抬一档，输入框与浮层再抬一档。 */
 :root[data-ui-style="preview"].dark {
-  --color-body-bg: #0a0b0d;
-  --color-sidebar-bg: #0e0f13;
+  --color-body-bg: #141415;
+  --color-sidebar-bg: #19191b;
   --color-sidebar-border: rgba(255, 255, 255, 0.06);
-  --color-chat-bg: #121317;
+  --color-chat-bg: #141415;
 
-  --color-bg-primary: #0a0b0d;
-  --color-bg-secondary: #121317;
-  --color-bg-tertiary: #17181e;
-  --color-bg-elevated: #1b1d24;
+  --color-bg-primary: #141415;
+  --color-bg-secondary: #19191b;
+  --color-bg-tertiary: #202023;
+  --color-bg-elevated: #222226;
 
-  --glass-panel-bg: #16181e;
-  --glass-panel-border: rgba(255, 255, 255, 0.07);
+  --glass-panel-bg: #1c1c1f;
+  --glass-panel-border: rgba(255, 255, 255, 0.08);
 
-  --glass-bubble-bg: #1a1c23;
-  --glass-bubble-border: rgba(255, 255, 255, 0.06);
+  --glass-bubble-bg: #1c1c1f;
+  --glass-bubble-border: rgba(255, 255, 255, 0.07);
   --glass-bubble-shadow: none;
 
-  --color-border-primary: rgba(255, 255, 255, 0.07);
-  --color-border-secondary: rgba(255, 255, 255, 0.1);
+  --color-border-primary: rgba(255, 255, 255, 0.08);
+  --color-border-secondary: rgba(255, 255, 255, 0.13);
 
-  --color-text-primary: #f3f4f6;
-  --color-text-secondary: #9ca3af;
-  --color-text-tertiary: #6b7280;
-  --color-text-muted: #4b5563;
+  --color-text-primary: #ececef;
+  --color-text-secondary: #9c9ca4;
+  --color-text-tertiary: #71717a;
+  --color-text-muted: #52525b;
 
-  /* Hover, selection and glass controls follow the same neutral obsidian scale; the
-     base dark theme's are blue-grey and clash with these surfaces. */
-  --color-sidebar-item-hover: rgba(255, 255, 255, 0.04);
-  --color-sidebar-item-active: rgba(255, 255, 255, 0.08);
-  --glass-bg: #1b1d24;
-  --glass-bg-hover: #22252d;
-  --glass-bg-active: #2a2d36;
+  --color-sidebar-item-hover: rgba(255, 255, 255, 0.045);
+  --color-sidebar-item-active: rgba(255, 255, 255, 0.085);
+  --glass-bg: #202024;
+  --glass-bg-hover: #27272c;
+  --glass-bg-active: #303036;
   --color-border-focus: rgba(255, 255, 255, 0.28);
 
-  /* The one solid accent: primary actions are a soft light grey with dark text, never
-     pure white, so each screen has a single clear focal point. */
-  --color-accent-primary: #d9dbe0;
-  --primary-foreground: #0f1013;
+  --color-accent-primary: #e4e4e7;
+  --primary-foreground: #141415;
 
-  /* Layers are told apart by surface shade; lines stay neutral and barely there. The
-     base dark theme's are blue-grey and loud. */
   --glass-border: rgba(255, 255, 255, 0.1);
   --glass-border-subtle: rgba(255, 255, 255, 0.06);
 
-  /* Selected, not raised: a faint lift and one crisp hairline, no grey slab or bevel. */
-  --preview-selected-bg: rgba(255, 255, 255, 0.05);
-  --preview-selected-border: rgba(255, 255, 255, 0.32);
+  --preview-selected-bg: rgba(255, 255, 255, 0.06);
+  --preview-selected-border: rgba(255, 255, 255, 0.28);
   --preview-selected-text: #ffffff;
-  /* The chosen segment of a switch: a faint lift with a hairline on dark tracks. */
-  --preview-segment-bg: rgba(255, 255, 255, 0.05);
-  --preview-segment-border: rgba(255, 255, 255, 0.32);
+  --preview-segment-bg: rgba(255, 255, 255, 0.07);
+  --preview-segment-border: rgba(255, 255, 255, 0.22);
   --preview-segment-shadow: none;
 
-  --glass-tab-bg: rgba(255, 255, 255, 0.04);
-  --glass-tab-bg-hover: rgba(255, 255, 255, 0.08);
+  --glass-tab-bg: rgba(255, 255, 255, 0.045);
+  --glass-tab-bg-hover: rgba(255, 255, 255, 0.085);
   --glass-tab-bg-active: rgba(255, 255, 255, 0.12);
   --glass-tab-border-active: rgba(255, 255, 255, 0.18);
-  --glass-tab-shadow-active: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --glass-tab-shadow-active: 0 1px 2px rgba(0, 0, 0, 0.35);
 
-  --preview-modal-bg: #14161c;
+  --preview-modal-bg: #19191b;
   --preview-modal-border: rgba(255, 255, 255, 0.08);
-  --preview-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.75);
-  --preview-field-bg: #1b1d24;
-  --preview-card-bg: #181a21;
+  --preview-modal-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.72);
+  --preview-field-bg: #202024;
+  --preview-card-bg: #1c1c1f;
   --preview-card-border: rgba(255, 255, 255, 0.07);
   --preview-card-shadow: none;
-  --preview-raised-shadow: none;
-  --preview-bubble-user-bg: #232732;
-  --preview-bubble-user-border: rgba(255, 255, 255, 0.09);
-  --preview-quiet-key-bg: rgba(255, 255, 255, 0.1);
-  --preview-quiet-key-border: rgba(255, 255, 255, 0.14);
-  --preview-quiet-key-hover: rgba(255, 255, 255, 0.16);
+  --preview-raised-shadow: 0 6px 24px -12px rgba(0, 0, 0, 0.55);
+  --preview-bubble-user-bg: #26262a;
+  --preview-bubble-user-border: rgba(255, 255, 255, 0.08);
+  --preview-quiet-key-bg: rgba(255, 255, 255, 0.09);
+  --preview-quiet-key-border: rgba(255, 255, 255, 0.13);
+  --preview-quiet-key-hover: rgba(255, 255, 255, 0.15);
   --preview-mark-bg: #2b2822;
   --preview-mark-fg: #d8cba8;
   --preview-choice-border: rgba(255, 255, 255, 0.08);
-  --preview-choice-hover-bg: rgba(255, 255, 255, 0.03);
+  --preview-choice-hover-bg: rgba(255, 255, 255, 0.035);
   --preview-choice-hover-border: rgba(255, 255, 255, 0.14);
 }
 
@@ -355,16 +394,34 @@
   --preview-name-7: #8a6626;
 }
 
-/* Solid, clean message bubbles */
+/* 阅读区与输入框居中限宽，AI 回复去框化呈现文档感，用户消息保留轻柔气泡。 */
+:root[data-ui-style="preview"] .chat-reading-width {
+  width: 100%;
+  max-width: 52rem;
+  margin-inline: auto;
+}
+
 :root[data-ui-style="preview"] .lcd-row-content {
-  background: var(--glass-bubble-bg) !important;
-  border: 1px solid var(--glass-bubble-border) !important;
-  box-shadow: var(--glass-bubble-shadow) !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  box-shadow: none !important;
+  padding: 0.125rem 0;
+  border-radius: 8px;
+}
+
+:root[data-ui-style="preview"] .lcd-row-highlighted .lcd-row-content {
+  background: var(--glass-tab-bg) !important;
+  border-color: var(--color-border-secondary) !important;
+  padding: 0.5rem 0.75rem;
 }
 
 :root[data-ui-style="preview"] .lcd-row[data-lcd-user] .lcd-row-content {
   background: var(--preview-bubble-user-bg) !important;
-  border-color: var(--preview-bubble-user-border) !important;
+  border: 1px solid var(--preview-bubble-user-border) !important;
+  box-shadow: var(--glass-bubble-shadow) !important;
+  padding: 0.5625rem 0.9375rem;
+  border-radius: 16px;
+  border-top-right-radius: 6px;
 }
 
 /* Hide stark pending count badges in preview mode */
@@ -460,35 +517,30 @@
   display: inline-flex;
 }
 
-/* Message spacing. Each row stacks the list's own bottom padding, the row's block
-   padding and the hover-only action bar, which keeps its height while invisible; in
-   preview all three tighten so consecutive messages read as one conversation. */
 :root[data-ui-style="preview"] [data-message-row="true"] {
-  padding-bottom: 0.25rem;
+  padding-bottom: 0.5rem;
 }
 
 :root[data-ui-style="preview"] .lcd-row {
   padding-block: 0.25rem;
 }
 
+:root[data-ui-style="preview"] .lcd-row[data-lcd-same-sender] {
+  padding-top: 0.125rem;
+}
+
 :root[data-ui-style="preview"] .preview-message-footer {
-  margin-top: 0.125rem;
+  margin-top: 0.25rem;
 }
 
 :root[data-ui-style="preview"] .preview-message-actions button {
   min-height: 1.5rem;
   padding-block: 0;
+  color: var(--color-text-tertiary);
 }
 
-/* One corner scale: 8px controls (base), 12px message surfaces, 14px dialogs. A message keeps the small corner that points at its sender. */
-:root[data-ui-style="preview"] .lcd-row-content {
-  border-radius: 12px;
-  border-top-left-radius: 4px;
-}
-
-:root[data-ui-style="preview"] .lcd-row[data-lcd-user] .lcd-row-content {
-  border-top-left-radius: 12px;
-  border-top-right-radius: 4px;
+:root[data-ui-style="preview"] .preview-message-actions button:hover {
+  color: var(--color-text-primary);
 }
 
 :root[data-ui-style="preview"] .glass-modal {
@@ -541,8 +593,7 @@
 }
 
 :root[data-ui-style="preview"] [data-chet-composer-box] {
-  gap: 0.25rem;
-  padding: 0.5rem 0.5rem 0.375rem;
+  padding: 0.5rem;
   border: 1px solid var(--glass-border);
   border-radius: 12px;
   background: var(--glass-bg);
@@ -552,9 +603,11 @@
   border-color: var(--color-border-focus);
 }
 
-:root[data-ui-style="preview"] [data-chet-composer-box] textarea {
+/* 带上 .glass-input，压过对话框内输入框的底色规则，否则框里会再套一层灰底。 */
+:root[data-ui-style="preview"] [data-chet-composer-box] textarea.glass-input {
   min-height: 2.75rem;
-  padding: 0.25rem 0.375rem;
+  /* Room on the right for the floating Send key. */
+  padding: 0.25rem 5.5rem 0.25rem 0.375rem;
   border: 0;
   background: transparent;
   box-shadow: none;
@@ -594,15 +647,6 @@
   opacity: 1;
 }
 
-/* The activity line sits on the reading column above the composer, without rules. */
-:root[data-ui-style="preview"] [data-codex-voice-analyst-bar] {
-  width: min(100% - 3rem, 48rem);
-  min-height: 2rem;
-  margin-inline: auto;
-  padding: 0.125rem 0.25rem;
-  border-top: 0;
-}
-
 /* Notes under messages ("has attachments", "no reply yet") are a step more legible. */
 :root[data-ui-style="preview"] [data-chet-timeline] {
   --color-text-muted: var(--color-text-tertiary);
@@ -636,4 +680,18 @@
 :root[data-ui-style="preview"] [data-chet-group-message] {
   border-color: transparent;
   background: var(--glass-tab-bg);
+}
+
+/* 暗色下柔化侧栏左下角 Chet 头像亮度，避免大块纯白圆盘抢镜。 */
+:root[data-ui-style="preview"].dark [data-chet-dock-entry] [data-chet-mark] {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+:root[data-ui-style="preview"].dark [data-chet-dock-entry] .chet-head {
+  fill: rgba(228, 228, 231, 0.72) !important;
+  transition: fill var(--motion-duration-fast);
+}
+
+:root[data-ui-style="preview"].dark [data-chet-dock-entry]:hover .chet-head {
+  fill: rgba(228, 228, 231, 0.92) !important;
 }

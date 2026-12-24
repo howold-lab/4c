@@ -1,13 +1,23 @@
-import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { MessageBubble } from "../../components/MessageBubble";
 import { AttachmentLightbox } from "../../components/messageBubble/AttachmentLightbox";
-import { MenuIcon } from "../../components/Icons";
-import { IconButton } from "../../components/ui/icon-button";
+import { MobileSidebarKey } from "../../components/layout/MobileSidebarKey";
 import { useAttachmentPreviewStore } from "../../stores/useAttachmentPreviewStore";
 import { useUIStore } from "../../stores/useUIStore";
 import type { Actor, GroupMeta, Task } from "../../types";
 import { inboxGroupOrder, inboxReadable, inboxStillOpen, inboxUnknown } from "./inbox";
+import { useInboxStack, useSectionFlip } from "./inboxMotion";
 import { aggregatePendingIndicator, pendingIndicator } from "./indicator";
 import { PendingIndicatorText } from "./PendingIndicator";
 import { PendingReplyStoreContext, replyKey } from "./store";
@@ -72,6 +82,17 @@ function InboxSection({
   );
   const indicator = pendingIndicator(summary);
   const titleId = `pending-inbox-${groupId}`;
+  const listId = `pending-inbox-list-${groupId}`;
+  // 多张卡片默认叠成一摞，先处理最上面的一张；点摞、点按钮或用键盘进入下面的卡片都会展开。
+  const [expanded, setExpanded] = useState(false);
+  const listRef = useRef<HTMLUListElement>(null);
+  const ids = useMemo(() => events.map((event) => event.id!), [events]);
+  useInboxStack(listRef, ids, expanded);
+  const stacked = !expanded && events.length > 1;
+  const expandFromStack = (event: ReactMouseEvent | ReactFocusEvent) => {
+    if (stacked && (event.target as Element).closest('[data-inbox-stack="under"]'))
+      setExpanded(true);
+  };
 
   if (pages.loaded && !pages.error && events.length === 0) return null;
   return (
@@ -89,6 +110,19 @@ function InboxSection({
           {title}
         </button>
         {indicator ? <PendingIndicatorText indicator={indicator} /> : null}
+        {events.length > 1 ? (
+          <button
+            type="button"
+            className="min-h-9 shrink-0 px-1 text-xs font-normal text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
+            aria-expanded={!stacked}
+            aria-controls={listId}
+            onClick={() => setExpanded(stacked)}
+          >
+            {stacked
+              ? t("chat:pendingReply.stackExpand", { count: events.length })
+              : t("chat:pendingReply.stackCollapse")}
+          </button>
+        ) : null}
       </h2>
       {pages.error ? (
         <div
@@ -117,7 +151,13 @@ function InboxSection({
         </div>
       ) : null}
       {events.length ? (
-        <ul className="flex flex-col gap-4">
+        <ul
+          ref={listRef}
+          id={listId}
+          className="inbox-stack flex flex-col gap-4"
+          onClick={expandFromStack}
+          onFocus={expandFromStack}
+        >
           {events.map((event) => (
             <li
               key={event.id}
@@ -168,6 +208,9 @@ export function PendingInbox({
   isDark,
   groupLabelById,
   onOpenSidebar,
+  chetAttention,
+  voiceMenuKey,
+  voiceStatusBar,
   onOpenGroup,
   onOpenMessage,
 }: {
@@ -176,6 +219,9 @@ export function PendingInbox({
   isDark: boolean;
   groupLabelById: Record<string, string>;
   onOpenSidebar: () => void;
+  chetAttention?: boolean;
+  voiceMenuKey?: ReactNode;
+  voiceStatusBar?: ReactNode;
   onOpenGroup: (groupId: string) => void;
   onOpenMessage: (groupId: string, eventId: string) => void;
 }) {
@@ -188,7 +234,9 @@ export function PendingInbox({
   );
   const shownRef = useRef<Shown>(new Map());
   const listRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  useSectionFlip(columnRef);
 
   useEffect(() => {
     if (!store) return;
@@ -251,15 +299,8 @@ export function PendingInbox({
   return (
     <div className="flex h-full min-h-0 flex-col" data-pending-inbox>
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-[var(--glass-border-subtle)] px-3">
-        <IconButton
-          type="button"
-          variant="ghost"
-          className="-ml-1 h-[44px] w-[44px] text-[var(--color-text-secondary)] md:hidden"
-          onClick={onOpenSidebar}
-          label={t("openSidebar")}
-        >
-          <MenuIcon size={18} />
-        </IconButton>
+        <MobileSidebarKey onOpenSidebar={onOpenSidebar} chetAttention={chetAttention} />
+        {voiceMenuKey}
         <h1
           ref={headingRef}
           tabIndex={-1}
@@ -269,10 +310,15 @@ export function PendingInbox({
         </h1>
         {total ? <PendingIndicatorText indicator={total} /> : null}
       </div>
+      {voiceStatusBar}
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {/* The conversation's column, so cards measure it as they do there: their rules end at
             its edge and their actions keep its places (lcd.css). */}
-        <div className="chat-reading-width mx-auto flex flex-col gap-6" data-message-column>
+        <div
+          ref={columnRef}
+          className="chat-reading-width relative mx-auto flex flex-col gap-6"
+          data-message-column
+        >
           {daemonUnsupported ? (
             <p role="status" className="text-sm text-[var(--color-text-secondary)]">
               {t("chat:pendingReply.daemonUnsupported")}

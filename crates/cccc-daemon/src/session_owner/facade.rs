@@ -1,6 +1,7 @@
 use cccc_contracts::event::DeliveryEvidence;
 use cccc_core::HomeLayout;
 use std::io;
+use std::sync::{Arc, Mutex};
 
 #[cfg(unix)]
 pub(crate) use super::controller::{OwnedTarget, OwnerObservations};
@@ -25,9 +26,20 @@ impl OwnedTarget {
 #[derive(Default)]
 pub(crate) struct OwnerObservations;
 
+/// Last exit event confirmed in the ledger for one controller registration.
+/// This is local to the daemon and never travels in a shutdown receipt.
+pub(crate) type ExitConfirmation = Arc<Mutex<Option<String>>>;
+
 pub(crate) struct OwnedTerminalExit {
     pub status: cccc_runtime::SessionStatus,
     pub actor_created_at: String,
+    pub confirmed: Option<ExitConfirmation>,
+}
+
+#[derive(Clone)]
+pub(crate) struct OwnedProviderExit {
+    pub actor: super::AgentIdentity,
+    pub confirmed: Option<ExitConfirmation>,
 }
 
 #[cfg(not(unix))]
@@ -44,7 +56,7 @@ impl OwnerObservations {
     pub(crate) fn exited_terminals(&self) -> &[OwnedTerminalExit] {
         &[]
     }
-    pub(crate) fn provider_exits(&self, _group_id: &str) -> Vec<super::AgentIdentity> {
+    pub(crate) fn provider_exits(&self, _group_id: &str) -> Vec<OwnedProviderExit> {
         Vec::new()
     }
     pub(crate) fn exit_group_ids(&self) -> Vec<String> {
@@ -107,14 +119,14 @@ pub(crate) fn require_available(
     Ok(())
 }
 
-pub(crate) fn initialize(home: &HomeLayout) -> io::Result<Vec<super::AgentIdentity>> {
+pub(crate) fn initialize(home: &HomeLayout) -> io::Result<super::StartupRetained> {
     #[cfg(unix)]
     if super::platform_supported() {
         return super::controller::initialize(home);
     }
     {
-        let _ = home;
-        Ok(Vec::new())
+        super::chet_routing::initialize_local(home)?;
+        Ok(super::StartupRetained::default())
     }
 }
 
@@ -129,40 +141,118 @@ pub(crate) fn snapshot(
     super::controller::snapshot(group, actor)
 }
 
+/// The environment the owner gives a managed launch of this member: the same
+/// snapshot a Start sends, so a precheck sees what the launch will see.
+#[cfg(unix)]
+pub(crate) fn managed_host_environment(
+    actor: &cccc_contracts::Actor,
+) -> std::collections::BTreeMap<String, String> {
+    if actor.runtime == cccc_contracts::ActorRuntime::Claude {
+        crate::ops::codex_voice_analyst::claude_host_environment(cccc_runtime::unicode_environment())
+    } else {
+        cccc_runtime::unicode_environment().collect()
+    }
+}
+
 #[cfg(unix)]
 pub(crate) fn launch_managed(
     home: &HomeLayout,
     group: &cccc_core::GroupDoc,
     actor: &cccc_contracts::Actor,
 ) -> io::Result<()> {
-    use crate::ops::codex_voice_analyst::AcpAuthenticationRequired;
-
-    let host_environment = if actor.runtime == cccc_contracts::ActorRuntime::Claude {
-        crate::ops::codex_voice_analyst::claude_host_environment(cccc_runtime::unicode_environment())
-    } else {
-        cccc_runtime::unicode_environment().collect()
-    };
     super::controller::start(
         home,
         actor_ref(group, actor),
         super::protocol::PreparedLaunch::Managed {
             group: group.clone(),
             actor: actor.clone(),
-            host_environment,
+            host_environment: managed_host_environment(actor),
+            resume: Some(crate::ops::runtime_resume_enabled()),
         },
     )
-    .map_err(|error| {
-        if let Some(reason) = error
-            .get_ref()
-            .and_then(|error| error.downcast_ref::<super::protocol::Failure>())
-            .and_then(|failure| AcpAuthenticationRequired::from_code(&failure.code))
-        {
-            reason.into_io()
-        } else {
-            error
-        }
-    })?;
+    .map_err(managed_start_error)?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn managed_start_error(error: io::Error) -> io::Error {
+    use crate::ops::codex_voice_analyst::AcpAuthenticationRequired;
+    let Some(failure) = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<super::protocol::Failure>())
+    else {
+        return error;
+    };
+    if failure.code == crate::ops::actor_runtime::RUNTIME_RESUME_FAILED {
+        return io::Error::other(crate::ops::ResumeBlocked(failure.message.clone()));
+    }
+    if failure.code == crate::ops::actor_runtime::CLAUDE_RESUME_FAILED {
+        return io::Error::other(crate::ops::ClaudeResumeBlocked(failure.message.clone()));
+    }
+    if let Some(conflict) = crate::ops::ResumeConflict::from_reason(&failure.code) {
+        return conflict.into_io();
+    }
+    AcpAuthenticationRequired::from_code(&failure.code).map_or(error, |reason| reason.into_io())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_resume_refusal_keeps_its_reason_across_the_process_boundary() {
+    use super::protocol::Failure;
+    let conflict = crate::ops::ResumeConflict::Address;
+    let refused = managed_start_error(io::Error::other(Failure::new(
+        conflict.reason(),
+        conflict.into_io().to_string(),
+    )));
+    assert_eq!(crate::ops::resume_refused(&refused), Some(conflict));
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn owner_preserves_the_resume_pause_across_the_process_boundary() {
+    use super::protocol::Failure;
+    let claude = managed_start_error(io::Error::other(Failure::new(
+        crate::ops::actor_runtime::CLAUDE_RESUME_FAILED,
+        "Claude conversation unavailable.",
+    )));
+    assert!(
+        claude
+            .get_ref()
+            .expect("Claude resume error")
+            .is::<crate::ops::ClaudeResumeBlocked>()
+    );
+    assert_eq!(
+        claude
+            .to_string()
+            .matches("Automatic resume is paused")
+            .count(),
+        1
+    );
+    let refused = managed_start_error(io::Error::other(Failure::new(
+        crate::ops::actor_runtime::RUNTIME_RESUME_FAILED,
+        "Saved conversation unavailable.",
+    )));
+    assert!(
+        refused
+            .get_ref()
+            .expect("resume error")
+            .is::<crate::ops::ResumeBlocked>()
+    );
+    assert_eq!(
+        refused
+            .to_string()
+            .matches("Automatic resume is paused")
+            .count(),
+        1
+    );
+    let unrelated =
+        managed_start_error(io::Error::other(Failure::new("runtime_error", "unrelated")));
+    assert!(
+        unrelated
+            .get_ref()
+            .expect("unrelated error")
+            .is::<Failure>()
+    );
 }
 
 #[cfg(unix)]
@@ -327,15 +417,12 @@ pub(crate) fn finish(
     if enabled(home) {
         return super::controller::finish(home, mode, request_id);
     }
-    Ok(super::ShutdownReport {
-        v: 1,
-        daemon_pid: std::process::id(),
+    super::chet_routing::stop_in_process_chet(home)?;
+    Ok(super::ShutdownReport::new(
+        std::process::id(),
         request_id,
         mode,
-        confirmed_stopped: Vec::new(),
-        retained: Vec::new(),
-        unconfirmed: Vec::new(),
-    })
+    ))
 }
 
 #[cfg(unix)]
@@ -350,7 +437,35 @@ pub(crate) fn submit(
     started: &std::sync::atomic::AtomicBool,
     target: Option<&OwnedTarget>,
 ) -> io::Result<serde_json::Value> {
-    super::controller::submit(home, group, actor, events, text, cancelled, started, target)
+    super::controller::submit(
+        home, group, actor, events, text, cancelled, started, target, None,
+    )
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn submit_pty(
+    home: &HomeLayout,
+    group: &cccc_core::GroupDoc,
+    actor: &cccc_contracts::Actor,
+    events: &[cccc_contracts::Event],
+    text: &str,
+    cancelled: &std::sync::atomic::AtomicBool,
+    started: &std::sync::atomic::AtomicBool,
+    target: Option<&OwnedTarget>,
+    expected_pty: &cccc_runtime::SessionStatus,
+) -> io::Result<serde_json::Value> {
+    super::controller::submit(
+        home,
+        group,
+        actor,
+        events,
+        text,
+        cancelled,
+        started,
+        target,
+        Some(expected_pty),
+    )
 }
 
 pub(crate) fn acknowledge_event(

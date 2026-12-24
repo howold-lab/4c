@@ -6,6 +6,7 @@ import { useModalA11y } from "../../../hooks/useModalA11y";
 import type { Actor } from "../../../types";
 import {
   buildHelpMarkdown,
+  hasSectionBreak,
   parseHelpMarkdown,
   type HelpChangedBlock,
   type ParsedHelpMarkdown,
@@ -54,7 +55,15 @@ function uniqueChangedBlocks(blocks: HelpChangedBlock[]): HelpChangedBlock[] {
   return out;
 }
 
-export function GuidanceTab({ isDark, groupId }: { isDark: boolean; groupId?: string }) {
+export function GuidanceTab({
+  isDark,
+  groupId,
+  onBeforeLeaveChange,
+}: {
+  isDark: boolean;
+  groupId?: string;
+  onBeforeLeaveChange?: (guard: () => boolean) => void;
+}) {
   const { t } = useTranslation("settings");
   const copyWithFeedback = useCopyFeedback();
   const [busy, setBusy] = useState(false);
@@ -77,7 +86,7 @@ export function GuidanceTab({ isDark, groupId }: { isDark: boolean; groupId?: st
   const groupVisit = useRef({ groupId, request: 0 });
   if (groupVisit.current.groupId !== groupId) groupVisit.current = { groupId, request: 0 };
 
-  const ids = { preamble: useId(), helpMode: useId(), helpEditor: useId() };
+  const ids = { preamble: useId(), helpMode: useId(), helpEditor: useId(), helpAlert: useId() };
   // The expanded dialog renders a second copy of a card, so each copy needs its own ids
   // for labels to reach their own control.
   const idFor = (key: keyof typeof ids, expanded: boolean) =>
@@ -174,6 +183,21 @@ export function GuidanceTab({ isDark, groupId }: { isDark: boolean; groupId?: st
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload when group changes.
   }, [groupId]);
 
+  const hasUnsavedPromptChanges = Boolean(
+    prompts &&
+    savedContent &&
+    ((prompts.preamble.content || "") !== savedContent.preamble ||
+      (prompts.help.content || "") !== savedContent.help),
+  );
+  useEffect(() => {
+    onBeforeLeaveChange?.(() => {
+      if (!hasUnsavedPromptChanges) return true;
+      if (busy) return false;
+      return window.confirm(t("guidance.discardChangesConfirm"));
+    });
+    return () => onBeforeLeaveChange?.(() => true);
+  }, [busy, hasUnsavedPromptChanges, onBeforeLeaveChange, t]);
+
   const setPromptContent = (kind: PromptKind, content: string) => {
     setHint("");
     setPrompts((current) => {
@@ -267,8 +291,14 @@ export function GuidanceTab({ isDark, groupId }: { isDark: boolean; groupId?: st
     }
   };
 
+  const changeHelpViewMode = (mode: HelpViewMode) => {
+    if (mode === "raw" && stopAtBrokenHelpScope()) return;
+    setHelpViewMode(mode);
+  };
+
   const saveHelp = async () => {
     if (!groupId || !prompts) return;
+    if (stopAtBrokenHelpScope()) return;
     const isCurrent = beginOperation();
     try {
       const resp = await api.updateGroupPrompt(
@@ -554,10 +584,25 @@ export function GuidanceTab({ isDark, groupId }: { isDark: boolean; groupId?: st
     };
   });
 
+  const helpScopes = [commonScope, foremanScope, peerScope, ...actorScopes, ...orphanActorScopes];
   const selectedHelpScopeItem =
-    [commonScope, foremanScope, peerScope, ...actorScopes, ...orphanActorScopes].find(
-      (item) => item.id === selectedHelpScope,
-    ) || commonScope;
+    helpScopes.find((item) => item.id === selectedHelpScope) || commonScope;
+
+  // Raw edits reset the changed blocks. Check all scoped edits since then, even on another tab.
+  const breaksScope = (item: (typeof helpScopes)[number]) =>
+    item.id !== "common" && helpChangedBlocks.includes(item.id) && hasSectionBreak(item.value);
+
+  const stopAtBrokenHelpScope = () => {
+    const broken = helpScopes.find(breaksScope);
+    if (!broken) return false;
+    setSelectedHelpScope(broken.id);
+    // The alert may be in another scope that renders only after the selection changes.
+    const alertId = idFor("helpAlert", expandedKind === "help");
+    requestAnimationFrame(() => {
+      document.getElementById(alertId)?.scrollIntoView({ block: "nearest" });
+    });
+    return true;
+  };
 
   const updateSelectedHelpScopeValue = (value: string) => {
     if (selectedHelpScopeItem.id === "common") {
@@ -613,7 +658,7 @@ export function GuidanceTab({ isDark, groupId }: { isDark: boolean; groupId?: st
             { value: "structured", label: t("guidance.structuredView", "Structured") },
             { value: "raw", label: t("guidance.rawView", "Raw Markdown") },
           ]}
-          onChange={setHelpViewMode}
+          onChange={changeHelpViewMode}
         />
       </SettingsRow>
       {helpViewMode === "structured" ? (
@@ -657,6 +702,15 @@ export function GuidanceTab({ isDark, groupId }: { isDark: boolean; groupId?: st
                   orphanActorScopes,
                 )
               : null}
+            {breaksScope(selectedHelpScopeItem) ? (
+              <div
+                id={idFor("helpAlert", expanded)}
+                role="alert"
+                className="scroll-mb-32 text-xs text-rose-600 dark:text-rose-400"
+              >
+                {t("actors:actorNotesSectionBreak")}
+              </div>
+            ) : null}
             <textarea
               id={idFor("helpEditor", expanded)}
               className={editorClass(expanded, "min-h-[320px]")}

@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 const MANAGED_CANCEL_SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl AnalystLifecycle {
+    #[cfg(test)]
     pub(crate) async fn admit_voice(
         &self,
         delegation_id: &str,
@@ -54,7 +55,7 @@ impl AnalystLifecycle {
         }
         let origin = AnalystTurnOrigin::ChetText;
         let mut state = self.state.lock().await;
-        if state.invalidated {
+        if state.invalidated || state.retiring {
             bail!("OpenCode lifecycle is unavailable");
         }
         if !state.queue.is_empty() || !super::queue::can_admit_private(&state) {
@@ -127,13 +128,13 @@ impl AnalystLifecycle {
             bail!("Group input ID and text are required");
         }
         let state = self.state.lock().await;
-        if state.invalidated {
+        if state.invalidated || state.retiring {
             bail!("OpenCode lifecycle is unavailable");
         }
         self.enqueue_until(id, text, AnalystTurnOrigin::Group, state, Some(deadline))
     }
 
-    pub(super) async fn admit_input(
+    pub(crate) async fn admit_input(
         &self,
         delegation_id: &str,
         text: &str,
@@ -145,13 +146,13 @@ impl AnalystLifecycle {
             bail!("Voice delegation id and text are required");
         }
         let mut state = self.state.lock().await;
-        if state.invalidated {
+        if state.invalidated || state.retiring {
             bail!("Voice Analyst lifecycle is no longer trustworthy");
         }
-        let bound_opencode_input = self.session.runtime() == cccc_contracts::ActorRuntime::Opencode
-            && origin != AnalystTurnOrigin::Voice;
+        let bound_opencode_input =
+            self.session.runtime() == cccc_contracts::ActorRuntime::Opencode && !origin.is_voice();
         if self.session.runtime() == cccc_contracts::ActorRuntime::Opencode
-            && origin == AnalystTurnOrigin::Voice
+            && origin.is_voice()
             && state
                 .queue
                 .iter()
@@ -262,7 +263,7 @@ impl AnalystLifecycle {
     ) -> Result<VoiceDelegationAdmission> {
         // A start request can return busy after the lifecycle was invalidated.
         // Do not queue a new native delivery on an owner that cannot track it.
-        if state.invalidated {
+        if state.invalidated || state.retiring {
             bail!("Voice Analyst lifecycle ended before native input could be registered");
         }
         state.native_pending.push_back(PendingStart {
@@ -300,7 +301,11 @@ impl AnalystLifecycle {
             cancelling: false,
         });
         state.settled_pending = None;
-        let text = if self.session.structured_only() && !state.host_context_sent {
+        // Grok already receives these instructions in the session's rules.
+        let text = if self.session.structured_only()
+            && self.session.runtime() != cccc_contracts::ActorRuntime::Grok
+            && !state.host_context_sent
+        {
             format!(
                 "{}\n\n{text}",
                 super::super::codex_voice_analyst::ANALYST_INSTRUCTIONS

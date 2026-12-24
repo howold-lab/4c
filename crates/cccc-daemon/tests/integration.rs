@@ -18,6 +18,8 @@ mod capability_state;
 mod capability_url_privacy;
 #[path = "suite/chet_obligations.rs"]
 mod chet_obligations;
+#[path = "suite/cross_group_actor_control.rs"]
+mod cross_group_actor_control;
 #[path = "suite/cross_group_attachments.rs"]
 mod cross_group_attachments;
 #[path = "suite/cross_group_foreman_default.rs"]
@@ -26,6 +28,8 @@ mod cross_group_foreman_default;
 mod cross_group_sender_snapshot;
 #[path = "suite/group_preamble_ops.rs"]
 mod group_preamble_ops;
+#[path = "suite/history_read_errors.rs"]
+mod history_read_errors;
 #[path = "suite/integration_ops.rs"]
 mod integration_ops;
 #[path = "suite/ledger_pagination.rs"]
@@ -54,3 +58,27 @@ mod runtime_state_ops;
 mod sdk_compatibility;
 #[path = "suite/team_review.rs"]
 mod team_review;
+
+#[path = "suite/bridge_retirement.rs"]
+mod bridge_retirement;
+#[path = "suite/group_creation.rs"]
+mod group_creation;
+#[cfg(target_os = "linux")]
+#[path = "suite/group_retirement_reap.rs"]
+mod group_retirement_reap;
+#[path = "suite/group_scope_attach.rs"]
+mod group_scope_attach;
+#[path = "suite/python_0435_upgrade_fixture.rs"]
+mod python_0435_upgrade_fixture;
+#[cfg(unix)]
+#[path = "suite/runtime_retirement.rs"]
+mod runtime_retirement;
+#[path = "suite/runtime_state_large_text.rs"]
+mod runtime_state_large_text;
+#[path = "suite/source_control.rs"]
+mod source_control;
+#[cfg(unix)]
+#[path = "suite/source_diagnostics.rs"]
+mod source_diagnostics;
+
+cccc_daemon::session_owner_test_entry!();

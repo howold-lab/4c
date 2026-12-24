@@ -19,6 +19,7 @@ pub(crate) use drain::drain_group;
 pub(crate) use drain::{
     PreparedDrain, apply_drain, drain_local_completions, pending_group_ids, prepare_drain,
 };
+pub(super) use gaps::pause_after_resume_refusal;
 #[cfg(test)]
 pub(crate) use lifecycle::{ShutdownHook, on_shutdown};
 pub use lifecycle::{
@@ -30,9 +31,6 @@ const QUEUE_CAPACITY: usize = 256;
 const COMPLETION_CAPACITY: usize = 4096;
 const BATCH_CAPACITY: usize = 64;
 const DEFERRED_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(4);
-/// Retries of a turn the provider ran and failed: after the first turn and
-/// this many more, the delivery is settled Failed with the provider's error.
-const FAILED_TURN_RETRIES: u32 = 3;
 const TERMINAL_SUBMIT_DELAY: std::time::Duration = std::time::Duration::from_millis(1_500);
 const TERMINAL_REPEAT_SUBMIT_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 
@@ -280,10 +278,24 @@ pub(in crate::ops) fn set_group_paused(group_id: &str, paused: bool) {
     }
 }
 
+/// Whether this Group delivers to its agents now: not while it is paused or
+/// stopped, nor while it is a read-only shared Group replica, whose member is
+/// leaving, was removed, or whose Group was dissolved (CCCC_SHARED_GROUP_V1
+/// §15). A local resume does not lift the read-only state.
+pub(crate) fn delivery_closed(group: &GroupDoc) -> bool {
+    matches!(group.state, GroupState::Paused | GroupState::Stopped)
+        || group
+            .extra
+            .get("shared_group")
+            .and_then(|shared| shared.get("read_only"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+}
+
 /// Schedule a whole-history catch-up for one member after a pre-enqueue failure
 /// (e.g. pending read error, restore failure, or >queue-capacity backlog).
 pub(in crate::ops) fn record_member_catchup(group: &GroupDoc, actor: &Actor) {
-    if matches!(group.state, GroupState::Paused | GroupState::Stopped)
+    if delivery_closed(group)
         || !actor.enabled
         || actor.runtime.is_retired() && actor.profile_id.is_empty()
         || held_for_switch(group, actor)
@@ -547,7 +559,7 @@ pub(super) fn append_job_state<'a>(
     )
 }
 
-fn write_job_state<'a>(
+pub(super) fn write_job_state<'a>(
     job: &DeliveryJob,
     outcome: impl Into<DeliveryRecord<'a>>,
     owner: crate::ops::runtime_delivery::OwnerAcknowledgement,
@@ -587,9 +599,8 @@ fn fail_job(job: &DeliveryJob, reason: &DeliveryReason) {
     );
 }
 
-/// The runtime ran this delivery and its bounded retries failed too: the failure
-/// stays visible, and only an explicit delivery request starts it again.
-fn exhaust_job(job: &DeliveryJob, reason: &DeliveryReason) {
+/// An explicit rejection must not enter automatic catch-up again.
+pub(super) fn close_rejected(job: &DeliveryJob, reason: &DeliveryReason) {
     settle_failure(
         job,
         DeliveryOutcome::RetriesExhausted(&reason.text).with_reason_code(reason.code.as_deref()),
@@ -632,9 +643,12 @@ pub(super) fn withdraw_jobs(jobs: &[DeliveryJob], reason: &str) {
     }
 }
 
-pub(super) fn fail_jobs(jobs: &[DeliveryJob], reason: &DeliveryReason) {
+/// A paused launch did not submit anything. The retryable receipt keeps
+/// offered Mail and work beyond the first catch-up page eligible too.
+pub(super) fn return_paused_jobs(jobs: &[DeliveryJob], message: String) {
+    let reason = DeliveryReason::coded(message, "resume_paused");
     for job in jobs {
-        fail_job(job, reason);
+        finish_job(job, CompletedDelivery::Unsubmitted(reason.clone()));
         tell_sender(job, false);
     }
 }
@@ -755,9 +769,7 @@ fn dispatch_with_origin(
     event: &Event,
     source: DispatchSource<'_>,
 ) -> DispatchReport {
-    if !matches!(event.kind.as_str(), "chat.message" | "system.notify")
-        || matches!(group.state, GroupState::Paused | GroupState::Stopped)
-    {
+    if !matches!(event.kind.as_str(), "chat.message" | "system.notify") || delivery_closed(group) {
         return report(0, 0, 0);
     }
 
@@ -817,7 +829,6 @@ fn configured_for_push(actor: &Actor) -> bool {
     !actor.external_session_id.is_empty()
         || !crate::ops::actor_runtime::is_structured(actor)
         || crate::ops::local_headless::supports(actor)
-        || actor.runtime == ActorRuntime::Deepseek
 }
 
 fn running_push_owner(group: &GroupDoc, actor: &Actor) -> std::io::Result<bool> {
@@ -991,7 +1002,7 @@ fn dispatch_to_inner_outcome(
     mut claims: Option<ExplicitDeliveryTargets<'_>>,
     source: DispatchSource<'_>,
 ) -> DispatchOutcome {
-    if matches!(group.state, GroupState::Paused | GroupState::Stopped) {
+    if delivery_closed(group) {
         return DispatchOutcome {
             report: report(targets.len(), 0, 0),
             interrupted: false,
@@ -1057,20 +1068,29 @@ fn dispatch_to_inner_outcome(
         {
             continue;
         }
-        if matches!(source, DispatchSource::New(_)) && gaps::extend(group, actor, event) {
+        let (actor_online, unowned) = if matches!(source, DispatchSource::Unread(_)) {
+            // The catch-up caller uses only the queued count.
+            (false, false)
+        } else if !actor.external_session_id.is_empty() {
+            (
+                super::local_sessions::connected(home, &actor.external_session_id),
+                false,
+            )
+        } else if target.is_some() {
+            (true, false)
+        } else {
+            use super::actor_runtime::{OwnerState, delivery_owner};
+            match source.observe(|| delivery_owner(&group.group_id, &actor.id)) {
+                Ok(Some(owner)) => (owner.state == OwnerState::Running, false),
+                Ok(None) => (false, true),
+                Err(_) => (false, false),
+            }
+        };
+        if matches!(source, DispatchSource::New(_))
+            && gaps::defer_new(home, group, actor, event, unowned)
+        {
             continue;
         }
-        let actor_online = if matches!(source, DispatchSource::Unread(_)) {
-            // The catch-up caller uses only the queued count.
-            false
-        } else if !actor.external_session_id.is_empty() {
-            super::local_sessions::connected(home, &actor.external_session_id)
-        } else {
-            target.is_some()
-                || source
-                    .observe(|| running_push_owner(group, actor))
-                    .unwrap_or(false)
-        };
         if actor_online {
             online += 1;
         }
@@ -1239,7 +1259,7 @@ fn offer_delivery(
 }
 
 pub fn dispatch_unread(home: &HomeLayout, group: &GroupDoc, actor_id: &str) -> usize {
-    if matches!(group.state, GroupState::Paused | GroupState::Stopped) {
+    if delivery_closed(group) {
         set_refill(&group.group_id, actor_id, false);
         return 0;
     }
@@ -1446,9 +1466,7 @@ pub(super) fn owner_transport(
 }
 
 fn saved_transport(home: &HomeLayout, group: &GroupDoc, actor: &Actor) -> &'static str {
-    if actor.runtime == ActorRuntime::Deepseek {
-        "deepseek"
-    } else if actor.runtime == ActorRuntime::ChatgptDots {
+    if actor.runtime == ActorRuntime::ChatgptDots {
         "web_model_pull"
     } else if actor.runtime.is_web_model() {
         web_model_delivery_transport(home, group, actor)
@@ -1628,8 +1646,6 @@ fn spawn_worker(key: &Key) -> DeliveryWorker {
         let mut attempted = HashSet::<String>::new();
         let mut deferred = Vec::new();
         let mut deferred_failures: u32 = 0;
-        // Failed turns of the job at the head of the batch, by event id.
-        let mut failed_turns = (String::new(), 0_u32);
         let mut wakes = actor_delivery_worker::WakeBudget::default();
         while !thread_cancelled.load(Ordering::Acquire) {
             let mut batch = if deferred.is_empty() {
@@ -1670,7 +1686,6 @@ fn spawn_worker(key: &Key) -> DeliveryWorker {
             }
             let mut delivered = false;
             let mut terminal_reason = None;
-            let mut rejected = None;
             for attempt in 0..3 {
                 match actor_delivery_worker::process_batch_tracked(
                     &mut batch,
@@ -1685,12 +1700,6 @@ fn spawn_worker(key: &Key) -> DeliveryWorker {
                     }
                     actor_delivery_worker::BatchOutcome::Terminal(reason) => {
                         terminal_reason = Some(reason);
-                        break;
-                    }
-                    // The provider already ran and failed this turn: try again
-                    // only after the deferred backoff, never at once.
-                    actor_delivery_worker::BatchOutcome::Rejected(reason) => {
-                        rejected = Some(reason);
                         break;
                     }
                     actor_delivery_worker::BatchOutcome::Retry => {}
@@ -1714,35 +1723,6 @@ fn spawn_worker(key: &Key) -> DeliveryWorker {
                     Ok(job) => deferred.push(job),
                     Err(_) => wakes = Default::default(),
                 }
-            } else if let Some(reason) = rejected {
-                let head = batch.first().map(|job| job.event.id.clone());
-                if head.as_ref() != Some(&failed_turns.0) {
-                    failed_turns = (head.unwrap_or_default(), 0);
-                }
-                failed_turns.1 += 1;
-                if failed_turns.1 > FAILED_TURN_RETRIES && !batch.is_empty() {
-                    let job = batch.remove(0);
-                    exhaust_job(&job, &reason);
-                    tell_sender(&job, false);
-                    failed_turns = (String::new(), 0);
-                } else if let Some(job) = batch.first_mut() {
-                    // A definitive native failure settles this attempt before
-                    // another claim can authorize the existing bounded retry.
-                    // Keep the in-flight worker slot throughout the backoff.
-                    match append_job_state(
-                        job,
-                        DeliveryOutcome::Failed(&reason.text)
-                            .with_reason_code(reason.code.as_deref()),
-                    ) {
-                        Ok(_) => {
-                            job.claimed = false;
-                            attempted.remove(&job.event.id);
-                        }
-                        Err(error) => tracing::warn!(message = %error.message, "failed native outcome still awaits settlement"),
-                    }
-                }
-                deferred = batch;
-                deferred_failures = deferred_failures.saturating_add(1);
             } else if !delivered {
                 deferred = batch;
                 deferred_failures = deferred_failures.saturating_add(1);
@@ -1784,15 +1764,25 @@ fn spawn_worker(key: &Key) -> DeliveryWorker {
             let (outcome, acknowledgement) = if attempted.contains(&job.event.id) {
                 (
                     CompletedDelivery::Ambiguous(
-                        if replacing { "runtime replaced while this delivery was being submitted" }
-                        else { "runtime stopped after submission before its outcome was confirmed" }.into(),
+                        if replacing {
+                            "runtime replaced while this delivery was being submitted"
+                        } else {
+                            "runtime stopped after submission before its outcome was confirmed"
+                        }
+                        .into(),
                     ),
                     OwnerAcknowledgement::AfterWritePermit { known_only: true },
                 )
             } else if replacing || native {
-                (CompletedDelivery::Unsubmitted(reason), OwnerAcknowledgement::NotOffered)
+                (
+                    CompletedDelivery::Unsubmitted(reason),
+                    OwnerAcknowledgement::NotOffered,
+                )
             } else {
-                (CompletedDelivery::Failed(reason), OwnerAcknowledgement::NotOffered)
+                (
+                    CompletedDelivery::Failed(reason),
+                    OwnerAcknowledgement::NotOffered,
+                )
             };
             finish_job_with_owner(&job, outcome, acknowledgement);
         }

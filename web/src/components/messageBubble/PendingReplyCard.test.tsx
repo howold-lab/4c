@@ -71,7 +71,7 @@ const changeText = async (value: string) => {
   });
 };
 
-it("sends the Other answer with Ctrl+Enter or ⌘+Enter, not while an input method composes", async () => {
+it("sends the Other answer with Enter, not with Shift+Enter or while an input method composes", async () => {
   const onSubmit = vi.fn();
   await render({ question, state: "pending", onSubmit });
   await act(async () => radios()[2]!.click());
@@ -83,18 +83,19 @@ it("sends the Other answer with Ctrl+Enter or ⌘+Enter, not while an input meth
           new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }),
         );
     });
-  await press({ ctrlKey: true });
+  await press({});
   expect(onSubmit).not.toHaveBeenCalled();
   await changeText("見送り");
-  await press({});
-  await press({ ctrlKey: true, isComposing: true });
+  await press({ shiftKey: true });
+  await press({ isComposing: true });
   // Safari can report an input method's confirming Enter by keyCode 229 alone.
-  await press({ ctrlKey: true, keyCode: 229 } as KeyboardEventInit);
+  await press({ keyCode: 229 } as KeyboardEventInit);
   expect(onSubmit).not.toHaveBeenCalled();
-  await press({ ctrlKey: true });
+  await press({});
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ kind: "other", text: "見送り" }, []);
+  await press({ ctrlKey: true });
   await press({ metaKey: true });
-  expect(onSubmit).toHaveBeenCalledTimes(2);
+  expect(onSubmit).toHaveBeenCalledTimes(3);
 });
 
 it("does not offer a second submission while sending or after closure", async () => {

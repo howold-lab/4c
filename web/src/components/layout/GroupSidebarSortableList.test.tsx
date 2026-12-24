@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { GroupMeta } from "../../types";
+import { useVoiceTargetStore } from "../../stores/useVoiceTargetStore";
 import { GroupSidebarSortableList } from "./GroupSidebarSortableList";
 
 // The status bars load each Group's members; these tests do not cover them.
@@ -27,7 +28,33 @@ describe("GroupSidebarSortableList mobile controls", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    useVoiceTargetStore.getState().setLive(null);
     host.remove();
+  });
+
+  it("marks the current call's Group independently of which Group is selected", async () => {
+    await act(async () => {
+      useVoiceTargetStore
+        .getState()
+        .setLive({ kind: "member", group_id: "g_alpha", actor_id: "review" });
+      root.render(
+        <GroupSidebarSortableList
+          groups={groups}
+          section="working"
+          selectedGroupId="g_beta"
+          isDark
+          isCollapsed={false}
+          onReorderSection={vi.fn()}
+          onSelectGroup={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    const rows = host.querySelectorAll("[data-sidebar-group-row]");
+    expect(rows[0].querySelector("[data-voice-call-target]")).not.toBeNull();
+    expect(rows[1].querySelector("[data-voice-call-target]")).toBeNull();
+    await act(async () => useVoiceTargetStore.getState().setLive(null));
+    expect(host.querySelector("[data-voice-call-target]")).toBeNull();
   });
 
   it("keeps every row's columns, and carries the connection count in the menu", async () => {

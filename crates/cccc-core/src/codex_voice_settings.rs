@@ -33,7 +33,9 @@ impl ResolvedAgentRuntime {
         if self.runtime == ActorRuntime::Pi {
             return self.pi_fingerprint(&identity_fingerprint(self.runtime, &self.environment));
         }
-        if self.runtime.supports_acp_mode() {
+        // Grok's TUI and ACP share a provider session store. Keep the
+        // existing store identity when its member mode changes.
+        if self.runtime.supports_acp_mode() && self.runtime != ActorRuntime::Grok {
             let mut inherited_environment;
             let environment = if matches!(self.runtime, ActorRuntime::Qoder | ActorRuntime::Vibe) {
                 inherited_environment = self.environment.clone();
@@ -156,6 +158,7 @@ impl LaunchParts {
 
 /// Structured adapters available to Chet. The Secretary checks its own isolation requirements.
 /// Native-terminal-only runtimes and native ACP providers in TUI mode are excluded.
+/// Grok and Hermes voice roles can use Profiles saved for either member mode.
 #[must_use]
 pub fn supports_structured_runtime(
     runtime: ActorRuntime,
@@ -180,7 +183,13 @@ pub fn supports_structured_runtime(
             | ActorRuntime::Qoder
             | ActorRuntime::Vibe
     ) && mode.validate(runtime).is_ok()
-        && (!runtime.supports_acp_mode() || runtime.is_headless_acp(mode))
+        && !requires_explicit_acp(runtime, mode)
+}
+
+pub fn requires_explicit_acp(runtime: ActorRuntime, mode: cccc_contracts::RuntimeMode) -> bool {
+    !matches!(runtime, ActorRuntime::Grok | ActorRuntime::Hermes)
+        && runtime.supports_acp_mode()
+        && !runtime.is_headless_acp(mode)
 }
 
 pub fn load(home: &HomeLayout) -> io::Result<AgentRuntimeSettings> {
@@ -228,10 +237,33 @@ pub fn resolve(
     settings: &AgentRuntimeSettings,
     custom_environment: &BTreeMap<String, String>,
 ) -> io::Result<ResolvedAgentRuntime> {
+    resolve_runtime(home, settings, custom_environment, true)
+}
+
+/// Compare with a live launch without creating directories or migrating secrets.
+pub fn resolve_existing(
+    home: &HomeLayout,
+    settings: &AgentRuntimeSettings,
+    custom_environment: &BTreeMap<String, String>,
+) -> io::Result<ResolvedAgentRuntime> {
+    resolve_runtime(home, settings, custom_environment, false)
+}
+
+fn resolve_runtime(
+    home: &HomeLayout,
+    settings: &AgentRuntimeSettings,
+    custom_environment: &BTreeMap<String, String>,
+    initialize: bool,
+) -> io::Result<ResolvedAgentRuntime> {
     let settings = normalize(settings.clone())?;
     configured_runtime(home, &settings)?.require_active()?;
-    let resolved = if settings.uses_profile() {
-        let profile = ProfileStore::new(home.clone())?
+    let mut resolved = if settings.uses_profile() {
+        let store = if initialize {
+            ProfileStore::new(home.clone())?
+        } else {
+            ProfileStore::existing(home)
+        };
+        let profile = store
             .runtime_ref(
                 &settings.profile_id,
                 &settings.profile_scope,
@@ -257,9 +289,7 @@ pub fn resolve(
         .runtime_mode
         .validate(resolved.runtime)
         .map_err(io::Error::other)?;
-    if resolved.runtime.supports_acp_mode()
-        && !resolved.runtime.is_headless_acp(resolved.runtime_mode)
-    {
+    if requires_explicit_acp(resolved.runtime, resolved.runtime_mode) {
         return Err(io::Error::other(
             "This Voice Analyst Runtime requires runtime_mode=acp",
         ));
@@ -274,6 +304,9 @@ pub fn resolve(
         ));
     }
     validation::validate_private_environment(&resolved.environment)?;
+    if matches!(resolved.runtime, ActorRuntime::Grok | ActorRuntime::Hermes) {
+        resolved.runtime_mode = cccc_contracts::RuntimeMode::Acp;
+    }
     Ok(resolved)
 }
 

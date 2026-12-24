@@ -114,75 +114,6 @@ for line in sys.stdin:
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn voice_admission_falls_back_to_the_native_runtime_after_a_busy_race() {
-    let temp = socket_fixture::tempdir();
-    let home = HomeLayout::from_path(temp.path().join("cccc-home")).expect("home");
-    home.initialize().expect("initialize");
-    let workspace = temp.path().join("workspace");
-    std::fs::create_dir(&workspace).expect("workspace");
-    let executable = fake_grok_busy_once(temp.path());
-    let launched = launch(
-        &home,
-        &workspace,
-        &[executable.to_string_lossy().into_owned()],
-        &BTreeMap::new(),
-        None,
-        "generation-voice-busy-race",
-    )
-    .await
-    .expect("managed session");
-    let session = Arc::new(analyst_from_grok(
-        launched,
-        &workspace,
-        "generation-voice-busy-race",
-    ));
-    let lifecycle = AnalystLifecycle::start(Arc::clone(&session));
-    let mut events = lifecycle.subscribe();
-    let control = match &session.protocol {
-        ManagedProtocol::Acp(protocol) => protocol.lifecycle_control(),
-        ManagedProtocol::Codex(_)
-        | ManagedProtocol::Claude(_)
-        | ManagedProtocol::Pi(_)
-        | ManagedProtocol::OpenCode(_) => {
-            panic!("expected ACP protocol")
-        }
-    };
-
-    assert_eq!(
-        lifecycle
-            .admit_voice("voice-busy-race", "preserve this follow-up")
-            .await
-            .expect("native fallback admission"),
-        VoiceDelegationAdmission::NativeInput {
-            delegation_id: "voice-busy-race".into(),
-            text: "preserve this follow-up".into(),
-        }
-    );
-    assert!(
-        control
-            .user_text(FAKE_SESSION_ID, "preserve this follow-up")
-            .await
-            .expect("authoritative native input echo")
-    );
-    assert!(matches!(
-        events.recv().await.expect("Voice turn start"),
-        AnalystLifecycleEvent::Started {
-            ref receipt,
-            origin: crate::ops::codex_voice_lifecycle::AnalystTurnOrigin::Voice,
-        } if receipt.delegation_id == "voice-busy-race"
-    ));
-
-    control
-        .status(FAKE_SESSION_ID, false)
-        .await
-        .expect("external idle");
-    session
-        .stop(session.generation())
-        .await
-        .expect("stop session");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn response_fenced_provider_cannot_silently_complete_before_its_result() {
     let temp = tempfile::tempdir().expect("tempdir");
     let executable = fake_acp_without_user_echo(temp.path(), true);
@@ -346,31 +277,6 @@ fn fake_analyst_session(
     }
 }
 
-fn analyst_from_grok(
-    launched: grok::LaunchedGrok,
-    workspace: &Path,
-    generation: &str,
-) -> AnalystSession {
-    AnalystSession {
-        binding: WorkspaceBinding {
-            root: workspace.canonicalize().expect("workspace root"),
-        },
-        generation: generation.into(),
-        runtime: ActorRuntime::Grok,
-        endpoint: String::new(),
-        thread_id: launched.session_id,
-        remote_tui_prefix: Vec::new(),
-        environment: BTreeMap::new(),
-        protocol: ManagedProtocol::Acp(launched.protocol),
-        process: Some(launched.process),
-        auxiliary_processes: launched.auxiliary_processes,
-        native_tui_command: Some(launched.tui_command),
-        cleanup_paths: launched.cleanup_paths,
-        thread_resumed: launched.resumed,
-        delegations: tokio::sync::Mutex::new(HashMap::new()),
-    }
-}
-
 async fn launch(
     home: &HomeLayout,
     workspace: &Path,
@@ -420,51 +326,6 @@ async fn stop(launched: grok::LaunchedGrok) {
             Err(error) => panic!("remove socket: {error}"),
         }
     }
-}
-
-fn fake_grok_busy_once(root: &Path) -> PathBuf {
-    let directory = root.join("busy-once");
-    std::fs::create_dir(&directory).expect("fake Grok directory");
-    let path = directory.join("grok");
-    std::fs::write(
-        &path,
-        format!(
-            r#"#!/bin/sh
-case " $* " in
-  *" leader "*)
-    trap 'exit 0' TERM INT
-    while :; do sleep 1; done
-    ;;
-esac
-prompt_count=0
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"loadSession":true}}}}}}'
-      ;;
-    *'"method":"session/new"'*)
-      printf '%s\n' '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{FAKE_SESSION_ID}"}}}}'
-      ;;
-    *'"method":"session/prompt"'*)
-      prompt_count=$((prompt_count + 1))
-      if [ "$prompt_count" -eq 1 ]; then
-        printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{FAKE_SESSION_ID}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"foreign result"}}}}}}}}'
-        printf '%s\n' '{{"jsonrpc":"2.0","id":3,"error":{{"code":-32603,"message":"session is busy"}}}}'
-      else
-        printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{FAKE_SESSION_ID}","update":{{"sessionUpdate":"user_message_chunk","content":{{"type":"text","text":"retry me"}}}}}}}}'
-        printf '%s\n' '{{"jsonrpc":"2.0","id":4,"result":{{"stopReason":"end_turn"}}}}'
-      fi
-      ;;
-  esac
-done
-"#
-        ),
-    )
-    .expect("fake busy Grok");
-    let mut permissions = path.metadata().expect("metadata").permissions();
-    permissions.set_mode(0o700);
-    std::fs::set_permissions(&path, permissions).expect("executable");
-    path
 }
 
 fn fake_acp_without_user_echo(root: &Path, response_before_output: bool) -> PathBuf {

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn cancelled_daemon_cleans_runtime_files_and_releases_home_lock() {
+    let _guard = crate::DAEMON_TEST_LOCK.lock().await;
     let temp = tempfile::tempdir().expect("tempdir");
     let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
     home.initialize().expect("initialize");
@@ -53,4 +54,3 @@ async fn wait_until(mut condition: impl FnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
-// Included by the crate-level integration test harness.

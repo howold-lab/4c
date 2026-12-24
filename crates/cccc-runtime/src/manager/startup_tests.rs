@@ -224,3 +224,110 @@ fn antigravity_gate_decision_is_locked_before_spawn_against_concurrent_onboardin
     );
     stop(&expected.group_id, &expected.actor_id).expect("stop");
 }
+
+fn launch_antigravity(
+    temp: &tempfile::TempDir,
+    actor_home: &std::path::Path,
+    script: &str,
+) -> SessionStatus {
+    let mut launch_spec = spec(temp, "g_antigravity_onboarding", "agy", script);
+    launch_spec.runner = cccc_contracts::RunnerKind::Pty;
+    launch_spec
+        .env
+        .insert("HOME".into(), actor_home.to_string_lossy().into_owned());
+    launch_spec.env.insert(
+        "USERPROFILE".into(),
+        actor_home.to_string_lossy().into_owned(),
+    );
+    start_actor_with_history(
+        launch_spec,
+        HistoryConfig {
+            path: temp.path().join("agy-terminal.pty"),
+            max_bytes: 1024 * 1024,
+            hot_bytes: 8192,
+            persist: true,
+        },
+        ActorLaunch {
+            runtime: ActorRuntime::Antigravity,
+            submit: ActorSubmit::Enter,
+        },
+    )
+    .expect("start fake antigravity terminal")
+}
+
+#[test]
+fn antigravity_onboarded_home_holds_new_folder_trust_modal_until_bordered_input() {
+    let _guard = test_guard();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let actor_home = temp.path().join("onboarded-home");
+    let onboarding = actor_home.join(".gemini/antigravity-cli/cache/onboarding.json");
+    std::fs::create_dir_all(onboarding.parent().expect("cache dir")).expect("cache dir");
+    std::fs::write(&onboarding, r#"{"onboardingComplete": true}"#).expect("write onboarding");
+    let expected = launch_antigravity(
+        &temp,
+        &actor_home,
+        r#"
+        stty -echo
+        wait_for_file() { while [ ! -f "$1" ]; do sleep 0.01; done; }
+        printf 'Use this folder?\r\nYes, I trust this folder\r\n──────────\r\n>\r\n──────────\r\n'
+        wait_for_file show_prompt
+        printf '\033[2J\033[HAntigravity CLI 1.6.1\r\n──────────\r\n'
+        printf '\033[94m>\033[m \033[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\033[m\r\n'
+        printf '────────── ctx 0%% ──\r\n? for shortcuts\r\n'
+        while IFS= read -r line; do
+            printf '%s\n' "$line" >> received
+        done
+        sleep 30
+        "#,
+    );
+    assert!(
+        expected.startup_input_pending,
+        "already-onboarded HOME must still gate a newly launched folder"
+    );
+    // The PTY reader updates the screen before publishing the same bytes to history.
+    let wait_for_frame = |frame: &str| {
+        wait_until(|| {
+            crate::history(&expected.group_id, &expected.actor_id, None, 8192)
+                .expect("terminal history")
+                .data
+                .replace('\r', "")
+                .contains(frame)
+        });
+    };
+    wait_for_frame("Yes, I trust this folder\n──────────\n>\n──────────\n");
+    assert!(matches!(
+        submit(&expected, "must not answer trust"),
+        PtyHandoff::NotWritten(PtyHandoffReason::StartupInputPending)
+    ));
+    assert!(
+        status(&expected.group_id, &expected.actor_id)
+            .expect("still gated on trust")
+            .startup_input_pending,
+        "the exact folder-trust modal must hold automatic input over a bordered input"
+    );
+    assert!(
+        !temp.path().join("received").exists(),
+        "zero business bytes may be written while the trust modal is visible"
+    );
+
+    std::fs::write(temp.path().join("show_prompt"), b"").expect("show prompt");
+    wait_for_frame("────────── ctx 0% ──\n? for shortcuts\n");
+    wait_until(|| match submit(&expected, "first-real-task") {
+        PtyHandoff::Accepted => true,
+        PtyHandoff::NotWritten(PtyHandoffReason::StartupInputPending) => false,
+        other => panic!("unexpected handoff: {other:?}"),
+    });
+    wait_until(|| {
+        std::fs::read(temp.path().join("received")).is_ok_and(|data| data.ends_with(b"\n"))
+    });
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("received")).expect("received"),
+        "first-real-task\n"
+    );
+    assert!(
+        !status(&expected.group_id, &expected.actor_id)
+            .expect("ready status")
+            .startup_input_pending
+    );
+    stop(&expected.group_id, &expected.actor_id).expect("stop");
+}

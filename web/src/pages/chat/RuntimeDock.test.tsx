@@ -156,19 +156,18 @@ it("names a native session by whether it can receive, never as stopped", async (
   expect(host.textContent).not.toContain("Stopped");
 });
 
-it("names a closed confirmation only when the daemon reports the pause", async () => {
+it("names an unfinished startup only when the daemon reports the pause", async () => {
   await render({ runtime: "claude", running: false, runtime_confirmation_paused: true });
-  expect(host.textContent).toContain("actors:runtimeConfirmationPaused");
+  expect(host.textContent).toContain("actors:runtimeStartupInputPaused");
   expect(host.querySelector('button[data-tone="attention"]')).not.toBeNull();
   for (const paused of [false, undefined]) {
     await render({ runtime: "claude", running: false, runtime_confirmation_paused: paused });
-    expect(host.textContent).not.toContain("actors:runtimeConfirmationPaused");
+    expect(host.textContent).not.toContain("actors:runtimeStartupInputPaused");
     expect(host.querySelector('button[data-tone="attention"]')).toBeNull();
   }
   // Another terminal runtime paused because it closed before its startup input.
   await render({ runtime: "kiro", running: false, runtime_confirmation_paused: true });
   expect(host.textContent).toContain("actors:runtimeStartupInputPaused");
-  expect(host.textContent).not.toContain("actors:runtimeConfirmationPaused");
   expect(host.querySelector('button[data-tone="attention"]')).not.toBeNull();
   // Hermes paused because its first setup ended before CCCC connected.
   await render({ runtime: "hermes", running: false, runtime_confirmation_paused: true });
@@ -242,3 +241,34 @@ it.each(["headless", "pty"] as const)(
     );
   },
 );
+it("puts the Group terminal key after the members, dimmed while closed, and opens its tab", async () => {
+  const renderWith = (running: boolean, runtimeActors: Actor[] = [actor]) =>
+    act(async () => {
+      root.render(
+        <RuntimeDock
+          groupId="g1"
+          runtimeActors={runtimeActors}
+          liveWorkCards={[]}
+          isDark={false}
+          isSmallScreen={false}
+          actorStatusProvisional={false}
+          onOpenRuntimeActor={mocks.open}
+          terminal={{ running }}
+        />,
+      );
+    });
+  await renderWith(false);
+  const closed = host.querySelector<HTMLButtonElement>('[data-group-terminal-key="closed"]')!;
+  expect(closed.dataset.tone).toBe("stopped");
+  expect(closed.getAttribute("aria-label")).toBe("groupTerminal.dockClosed");
+  await act(async () => closed.click());
+  expect(mocks.open).toHaveBeenCalledWith("group:terminal");
+
+  await renderWith(true);
+  const running = host.querySelector<HTMLButtonElement>('[data-group-terminal-key="running"]')!;
+  expect(running.dataset.tone).toBeUndefined();
+
+  // A Group without members still shows its terminal key.
+  await renderWith(false, []);
+  expect(host.querySelector('[data-group-terminal-key="closed"]')).not.toBeNull();
+});

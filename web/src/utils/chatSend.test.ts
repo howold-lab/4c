@@ -20,6 +20,9 @@ it("distinguishes an unconfirmed response from a confirmed rejection", () => {
 });
 
 it("localizes attachment-size rejection from client or server", () => {
+  expect(formatSendMessageError({ code: "shared_attachment_too_large", t: (key) => key })).toBe(
+    "sharedAttachmentTooLarge",
+  );
   for (const message of [
     "Attachments exceed 100 MiB in total.",
     "combined files exceed the message attachment limit",

@@ -49,6 +49,10 @@ describe("buildReplyComposerState", () => {
     );
 
     expect(state?.replyTarget?.eventId).toBe("evt-local-source-only");
-    expect(state?.replyTarget?.remoteReplyToEventId).toBeUndefined();
+    expect(state?.replyTarget?.crossGroup).toEqual({
+      groupId: "g_remote",
+      direction: "outgoing",
+      to: ["@foreman"],
+    });
   });
 });

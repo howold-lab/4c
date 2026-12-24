@@ -1,6 +1,6 @@
 # CCCC private session ownership contract v1
 
-This contract separates managed member execution from the collaboration daemon.
+This contract separates managed member and Chet execution from the collaboration daemon.
 It is private to CCCC and versioned independently of product versions and the
 public daemon IPC. Linux and Apple Silicon Macs running the native arm64 build
 use an independent session owner. Intel macOS builds and Windows use in-process
@@ -9,8 +9,8 @@ runtime ownership and reject maintenance preservation as unsupported.
 ## Ownership and authority
 
 The daemon remains the sole collaboration scheduler and ledger writer. A
-session owner holds the existing managed-session objects, PTYs and DeepSeek
-execution loops. It executes only explicit finite commands. It does not select
+session owner holds the existing managed-session objects, PTYs and, in an
+owner kept from an earlier version, DeepSeek execution loops. It executes only explicit finite commands. It does not select
 Inbox work, render new tasks, append collaboration events or restore members
 from saved Group configuration on its own.
 
@@ -68,14 +68,24 @@ promotion screens MUST NOT receive automatic preambles, payload bytes or submit
 keys. A verified chat input region or an explicit user release for the exact
 PTY generation may pass the gate; reconnecting a controller or preserving the
 owner MUST NOT reset it. A generation-bound release writes no native input.
-Generic viewer/confirmation terminals and ACP sessions do not use this gate.
+The managed Codex Actor's terminal retains its own startup hold for the life of
+that viewer across controller reconnects. Only a qualifying native readiness
+report or explicit user release for this generation can pass that hold. Other
+viewers, confirmation terminals and ACP sessions do not use this gate.
 
-While a new PTY is still waiting, the controller may return a zero-input result
+While a new primary PTY is still waiting, the controller may return a zero-input result
 before admission only after excluding any existing source execution. A final
 writer check remains necessary. An admitted operation that explicitly proves
 zero submission may be reclaimed only after every source event's Unsubmitted
 state is durably recorded. This permits the same pending work to retry; unknown
 or partially written execution MUST retain its original non-replay semantics.
+A managed submission held at the viewer returns Deferred with `started=false`
+and no written input. During a Codex terminal startup hold or a busy
+single-turn managed session, the worker may delay reclaiming an unattempted
+batch only when every source has durable proof of non-submission for this
+recipient. It MUST recheck current ownership and readiness on retry. This does
+not change the withdrawal of early Mail notices or authorize replay of
+uncertain input.
 
 Hello reports whether Start remains open. StopAll permanently closes Start on
 that instance; an unrelated new member then uses a fresh default owner. An old
@@ -103,9 +113,13 @@ takeover. The controller reserves the member and original operation identity
 before writing a Start frame. An unresolved Start cannot establish a routing
 target. The controller resolves that reservation after fenced non-admission or
 after the same owner proves the completed operation and its current registration.
-Maintenance may do this for the original operation without retrying the launch.
-A failed Start that still holds a registration remains occupied after its
-completed operation is acknowledged.
+Maintenance may do this for the original operation without retrying the launch
+once the Start caller has stopped waiting. While that caller waits, only it reads
+and acknowledges the completed operation: maintenance leaves the reservation,
+another Start for the member reports the earlier Start as unconfirmed, and a
+confirmed Stop marks the reservation so that the caller releases it instead of
+registering the member. A failed Start that still holds a registration remains
+occupied after its completed operation is acknowledged.
 
 Once a replacement factory is ready, non-default owners may retire when their
 last member and execution fact have been released. For an owner still accepting
@@ -118,6 +132,34 @@ default empty factory remains available. After an explicit StopAll has permanent
 closed Start, the existing whole-owner termination rule remains: an empty member
 backend permits Retire even if execution facts remain. This does not turn an
 unsettled delivery outcome into confirmed acceptance or authorize replay.
+
+## Chet
+
+Chet belongs to the CCCC instance. It has one live generation, independent
+of Group membership. It MUST NOT acquire a synthetic member identity or
+appear in member receipts. Only the daemon selects the holder, resolves the
+launch settings and instructs it to start. A control request names the exact
+generation. An unconfirmed previous holder blocks a new start.
+
+The control stream admits each Chet command once. An epoch-bound ticket
+lets the caller collect its result without blocking other control requests
+during a long provider operation. Losing the reply does not authorize a
+second submission. Observation reads a bounded sequence of lifecycle events
+and a snapshot of pending work and questions. An overrun requires attention.
+No status read may launch a Runtime, decide an approval or dispatch work.
+
+The holder keeps the process, admitted queue, current turn, outstanding
+permissions, interactions and any activity terminal. A Web disconnect only
+detaches the viewer. Controller loss also invalidates Group terminal access.
+No old invitation or lock can grant access after a restart. A kept generation
+continues admitted work during the gap. Its receipts, results and queued
+Group expiry decisions are submitted to the daemon with stable identities.
+Only the daemon writes the history. Unconfirmed input MUST NOT be replayed.
+
+Stop retires the generation and its terminal. A failed stop retains the
+holder for reconciliation. StopAll reports Chet separately from member
+outcomes. The ordinary Web process recovery ledger MUST NOT claim a
+daemon-managed Chet process.
 
 ## Browser resources
 
@@ -225,9 +267,9 @@ policy. An attempted turn with an unknown result is settled Ambiguous before
 any automatic wake, even if its native generation has exited. Observing an
 in-flight claim does not register a second settlement worker. Each definite retry attempt records Failed, acknowledges that completed fact and
 claims again before another native submission. Unsubmitted attempts likewise
-need a fresh durable claim. Unknown outcomes cannot take this path. No separate
+need a fresh durable claim. A delayed reclaim performs no native submission. Unknown outcomes cannot take this path. No separate
 retry journal or automatic replay policy belongs to the owner. Between attempts,
-the visible delivery state can briefly be Failed; the in-memory retry budget
+the visible delivery state can be Failed; the in-memory retry budget
 does not survive a daemon restart during that backoff.
 
 When recovery prepares a retry before taking the Group write permit, it must
@@ -260,10 +302,10 @@ may share one snapshot per owner instance. Outside that scope, observations
 read the owner directly. Writes invalidate the current request's projection.
 Wait/follow loops and delivery decisions must not retain a scoped or time-based cache.
 
-An Actor snapshot may include `deepseek_turn` from a running DeepSeek member's
-owner. The observation belongs to that member identity and session generation
-and stays in the owner while it retains the session. Earlier owners may omit
-the field. Its presence or absence has no bearing on process liveness or the
+Only an owner kept from an earlier version may include `deepseek_turn` in an
+Actor snapshot, for a running DeepSeek member. The observation belongs to that
+member identity and session generation and stays in the owner while it retains
+the session. Its presence or absence has no bearing on process liveness or the
 admission of a delivery.
 
 A member getter failure is retained with its identity as a private per-member
@@ -402,14 +444,18 @@ change needs a new number: a renamed or removed field or variant, a new
 required field, or a new meaning for an existing one.
 
 An owner kept across an update runs the code of the release that started it
-until it stops. A release lists in `owner_contracts` only the contracts whose
+until it stops. The controller uses the contract in that owner's discovery
+record for Hello and Acquire. It checks the Hello reply for that same contract,
+instance and PID. New starts use a factory of the controller's own
+contract and build. A release lists in `owner_contracts` only the contracts whose
 owners it can observe, control and stop. Before an attended update keeps
 agents, the running daemon refuses when the candidate does not list the
 contract of every running owner, and the offline installer check refuses
 unless the staged program can reach every kept owner. Those agents then have
 to be stopped by the release that started them. A daemon, offline stop or
 recovery does not adopt, signal or stop a live owner of a contract it does not
-implement; today it reports only an invalid discovery record. A release that
+implement. The controller identifies that owner and its contract and directs
+the user to stop it with the installation that started it. A release that
 introduces a new contract MUST therefore either still implement the previous
 one, or detect its owners and tell the user, for each, how the release that
 started it stops it. Its release notes say whether agents keep running across
@@ -417,3 +463,34 @@ that update. Each release that lists the previous release's contract MUST be
 checked by keeping real agents of that release across
 `cccc daemon stop --keep-agents`, a restart into a local build and a release
 update.
+
+Contract 3 adds Chet commands, a Chet state in the owner snapshot and
+`chet_stopped` in the StopAll result. Contracts 1 and 2 have no Chet
+resource. A Web-owned Chet from an earlier version cannot transfer its
+process during the first update.
+
+Contract 2 adds owner-held Group terminals. A current Snapshot includes
+`group_terminals` even when empty. The field is absent from contract 1. An
+entry names a Group, its opaque terminal generation and an observed state.
+A reserved start is visible until execution settles, and a stop whose outcome
+is uncertain keeps its evidence. The controller MUST use the actual owner and
+generation for each operation. Observation alone MUST NOT construct a shell
+or repair an incomplete start.
+
+The first controller for a Group terminal uses the shell, working directory,
+size and filtered launch environment prepared by its daemon. The owner's
+process and native guard retain the PTY and its running process tree. A later
+controller can attach to the same generation. The separate Group terminal
+stream relays the existing bounded, length-prefixed browser input and
+cursor-based output. It does not put browser input into JSON mutation frames.
+
+Group terminal changes and attachments check the live controller epoch.
+Acquiring or releasing control invalidates the previous attachment registry
+and ends collaboration under its existing revision rules. A read checks the
+controller epoch again before returning output. PTY writes check it while
+waiting for input access and while writing. New writers check that the old
+input lane is free before accepting input. If access to one Group terminal
+cannot be revoked, the owner reports that terminal as unconfirmed and still
+hands over its other resources.
+The owner stops Group terminals with its other resources on an ordinary
+StopAll and refuses to retire while a Group terminal remains registered.

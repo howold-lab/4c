@@ -14,6 +14,8 @@ import { secretaryTaskRunning } from "./secretaryTaskLineModel";
 
 export function SecretaryTaskRow({
   task,
+  documentTitle,
+  hideKindPrefix = false,
   controller,
   isDark,
   open,
@@ -21,6 +23,9 @@ export function SecretaryTaskRow({
   embedded = false,
 }: {
   task: SecretaryTaskSummary;
+  documentTitle?: string;
+  /** 文档列表内已明确语境，隐藏冗余的「文档 · 」前缀。 */
+  hideKindPrefix?: boolean;
   controller: SecretaryTasksController;
   isDark: boolean;
   open?: boolean;
@@ -170,6 +175,13 @@ export function SecretaryTaskRow({
       )}
     </div>
   );
+  const subject = secretaryTaskSubject(task, documentTitle);
+  const titleLabel =
+    hideKindPrefix && subject
+      ? subject
+      : subject
+        ? `${t(`voiceSettings.kinds.${task.target.kind}`)} · ${subject}`
+        : t(`voiceSettings.kinds.${task.target.kind}`);
   if (embedded) return body;
   return (
     <details open={open} className="group py-2.5">
@@ -180,7 +192,7 @@ export function SecretaryTaskRow({
           className="shrink-0 -rotate-90 text-[var(--color-text-muted)] transition-transform duration-150 group-open:rotate-0"
         />
         <span className="min-w-0 flex-1 truncate font-medium text-[var(--color-text-primary)]">
-          {t(`voiceSettings.kinds.${task.target.kind}`)} · {secretaryTaskSubject(task)}
+          {titleLabel}
         </span>
         <span
           className={classNames(

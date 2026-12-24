@@ -207,12 +207,95 @@ export function VoiceArchiveDialog({
               ref={previewRef}
               tabIndex={-1}
               aria-label={viewed.title}
-              className="mt-3 min-w-0 border-t pt-3"
+              className="mt-3 min-w-0 border-t border-[var(--glass-border-subtle)] pt-3"
             >
               <h3 className="mb-2 font-semibold break-words">{viewed.title}</h3>
               <MarkdownDocumentSurface content={viewed.content || ""} isDark={isDark} />
             </section>
           ) : null}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function VoiceConfirmDialog({
+  title,
+  description,
+  warning,
+  documentPath,
+  cancelLabel,
+  tone = "default",
+  busy = false,
+  onClose,
+  onConfirm,
+}: {
+  title: string;
+  description: string;
+  warning?: string;
+  documentPath?: string;
+  cancelLabel: string;
+  tone?: "default" | "danger";
+  busy?: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const source = useRef<HTMLElement | null>(null);
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) onClose();
+      }}
+    >
+      <DialogContent
+        className="max-w-sm gap-3 overflow-y-auto p-5"
+        data-voice-confirm-dialog
+        onOpenAutoFocus={() => {
+          source.current = document.activeElement?.closest<HTMLElement>('[role="dialog"]') ?? null;
+        }}
+        onCloseAutoFocus={() => {
+          // A successful deletion can remove the trigger before focus returns.
+          const parent = source.current;
+          requestAnimationFrame(() => {
+            if (!parent?.isConnected || document.activeElement !== document.body) return;
+            const next =
+              parent.querySelector<HTMLElement>('[data-voice-document-row="selected"]') ??
+              parent.querySelector<HTMLElement>(
+                "[data-voice-document-row], [data-voice-sheet-close], button:not(:disabled)",
+              );
+            next?.focus({ preventScroll: true });
+          });
+        }}
+      >
+        <DialogTitle className="pr-8">{title}</DialogTitle>
+        <DialogDescription className="break-words leading-6 text-[var(--color-text-secondary)]">
+          {description}
+          {documentPath && (
+            <span className="mt-1 block break-all font-mono text-xs">{documentPath}</span>
+          )}
+        </DialogDescription>
+        {warning ? (
+          <p className="text-sm leading-6 text-[var(--color-text-secondary)]">{warning}</p>
+        ) : null}
+        <div className="mt-2 flex items-center justify-end gap-2">
+          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+            {cancelLabel}
+          </Button>
+          <Button
+            type="button"
+            variant={tone === "danger" ? "ghost" : "default"}
+            disabled={busy}
+            data-voice-confirm-action
+            className={
+              tone === "danger"
+                ? "bg-rose-600 text-white hover:bg-rose-700 hover:text-white dark:bg-rose-500 dark:hover:bg-rose-600"
+                : undefined
+            }
+            onClick={onConfirm}
+          >
+            {title}
+          </Button>
         </div>
       </DialogContent>
     </Dialog>

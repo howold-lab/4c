@@ -80,7 +80,7 @@ async fn a_reaped_viewer_detaches_without_stopping_the_provider_job() {
     let viewer_spec = || cccc_runtime::LaunchSpec {
         group_id: group.group_id.clone(),
         actor_id: "claude-1".into(),
-        runner: RunnerKind::Pty,
+        runner: cccc_contracts::RunnerKind::Pty,
         command: viewer.command.clone(),
         cwd: viewer.cwd.clone(),
         env: viewer.env.clone(),
@@ -224,13 +224,17 @@ async fn a_reaped_viewer_detaches_without_stopping_the_provider_job() {
     let session_id = "52b41c61-e23c-4b7c-8b60-809c347451b5";
     let command = vec!["claude".into()];
     let environment = BTreeMap::new();
+    let launch = crate::ops::runtime_session::ClaudeLaunch {
+        cwd: &config,
+        command: &command,
+        environment: &environment,
+        config_dir: &config,
+    };
     crate::ops::runtime_session::record_claude_managed_session(
         &home,
         &group.group_id,
         "claude-1",
-        &config,
-        &command,
-        &environment,
+        &launch,
         session_id,
         false,
     )
@@ -248,9 +252,7 @@ async fn a_reaped_viewer_detaches_without_stopping_the_provider_job() {
         &home,
         &group.group_id,
         "claude-1",
-        &config,
-        &command,
-        &environment,
+        &launch,
     )
     .expect("prepare durable resume");
     assert_eq!(

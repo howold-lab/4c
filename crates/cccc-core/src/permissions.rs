@@ -22,9 +22,52 @@ pub fn require_actor(
     action: ActorAction,
     target: &str,
 ) -> io::Result<()> {
+    require_actor_in(group, None, by, action, target)
+}
+
+pub fn require_actor_in(
+    group: &GroupDoc,
+    caller_group: Option<&GroupDoc>,
+    by: &str,
+    action: ActorAction,
+    target: &str,
+) -> io::Result<()> {
     let who = by.trim();
     if who.is_empty() || who == "user" || who == "system" {
         return Ok(());
+    }
+    let cross_group = caller_group.is_some_and(|source| source.group_id != group.group_id);
+    let role_group = if cross_group {
+        caller_group.expect("checked above")
+    } else {
+        group
+    };
+    if cross_group {
+        return match (effective_role(role_group, who), action) {
+            (Some(_), ActorAction::List) => Ok(()),
+            (
+                Some(ActorRole::Foreman),
+                ActorAction::Add | ActorAction::Start | ActorAction::Stop | ActorAction::Restart,
+            ) => Ok(()),
+            (Some(ActorRole::Foreman), ActorAction::Remove)
+                if effective_role(group, target) == Some(ActorRole::Peer) =>
+            {
+                Ok(())
+            }
+            (Some(ActorRole::Foreman), ActorAction::Remove)
+                if effective_role(group, target) == Some(ActorRole::Foreman) =>
+            {
+                Err(io::Error::other(format!(
+                    "permission denied: {who} cannot remove another group's foreman ({target}); \
+                     the user can remove it, which makes the next Actor the foreman"
+                )))
+            }
+            (Some(_), ActorAction::Update) => Err(io::Error::other(
+                "actor.update is restricted to user-facing ports",
+            )),
+            (Some(_), _) => Err(io::Error::other(format!("permission denied: {who}"))),
+            (None, _) => Err(io::Error::other(format!("unknown actor: {who}"))),
+        };
     }
     match (effective_role(group, who), action) {
         (Some(_), ActorAction::List) => Ok(()),
@@ -57,11 +100,22 @@ pub fn require_actor(
 // #endregion actor_lifecycle_permission
 
 pub fn require_group(group: &GroupDoc, by: &str) -> io::Result<()> {
+    require_group_in(group, None, by)
+}
+
+pub fn require_group_in(
+    group: &GroupDoc,
+    caller_group: Option<&GroupDoc>,
+    by: &str,
+) -> io::Result<()> {
     let who = by.trim();
     if who.is_empty() || who == "user" || who == "system" {
         return Ok(());
     }
-    match effective_role(group, who) {
+    let role_group = caller_group
+        .filter(|source| source.group_id != group.group_id)
+        .unwrap_or(group);
+    match effective_role(role_group, who) {
         Some(ActorRole::Foreman) => Ok(()),
         Some(ActorRole::Peer) => Err(io::Error::other(format!("permission denied: {who}"))),
         None => Err(io::Error::other(format!("unknown actor: {who}"))),
@@ -172,5 +226,121 @@ mod tests {
 
         // 未知 actor 拒绝
         assert!(require_actor(&group, "ghost", ActorAction::List, "").is_err());
+    }
+
+    #[test]
+    fn require_actor_in_resolves_cross_group_caller_role() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = HomeLayout::from_path(temp.path().join("home")).expect("home");
+        let store = GroupStore::new(home).expect("store");
+        let mut caller_group = store.create("caller", "").expect("caller group");
+        caller_group.actors.push(Actor::new("lead-a"));
+        // Intentionally collides with the target group's foreman ID.
+        caller_group.actors.push(Actor::new("lead-b"));
+
+        let mut target_group = store.create("target", "").expect("target group");
+        target_group.actors.push(Actor::new("lead-b"));
+        target_group.actors.push(Actor::new("worker-b"));
+
+        // Foreman in caller_group may inspect and control lifecycle on target_group,
+        // and remove target peers, but cannot remove target_group's foreman or run actor.update.
+        for action in [
+            ActorAction::List,
+            ActorAction::Add,
+            ActorAction::Start,
+            ActorAction::Stop,
+            ActorAction::Restart,
+        ] {
+            assert!(
+                require_actor_in(
+                    &target_group,
+                    Some(&caller_group),
+                    "lead-a",
+                    action,
+                    "lead-b"
+                )
+                .is_ok()
+            );
+            assert!(
+                require_actor_in(
+                    &target_group,
+                    Some(&caller_group),
+                    "lead-a",
+                    action,
+                    "worker-b"
+                )
+                .is_ok()
+            );
+        }
+        assert!(
+            require_actor_in(
+                &target_group,
+                Some(&caller_group),
+                "lead-a",
+                ActorAction::Remove,
+                "worker-b"
+            )
+            .is_ok()
+        );
+        let remove_foreman = require_actor_in(
+            &target_group,
+            Some(&caller_group),
+            "lead-a",
+            ActorAction::Remove,
+            "lead-b",
+        )
+        .expect_err("cannot remove another group's foreman");
+        assert!(
+            remove_foreman
+                .to_string()
+                .contains("another group's foreman")
+        );
+        assert!(
+            require_actor_in(
+                &target_group,
+                Some(&caller_group),
+                "lead-a",
+                ActorAction::Update,
+                "worker-b"
+            )
+            .is_err()
+        );
+
+        // Peer in caller_group may only list; even when its ID collides with target_group's
+        // foreman, it must not inherit target_group's foreman permissions.
+        assert!(
+            require_actor_in(
+                &target_group,
+                Some(&caller_group),
+                "lead-b",
+                ActorAction::List,
+                ""
+            )
+            .is_ok()
+        );
+        for action in [
+            ActorAction::Add,
+            ActorAction::Start,
+            ActorAction::Stop,
+            ActorAction::Restart,
+            ActorAction::Remove,
+            ActorAction::Update,
+        ] {
+            assert!(
+                require_actor_in(
+                    &target_group,
+                    Some(&caller_group),
+                    "lead-b",
+                    action,
+                    "worker-b"
+                )
+                .is_err()
+            );
+        }
+
+        // Group lifecycle authorization follows the same cross-group role lookup.
+        assert!(require_group_in(&target_group, Some(&caller_group), "lead-a").is_ok());
+        assert!(require_group_in(&target_group, Some(&caller_group), "lead-b").is_err());
+        assert!(require_group_in(&target_group, Some(&caller_group), "ghost").is_err());
     }
 }

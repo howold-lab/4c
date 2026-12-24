@@ -101,7 +101,7 @@ fn group_route_tail(path: &str) -> Option<&str> {
 
 fn is_mutating_get(path: &str) -> bool {
     matches!(path, "/api/v1/registry/reconcile" | "/api/v1/fs/scope_root")
-        || (path.contains("/codex_voice/calls/") && path.ends_with("/events"))
+        || (path.contains("/codex_voice/calls/") && (path.ends_with("/events") || path.ends_with("/media")))
         || path
             .strip_prefix("/nomcp/s/")
             .and_then(|rest| rest.strip_suffix("/send"))
@@ -186,6 +186,7 @@ mod tests {
             "/api/v1/registry/reconcile",
             "/nomcp/s/session-1/send",
             "/api/v1/codex_voice/calls/generation/events",
+            "/api/v1/codex_voice/calls/generation/media",
             "/api/v1/groups/g_1/assistants/voice_secretary/transcriptions/ws",
         ] {
             assert!(!is_read_only_safe(&Method::GET, path), "{path}");

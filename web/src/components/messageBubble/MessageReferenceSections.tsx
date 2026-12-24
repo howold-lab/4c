@@ -85,8 +85,8 @@ export function MessageReferenceSections({
                 type="button"
                 onClick={() => onOpenPresentationRef?.(ref, event, index)}
                 className={classNames(
-                  "inline-flex max-w-full items-center rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
-                  "border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)] text-[var(--color-text-secondary)] hover:bg-[var(--glass-tab-bg-hover)]",
+                  "inline-flex h-6 max-w-[min(100%,26rem)] items-center rounded-md border px-2 text-[11px] font-medium transition-colors",
+                  "border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)]/55 text-[var(--color-text-tertiary)] hover:bg-[var(--glass-tab-bg-hover)] hover:text-[var(--color-text-primary)]",
                 )}
                 title={getPresentationRefChipLabel(ref)}
                 data-clickable-ref
@@ -107,7 +107,7 @@ export function MessageReferenceSections({
             {voiceDocumentRefs.map((ref, index) => (
               <div
                 key={`${String(event.id || "message")}:voice-document-ref:${index}:${ref.document_path}`}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)] px-2.5 py-1 text-xs font-medium text-[var(--color-text-secondary)]"
+                className="inline-flex h-6 max-w-[min(100%,26rem)] items-center gap-1.5 rounded-md border border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)]/55 px-2 text-[11px] font-medium text-[var(--color-text-tertiary)]"
                 title={ref.document_path}
               >
                 <FileIcon size={12} aria-hidden="true" />
@@ -137,7 +137,7 @@ export function MessageReferenceSections({
                 <>
                   <span className="min-w-0 truncate">{chipLabel}</span>
                   <span
-                    className="shrink-0 inline-flex items-center gap-1 text-xs leading-none"
+                    className="shrink-0 inline-flex items-center gap-1 text-[11px] leading-none text-[var(--color-text-muted)]"
                     data-status-label
                   >
                     {TASK_REF_DOT_TONE[TASK_REF_STATE_TONE[stateKey]] ? (
@@ -156,7 +156,7 @@ export function MessageReferenceSections({
                 return (
                   <div
                     key={chipKey}
-                    className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)] px-2.5 py-1 text-xs font-medium text-[var(--color-text-secondary)]"
+                    className="inline-flex h-6 min-w-0 max-w-[min(100%,26rem)] items-center gap-1.5 rounded-md border border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)]/55 px-2 text-[11px] font-medium text-[var(--color-text-tertiary)]"
                     title={`${chipLabel} · ${stateLabel}`}
                     data-foreign-task-ref={taskId}
                   >
@@ -170,8 +170,8 @@ export function MessageReferenceSections({
                   type="button"
                   onClick={() => onOpenTaskRef?.(ref, event)}
                   className={classNames(
-                    "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
-                    "border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)] text-[var(--color-text-secondary)] hover:bg-[var(--glass-tab-bg-hover)]",
+                    "inline-flex h-6 min-w-0 max-w-[min(100%,26rem)] items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors",
+                    "border-[var(--glass-border-subtle)] bg-[var(--glass-tab-bg)]/55 text-[var(--color-text-tertiary)] hover:bg-[var(--glass-tab-bg-hover)] hover:text-[var(--color-text-primary)]",
                   )}
                   title={`${chipLabel} · ${stateLabel}`}
                   data-clickable-ref

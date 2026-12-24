@@ -62,10 +62,15 @@ pub fn daemon_call(
             "reply_request_cancel"
         }
         "cccc_context_get" => {
+            // Only bootstrap and the coordination view choose a read purpose.
+            args.remove("read_for");
             bound_context_page(&mut args);
             "context_get"
         }
-        "cccc_context_sync" => "context_sync",
+        "cccc_context_sync" => {
+            args.remove("include_still_open");
+            "context_sync"
+        }
         "cccc_actor_avatar" => "actor_avatar_update",
         "cccc_capability_search" => "capability_search",
         "cccc_capability_state" => "capability_state",
@@ -93,7 +98,11 @@ pub fn daemon_call(
             }
             return Ok((op, args));
         }
-        "cccc_actor" => return action(args, actions::actor),
+        "cccc_actor" => {
+            // The manual-start hint belongs to the interactive Web member list.
+            args.remove("include_manual_start");
+            return action(args, actions::actor);
+        }
         "cccc_actor_notes" => return action(args, actions::actor_notes),
         "cccc_coordination" => return context_action(args, "coordination"),
         "cccc_task" => return context_action(args, "task"),
@@ -139,6 +148,7 @@ pub fn daemon_call(
             }
             return Ok((op, args));
         }
+        "cccc_group_terminal" => "group_terminal_agent",
         "cccc_debug" => return action(args, actions::debug),
         "cccc_im_bind" => "im_bind_chat",
         "cccc_runtime_wait_next_turn" => {
@@ -170,15 +180,39 @@ fn context_action(
     mut args: Map<String, Value>,
     namespace: &str,
 ) -> Result<(String, Map<String, Value>), String> {
+    let include_parent = namespace == "task" && validate_task_args(&args)?;
     let action_name = args
         .remove("action")
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_else(|| "get".into());
-    if namespace == "task" {
-        return task_action(args, &action_name);
-    }
-    if action_name == "get" || action_name == "list" {
+    if namespace != "task" && matches!(action_name.as_str(), "get" | "list") {
+        if namespace == "agent_state" {
+            args.remove("read_for");
+            args.insert("detail".into(), Value::String("overview".into()));
+        } else {
+            // The view keeps the brief, attention and counts (context_projection.rs), not the
+            // task list. The daemon applies this only to an unpaged full read.
+            args.insert("read_for".into(), Value::String("coordination".into()));
+        }
         return Ok(("context_get".into(), args));
+    }
+    // The daemon revalidates the caller on the outer request before executing any operation.
+    let mut request = Map::new();
+    for key in [
+        "group_id",
+        "by",
+        "_cccc_native_binding",
+        "_cccc_web_binding",
+    ] {
+        if let Some(value) = args.remove(key) {
+            request.insert(key.into(), value);
+        }
+    }
+    if namespace == "task" {
+        if include_parent {
+            request.insert("include_parent".into(), Value::Bool(true));
+        }
+        return task_action(args, &action_name, request);
     }
     let op_name = match (namespace, action_name.as_str()) {
         ("coordination", "update_brief" | "brief") => "coordination.brief.update",
@@ -191,33 +225,58 @@ fn context_action(
         }
         _ => return Err(format!("unsupported {namespace} action: {action_name}")),
     };
-    let group_id = args.get("group_id").cloned();
-    let by = args.get("by").cloned();
     args.insert("op".into(), Value::String(op_name.into()));
-    let mut request = Map::new();
-    if let Some(value) = group_id {
-        request.insert("group_id".into(), value);
-    }
-    if let Some(value) = by {
-        request.insert("by".into(), value);
-    }
     request.insert("ops".into(), Value::Array(vec![Value::Object(args)]));
     Ok(("context_sync".into(), request))
+}
+
+fn task_edit_field(key: &str) -> bool {
+    matches!(
+        key,
+        "title"
+            | "outcome"
+            | "parent_id"
+            | "assignee"
+            | "priority"
+            | "blocked_by"
+            | "waiting_on"
+            | "handoff_to"
+            | "type"
+            | "task_type"
+            | "notes"
+            | "checklist"
+            | "source"
+    )
+}
+
+/// Check before mapping or forwarding to an older Hub. A true result requires
+/// a parent field in the reply.
+pub(crate) fn validate_task_args(args: &Map<String, Value>) -> Result<bool, String> {
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+    if action == "move" && args.keys().any(|key| task_edit_field(key)) {
+        return Err("invalid_args: move changes status only. Use update with status to save other task fields too.".into());
+    }
+    match args.get("include_parent") {
+        None | Some(Value::Bool(false)) => return Ok(false),
+        Some(Value::Bool(true)) => {}
+        Some(_) => return Err("invalid_args: include_parent must be a boolean".into()),
+    }
+    let id = args.get("task_id").and_then(Value::as_str).unwrap_or("");
+    if !matches!(action, "get" | "list") || id.trim().is_empty() {
+        return Err("invalid_args: include_parent requires a task read with task_id".into());
+    }
+    Ok(true)
 }
 
 fn task_action(
     mut args: Map<String, Value>,
     action_name: &str,
+    mut request: Map<String, Value>,
 ) -> Result<(String, Map<String, Value>), String> {
-    let group_id = args.remove("group_id");
-    let by = args.remove("by");
     args.remove("actor_id");
-    args.remove("include_archived");
+    let include_archived = args.remove("include_archived") == Some(Value::Bool(true));
+    args.remove("include_parent");
     if matches!(action_name, "get" | "list") {
-        let mut request = Map::new();
-        if let Some(value) = group_id {
-            request.insert("group_id".into(), value);
-        }
         let task_id = match args.remove("task_id") {
             None | Some(Value::Null) => None,
             Some(Value::String(value)) if value.trim().is_empty() => None,
@@ -229,7 +288,14 @@ fn task_action(
         } else {
             // Status, paging and the counts are applied to the summary rows (task_summary.rs);
             // the daemon filters by text, assignee and attention.
-            for key in ["query", "assignee", "attention"] {
+            let filters = ["query", "assignee", "attention"];
+            if !include_archived
+                && !args.contains_key("status")
+                && !filters.iter().any(|key| args.contains_key(*key))
+            {
+                request.insert("read_for".into(), Value::String("open_tasks".into()));
+            }
+            for key in filters {
                 if let Some(value) = args.remove(key) {
                     request.insert(key.into(), value);
                 }
@@ -238,6 +304,11 @@ fn task_action(
         return Ok(("task_list".into(), request));
     }
     let mut operations = Vec::new();
+    if matches!(action_name, "update" | "move")
+        && args.get("status").and_then(Value::as_str).map(str::trim) == Some("done")
+    {
+        request.insert("include_still_open".into(), Value::Bool(true));
+    }
     match action_name {
         "create" => {
             if let Some(value) = args.remove("type") {
@@ -275,25 +346,9 @@ fn task_action(
             let status = args.remove("status");
             let guard = args.get("if_task_rev").cloned();
             let task_id = args.get("task_id").cloned();
-            retain_fields(
-                &mut args,
-                &[
-                    "task_id",
-                    "title",
-                    "outcome",
-                    "parent_id",
-                    "assignee",
-                    "priority",
-                    "blocked_by",
-                    "waiting_on",
-                    "handoff_to",
-                    "task_type",
-                    "notes",
-                    "checklist",
-                    "if_task_rev",
-                    "source",
-                ],
-            );
+            args.retain(|key, _| {
+                matches!(key.as_str(), "task_id" | "if_task_rev") || task_edit_field(key)
+            });
             let has_patch = args
                 .keys()
                 .any(|key| !matches!(key.as_str(), "task_id" | "if_task_rev"));
@@ -342,13 +397,6 @@ fn task_action(
             operations.push(Value::Object(args));
         }
         _ => return Err(format!("unsupported task action: {action_name}")),
-    }
-    let mut request = Map::new();
-    if let Some(value) = group_id {
-        request.insert("group_id".into(), value);
-    }
-    if let Some(value) = by {
-        request.insert("by".into(), value);
     }
     request.insert("ops".into(), Value::Array(operations));
     Ok(("context_sync".into(), request))
@@ -445,7 +493,7 @@ pub(crate) fn connect_destination(args: &mut Map<String, Value>) -> Result<bool,
 mod tests {
     use super::daemon_call;
 
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[test]
     fn group_set_state_stopped_uses_the_stop_operation_with_authority_intact() {
@@ -474,7 +522,11 @@ mod tests {
                 continue;
             };
             for action in actions {
-                let args = json!({"action":action,"group_id":"g_fixture","by":"lead","task_id":"T001", "title":"fixture", "summary":"fixture"}).as_object().cloned().expect("args");
+                let mut args = json!({"action":action,"group_id":"g_fixture","by":"lead","task_id":"T001", "title":"fixture", "summary":"fixture"}).as_object().cloned().expect("args");
+                if name == "cccc_task" && action == "move" {
+                    args.remove("title");
+                    args.insert("status".into(), json!("done"));
+                }
                 if let Err(error) = daemon_call(name, args)
                     && !error.starts_with("tool is not a daemon operation:")
                 {
@@ -730,5 +782,42 @@ mod tests {
                 .clone();
         let error = daemon_call("cccc_tracked_send", args).expect_err("blank to");
         assert!(error.contains("invalid_recipient"), "{error}");
+    }
+
+    #[test]
+    fn actor_list_does_not_request_the_web_manual_start_hint() {
+        for action in ["get", "list"] {
+            let input = json!({
+                "action":action, "group_id":"g_example", "include_unread":true,
+                "include_manual_start":true
+            });
+            let (op, args) =
+                daemon_call("cccc_actor", input.as_object().expect("arguments").clone())
+                    .expect("actor list mapping");
+            assert_eq!(op, "actor_list");
+            assert_eq!(
+                Value::Object(args),
+                json!({"group_id":"g_example", "include_unread":true})
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_task_tool_opts_in_to_remaining_work_on_completion() {
+        for (action, status) in [("move", "done"), ("update", "done"), ("move", "active")] {
+            let args = json!({"action":action,"task_id":"T021","status":status});
+            let (_, request) = daemon_call("cccc_task", args.as_object().expect("args").clone())
+                .expect("task mapping");
+            assert_eq!(
+                request.get("include_still_open").is_some(),
+                status == "done"
+            );
+            assert!(request["ops"][0].get("include_still_open").is_none());
+        }
+        let args = json!({"include_still_open":true,"ops":[{"op":"task.move","task_id":"T021","status":"done"}]});
+        let (_, request) =
+            daemon_call("cccc_context_sync", args.as_object().expect("sync").clone())
+                .expect("raw sync");
+        assert!(!request.contains_key("include_still_open"));
     }
 }

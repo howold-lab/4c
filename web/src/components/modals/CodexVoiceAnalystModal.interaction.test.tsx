@@ -8,7 +8,11 @@ import type { CodexVoiceSessionController } from "../../features/codexVoice/useC
 import { fetchChetUnattended } from "../../services/api/chet";
 import { useModalStore } from "../../stores";
 import { CodexVoiceAnalystModal } from "./CodexVoiceAnalystModal";
-import { chetConversationStub } from "../../features/chet/chetTestSupport";
+import {
+  chetConversationStub,
+  chetPanelSettingsProps,
+  chetSettingsFormStub,
+} from "../../features/chet/chetTestSupport";
 
 vi.mock("../../services/api/chet", async (original) => ({
   ...(await original<typeof import("../../services/api/chet")>()),
@@ -36,15 +40,31 @@ vi.mock("../../services/api/codexVoice", () => ({
     result: { messages: [], pending_count: 0, unconfirmed_count: 0 },
   })),
 }));
-vi.mock("../../features/codexVoice/VoiceAnalystTerminal", () => ({
-  VoiceAnalystTerminal: ({ isVisible }: { isVisible: boolean }) => (
-    <div data-visible={String(isVisible)}>embedded-analyst-terminal</div>
-  ),
+const interrupt = vi.hoisted(() => vi.fn());
+vi.mock("../../features/codexVoice/useAnalystSnapshotPolling", () => ({
+  useAnalystSnapshotPolling: vi.fn(),
 }));
+vi.mock("../../features/voice/NativeSessionTerminal", async () => {
+  const { useLayoutEffect } = await import("react");
+  return {
+    NativeSessionTerminal: ({
+      isVisible,
+      generation,
+      onInterruptChange,
+    }: import("react").ComponentProps<
+      typeof import("../../features/voice/NativeSessionTerminal").NativeSessionTerminal
+    >) => {
+      useLayoutEffect(() => {
+        if (!isVisible || !onInterruptChange) return;
+        onInterruptChange({ generation, sendInterrupt: interrupt });
+        return () => onInterruptChange(null);
+      }, [generation, isVisible, onInterruptChange]);
+      return <div data-visible={String(isVisible)}>embedded-analyst-terminal</div>;
+    },
+  };
+});
 vi.mock("../../features/codexVoice/CodexVoiceAnalystSettings", () => ({
-  CodexVoiceAnalystSettings: ({ active }: { active: boolean }) => (
-    <div data-analyst-settings-active={String(active)}>analyst-settings</div>
-  ),
+  CodexVoiceAnalystSettingsFields: () => <div>analyst-settings</div>,
 }));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
@@ -77,6 +97,8 @@ function controller(): CodexVoiceSessionController {
     playbackBlocked: false,
     outputStatus: { queued: 0, blocked: null },
     error: "",
+    endNotice: "",
+    analystError: "",
     recoveryOwners: [],
     refreshError: "",
     isStarting: false,
@@ -101,7 +123,17 @@ function controller(): CodexVoiceSessionController {
     toggleMicrophone: vi.fn(),
     resumeAudio: vi.fn(async () => undefined),
     startNewAnalyst: vi.fn(async () => true),
+    target: { kind: "chet", name: "Chet" },
+    idleTarget: { kind: "chet", name: "Chet" },
+    switching: null,
+    canChooseTarget: true,
+    syncUnboundAnalyst: vi.fn(async () => undefined),
+    switchTarget: vi.fn(),
+    callLog: [],
+    launchCount: 0,
+    providers: [],
     clearError: vi.fn(),
+    clearAnalystError: vi.fn(),
   };
 }
 
@@ -112,82 +144,288 @@ function buttonByLabel(host: HTMLElement, label: string): HTMLButtonElement {
 }
 
 describe("CodexVoiceAnalystModal settings navigation", () => {
-  it("remembers hiding only the optional ChatGPT voice login row", async () => {
-    const preference = "cccc.chet.voiceLoginReminder.dismissed";
-    localStorage.removeItem(preference);
+  it.each([true, false])(
+    "opens Claude confirmation in Activity even when Chet is stopped (desktop %s)",
+    async (desktop) => {
+      vi.stubGlobal("matchMedia", () => ({
+        matches: desktop,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      const voice = { ...controller(), analyst: null };
+      const render = async (generation: string | null) => {
+        const chet = chetConversationStub({
+          lifecycle: "stopped",
+          settledLifecycle: "stopped",
+          status: {
+            generation: null,
+            preparing: [],
+            queued: [],
+            working: [],
+            history_write_failed: false,
+            owner_busy: false,
+            manually_stopped: true,
+            start_problem: generation
+              ? { code: "claude_workspace_untrusted", workspace: "/tmp/chet" }
+              : null,
+            confirmation_terminal: !!generation,
+            confirmation_generation: generation,
+          },
+        });
+        await act(async () =>
+          root.render(
+            <CodexVoiceAnalystModal
+              {...chetPanelSettingsProps()}
+              isOpen
+              isDark={false}
+              isSmallScreen={!desktop}
+              controller={voice}
+              chet={chet}
+              onClose={vi.fn()}
+            />,
+          ),
+        );
+      };
+      await render(null);
+      await render("chet-confirm-1");
+      const terminal = () =>
+        host.querySelector(
+          "#codex-voice-analyst-pane [data-chet-confirmation-terminal] [data-visible]",
+        );
+      expect(terminal()?.getAttribute("data-visible")).toBe("true");
+      expect(host.textContent).not.toContain("chet.lifecycle.stoppedTitle");
+      expect(host.querySelector("#codex-voice-analyst-pane")?.textContent).toContain(
+        "actors:launch",
+      );
+      expect(host.textContent).not.toContain("chet.startUntrusted");
+      expect(
+        [...host.querySelectorAll("button")].filter(
+          (button) => button.textContent === "actors:launch",
+        ),
+      ).toHaveLength(1);
+      const close = host.querySelector<HTMLButtonElement>(
+        desktop
+          ? 'button[aria-controls="codex-voice-analyst-pane"]'
+          : 'button[aria-controls="codex-voice-conversation-pane"]',
+      );
+      expect(close).toBeTruthy();
+      await act(async () => close!.click());
+      await render("chet-confirm-1");
+      expect(terminal()?.getAttribute("data-visible")).toBe("false");
+      await render("chet-confirm-2");
+      expect(terminal()?.getAttribute("data-visible")).toBe("true");
+      await render(null);
+      expect(terminal()).toBeNull();
+      await act(async () => root.unmount());
+    },
+  );
+
+  it("disconnects a collapsed desktop terminal even after the Analyst phone tab was selected", async () => {
+    let desktop = false;
+    let changed = () => {};
+    vi.stubGlobal("matchMedia", () => ({
+      get matches() {
+        return desktop;
+      },
+      addEventListener: (_: string, listener: () => void) => {
+        changed = listener;
+      },
+      removeEventListener: vi.fn(),
+    }));
     const host = document.createElement("div");
-    document.body.append(host);
-    let root = createRoot(host);
-    const voice = controller();
-    voice.phase = "idle";
-    voice.isEngaged = false;
-    voice.owned = false;
-    voice.analyst = null;
-    voice.readiness = {
-      ...voice.readiness!,
-      analyst_runtime: "opencode",
-      analyst_runtime_available: false,
-      realtime_credentials_available: false,
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <CodexVoiceAnalystModal
+          {...chetPanelSettingsProps()}
+          isOpen
+          isDark={false}
+          isSmallScreen={false}
+          controller={controller()}
+          chet={chetConversationStub({ lifecycle: "running" })}
+          onClose={vi.fn()}
+        />,
+      ),
+    );
+    const terminal = host.querySelector("[data-visible]");
+    const clickText = async (text: string) => {
+      const button = [...host.querySelectorAll("button")].find(
+        (button) => button.textContent === text,
+      );
+      if (!button) throw new Error(`Missing button: ${text}`);
+      await act(async () => button.click());
     };
-    const close = vi.fn();
-    const render = (isOpen = true) =>
-      act(async () =>
+    expect(terminal?.getAttribute("data-visible")).toBe("false");
+    expect(host.querySelector("[data-chet-actions]")).toBeNull();
+    expect(host.querySelector("[data-modal-header] [data-chet-edit-key]")).toBeNull();
+    expect(host.querySelector("[data-chet-analyst-footer] [data-chet-edit-key]")).not.toBeNull();
+    await clickText("chet.activity");
+    expect(terminal?.getAttribute("data-visible")).toBe("true");
+    await act(async () => {
+      desktop = true;
+      changed();
+    });
+    expect(terminal?.getAttribute("data-visible")).toBe("false");
+    expect(host.querySelector("[data-visible]")).toBe(terminal);
+    const toggle = host.querySelector(
+      '[data-modal-header] button[aria-controls="codex-voice-analyst-pane"]',
+    );
+    const actions = host.querySelector("[data-chet-actions]");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    // 编辑位于工作过程 PTY 下方，标题栏与底栏不再放编辑键。
+    expect(actions?.querySelector("[data-chet-edit-key]")).toBeNull();
+    expect(host.querySelector("[data-modal-header] [data-chet-edit-key]")).toBeNull();
+    expect(host.querySelector("[data-chet-analyst-footer] [data-chet-edit-key]")).not.toBeNull();
+    await act(async () => buttonByLabel(host, "codexVoiceShowAnalyst").click());
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector("#codex-voice-analyst-pane")?.classList.contains("flex")).toBe(true);
+    expect(host.querySelector('[role="tablist"]')).toBeNull();
+    expect(host.querySelector("[data-chet-actions]")).toBe(actions);
+    expect(terminal?.getAttribute("data-visible")).toBe("true");
+    await act(async () => buttonByLabel(host, "codexVoiceHideAnalyst").click());
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-chet-actions]")).toBe(actions);
+    expect(terminal?.getAttribute("data-visible")).toBe("false");
+    await act(async () => root.unmount());
+  });
+
+  it.each([false, true])(
+    "only interrupts the visible terminal for the current Chet (structured %s)",
+    async (structured) => {
+      vi.stubGlobal("matchMedia", () => ({
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      interrupt.mockClear();
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      const voice = controller();
+      voice.analyst = { ...voice.analyst!, structured };
+      const render = async (generation: string, restart = false) => {
+        const chet = chetConversationStub({
+          lifecycle: "running",
+          status: {
+            generation,
+            preparing: [],
+            queued: [],
+            working: [],
+            history_write_failed: false,
+            start_problem: null,
+            owner_busy: false,
+            manually_stopped: false,
+            restart_required: restart,
+          },
+        });
+        await act(async () =>
+          root.render(
+            <CodexVoiceAnalystModal
+              {...chetPanelSettingsProps()}
+              isOpen
+              isDark={false}
+              isSmallScreen={false}
+              controller={voice}
+              chet={chet}
+              onClose={vi.fn()}
+            />,
+          ),
+        );
+      };
+      await render("analyst-1");
+      const signal = buttonByLabel(host, "actors:sendInterruptLabel");
+      const toggle = buttonByLabel(host, "codexVoiceShowAnalyst");
+      expect(signal.disabled).toBe(true);
+      await act(async () => toggle.click());
+      expect(signal.disabled).toBe(false);
+      await act(async () => signal.click());
+      expect(interrupt).toHaveBeenCalledOnce();
+      await render("another-generation");
+      expect(signal.disabled).toBe(true);
+      await render("analyst-1", true);
+      expect(signal.disabled).toBe(true);
+      await render("analyst-1");
+      expect(signal.disabled).toBe(false);
+      await act(async () => toggle.click());
+      expect(signal.disabled).toBe(true);
+      expect(voice.cancelInvestigation).not.toHaveBeenCalled();
+      await act(async () => root.unmount());
+    },
+  );
+
+  // The layout selects the close gesture. Both lifecycles use the same editor.
+  it.each([
+    ["running", true],
+    ["stopped", false],
+  ] as const)(
+    "edits a %s Chet directly and drops an unsaved draft on close (desktop %s)",
+    async (lifecycle, desktop) => {
+      vi.stubGlobal("matchMedia", () => ({
+        matches: desktop,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      const voice = controller();
+      const onClose = vi.fn();
+      const onSettingsActiveChange = vi.fn();
+      const form = chetSettingsFormStub({ hasChanges: true });
+      await act(async () =>
         root.render(
           <CodexVoiceAnalystModal
-            isOpen={isOpen}
+            settingsForm={form}
+            onSettingsActiveChange={onSettingsActiveChange}
+            isOpen
             isDark={false}
             isSmallScreen={false}
             controller={voice}
-            chet={chetConversationStub()}
-            onClose={close}
+            chet={chetConversationStub({ lifecycle })}
+            onClose={onClose}
           />,
         ),
       );
-    const rows = () => host.querySelector("[data-codex-voice-readiness]")!;
-    try {
-      await render();
-      expect(rows().textContent).toContain("codexVoiceCodexLoginRequired");
-      expect(rows().textContent).toContain("codexVoiceAnalystRuntimeMissing");
-      const dismiss = rows().querySelector<HTMLButtonElement>(
-        '[aria-label="codexVoiceDismissLoginReminder"]',
+      const edit = buttonByLabel(host, "modals:chet.edit.menu");
+      expect(edit.textContent).toContain("common:edit");
+      expect(edit.closest("[data-chet-analyst-footer]")).not.toBeNull();
+      expect(edit.hasAttribute("data-chet-edit-key")).toBe(true);
+      expect(document.querySelector("[data-lcd-menu]")).toBeNull();
+      const nextFrame = () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      await nextFrame();
+      edit.focus();
+      await act(async () => edit.click());
+      await nextFrame();
+      expect(document.querySelector("[data-chet-edit]")).not.toBeNull();
+      expect(onSettingsActiveChange).toHaveBeenLastCalledWith(true);
+      // No global settings page opens any more.
+      expect(useModalStore.getState().modals.settings).toBeFalsy();
+
+      const close = document.querySelector<HTMLButtonElement>(
+        '[role="dialog"] button[aria-label="common:close"]',
       );
-      expect(dismiss, "the optional login row has its own close control").not.toBeNull();
-      await act(async () => dismiss!.click());
-      expect(rows().textContent).not.toContain("codexVoiceCodexLoginRequired");
-      expect(rows().textContent).toContain("codexVoiceAnalystRuntimeMissing");
-      expect(close).not.toHaveBeenCalled();
-      await render(false);
-      await render();
-      expect(rows().textContent).not.toContain("codexVoiceCodexLoginRequired");
-
-      // A new app instance, as after a reload, reads the browser preference again.
-      await act(async () => root.unmount());
-      root = createRoot(host);
-      await render();
-      expect(rows().textContent).not.toContain("codexVoiceCodexLoginRequired");
-      expect(rows().textContent).toContain("codexVoiceAnalystRuntimeMissing");
-      await act(async () => buttonByLabel(host, "codexVoiceSettings").click());
-      expect(useModalStore.getState().settingsTarget).toMatchObject({
-        scope: "global",
-        tab: "voice",
-        voiceSection: "realtime",
+      if (!close) throw new Error("dialog close missing");
+      await act(async () => {
+        if (desktop)
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        else close.click();
       });
-
-      voice.error = "codexVoiceErrors.codex_voice_realtime_auth_failed";
-      await render();
-      expect(host.querySelector('[role="alert"]')?.textContent).toContain(voice.error);
-      voice.readiness = { ...voice.readiness!, realtime_provider: "grok" };
-      await render();
-      expect(rows().textContent).toContain("codexVoiceGrokLoginRequired");
+      await nextFrame();
+      expect(document.activeElement).toBe(edit);
+      expect(form.discard).toHaveBeenCalledOnce();
+      expect(document.querySelector("[data-chet-edit]")).toBeNull();
+      expect(onSettingsActiveChange).toHaveBeenLastCalledWith(false);
       expect(voice.start).not.toHaveBeenCalled();
       expect(voice.disconnect).not.toHaveBeenCalled();
-      expect(voice.clearError).not.toHaveBeenCalled();
-    } finally {
+      expect(onClose).not.toHaveBeenCalled();
       await act(async () => root.unmount());
-      host.remove();
-      localStorage.removeItem(preference);
-    }
-  });
+    },
+  );
 });
 
 it("shows a saved unattended copy again after turning the mode off and reopening history", async () => {
@@ -258,6 +496,7 @@ it("shows a saved unattended copy again after turning the mode off and reopening
     const chet = useChetConversation({ enabled: true, open: true, currentContext: null });
     return (
       <CodexVoiceAnalystModal
+        {...chetPanelSettingsProps()}
         isOpen
         isDark={false}
         isSmallScreen={false}
@@ -277,7 +516,9 @@ it("shows a saved unattended copy again after turning the mode off and reopening
     const quote = host.querySelector('[data-chet-group-message="available"]');
     expect(quote?.textContent).toContain(copyText);
     expect(quote?.textContent).toContain("chet.groupMessageCopy");
-    return host.querySelector<HTMLInputElement>('[role="switch"][aria-label="chet.unattended"]')!;
+    return host.querySelector<HTMLInputElement>(
+      '[role="switch"][aria-label="modals:chet.unattended"]',
+    )!;
   };
 
   vi.useFakeTimers();

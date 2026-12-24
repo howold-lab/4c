@@ -14,6 +14,7 @@ import {
   writeSettingsLastLocation,
 } from "./modals/settings/settingsLastLocation";
 import { ModalFrame } from "./modals/ModalFrame";
+import { PendingJumpNotice } from "./modals/PendingJumpNotice";
 import { SettingsNotice } from "./modals/settings/SettingsKit";
 import { SettingsNavigation } from "./modals/settings/SettingsNavigation";
 import { useSettingsDiagnostics } from "./modals/settings/useSettingsDiagnostics";
@@ -22,6 +23,7 @@ import { useModalA11y } from "../hooks/useModalA11y";
 import { useChatObscuringView } from "../hooks/useChatObscuringView";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 
+import type { VoiceSettingsSection } from "./modals/settings/VoiceSettingsTab";
 const AutomationTab = lazy(() =>
   import("./modals/settings/AutomationTab").then((module) => ({ default: module.AutomationTab })),
 );
@@ -139,10 +141,9 @@ export function SettingsModal({
   onOpenMember,
 }: SettingsModalProps) {
   const { t } = useTranslation("settings");
-  const [voiceSection, setVoiceSection] = useState<"secretary" | "realtime">("secretary");
+  const [voiceSection, setVoiceSection] = useState<VoiceSettingsSection>("realtime");
   const [voiceAudioRequest, setVoiceAudioRequest] = useState(0);
   const [voiceFeatureRequest, setVoiceFeatureRequest] = useState(0);
-  const [voiceAnalystRequest, setVoiceAnalystRequest] = useState(0);
   const [imFocusTarget, setImFocusTarget] = useState<
     { section: "authorized"; nonce: number } | undefined
   >(undefined);
@@ -364,10 +365,10 @@ export function SettingsModal({
     previousSettings.current = { groupId, value: settings };
   }, [isOpen, groupId, settings]);
 
+  // Settings reopen where the last visit ended; only a missing Group forces the global scope.
   useEffect(() => {
-    if (!isOpen) return;
-    setScope(groupId ? "group" : "global");
-  }, [isOpen, groupId]);
+    if (!groupId) setScope("global");
+  }, [groupId]);
 
   useEffect(() => {
     if (isOpen) return;
@@ -433,6 +434,7 @@ export function SettingsModal({
     [],
   );
   const saveGroupSettings = async (patch: Partial<GroupSettings>) => {
+    if (!settings) return;
     const context = saveContextRef.current;
     setSaveFeedback(null);
     try {
@@ -458,12 +460,13 @@ export function SettingsModal({
   // A save bar is live only when its fields differ from the saved Group settings, read with
   // the same defaults the drafts start from.
   const deliveryDirty =
-    mailNoticeAfterSeconds !== (settings?.mail_notice_after_seconds ?? 1800) ||
-    mailNoticeIdleAfterSeconds !== (settings?.mail_notice_idle_after_seconds ?? 60) ||
-    replyNoticeAfterSeconds !== (settings?.reply_notice_after_seconds ?? 900);
-  const messagingDirty = defaultSendTo !== (settings?.default_send_to || "foreman");
+    !!settings &&
+    (mailNoticeAfterSeconds !== (settings.mail_notice_after_seconds ?? 1800) ||
+      mailNoticeIdleAfterSeconds !== (settings.mail_notice_idle_after_seconds ?? 60) ||
+      replyNoticeAfterSeconds !== (settings.reply_notice_after_seconds ?? 900));
+  const messagingDirty = !!settings && defaultSendTo !== (settings.default_send_to || "foreman");
   const transcriptDirty =
-    terminalVisibility !== (settings?.terminal_transcript_visibility || "foreman");
+    !!settings && terminalVisibility !== (settings.terminal_transcript_visibility || "foreman");
 
   const handleSaveDeliverySettings = async () => {
     await saveGroupSettings({
@@ -563,9 +566,10 @@ export function SettingsModal({
       setFocusReachOnOpen(false);
       if (nextTab) setGroupTab(nextTab as GroupTabId);
     }
-    if (settingsTarget.voiceSection) setVoiceSection(settingsTarget.voiceSection);
+    // Opening the audio devices shows their tab.
+    if (settingsTarget.voiceAudio) setVoiceSection("audio");
+    else if (settingsTarget.voiceSection) setVoiceSection(settingsTarget.voiceSection);
     setVoiceAudioRequest(settingsTarget.voiceAudio ? settingsTarget.nonce : 0);
-    setVoiceAnalystRequest(settingsTarget.voiceAnalyst ? settingsTarget.nonce : 0);
     setVoiceFeatureRequest(
       settingsTarget.voiceSection && !settingsTarget.voiceAudio ? settingsTarget.nonce : 0,
     );
@@ -706,8 +710,8 @@ export function SettingsModal({
           className="min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-subtle flex flex-col [scrollbar-gutter:stable] bg-[var(--color-bg-primary)]"
         >
           <div className="px-4 pt-5 pb-4 sm:px-8 sm:pt-7 lg:px-10 space-y-6">
-            {scope === "global" && !globalSettingsEnabled && !currentBrowserSignedIn ? (
-              <div>
+            {scope === "global" && canAccessGlobalSettings === false && !currentBrowserSignedIn ? (
+              <div data-settings-global-locked>
                 <SettingsNotice tone="warning">
                   <div className="font-medium">{t("navigation.globalLockedTitle")}</div>
                   <div className="mt-1">{t("navigation.globalLockedContent")}</div>
@@ -883,7 +887,13 @@ export function SettingsModal({
                   />
                 )}
 
-                {activeTab === "guidance" && <GuidanceTab isDark={isDark} groupId={groupId} />}
+                {activeTab === "guidance" && (
+                  <GuidanceTab
+                    isDark={isDark}
+                    groupId={groupId}
+                    onBeforeLeaveChange={registerBeforeLeave}
+                  />
+                )}
 
                 {activeTab === "copyGroups" && (
                   <CopyGroupsTab
@@ -916,15 +926,6 @@ export function SettingsModal({
                     section={voiceSection}
                     audioRequest={voiceAudioRequest}
                     featureRequest={voiceFeatureRequest}
-                    // A fresh target wins on the first render after reopening;
-                    // the persisted request is updated by the parent effect.
-                    analystRequest={
-                      settingsTarget
-                        ? settingsTarget.voiceAnalyst
-                          ? settingsTarget.nonce
-                          : 0
-                        : voiceAnalystRequest
-                    }
                     initialFocusRef={initialVoiceFocus}
                     onSectionChange={setVoiceSection}
                     isDark={isDark}
@@ -1059,6 +1060,7 @@ export function SettingsModal({
           </div>
         </div>
       </div>
+      <PendingJumpNotice />
     </ModalFrame>
   );
 }

@@ -47,7 +47,7 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().expect("tool name").to_owned())
             .collect::<BTreeSet<_>>();
-        assert_eq!(catalog.len(), 52);
+        assert_eq!(catalog.len(), 53);
         assert!(names.contains("cccc_tracker"));
         assert!(names.contains("cccc_voice_secretary_task"));
         for retired in [

@@ -3,6 +3,7 @@ import { AlertTriangle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ActorProfile } from "../../types";
 import { actorProfileIdentityKey } from "../../utils/actorProfiles";
+import type { StructuredVoiceRole } from "../../features/voice/voiceRuntimeOptions";
 import { SelectCombobox } from "../SelectCombobox";
 import { Input } from "../ui/input";
 import { Surface } from "../ui/surface";
@@ -21,16 +22,17 @@ import { LcdIcon } from "../Icons";
 
 export type RuntimeConfigurationMode = "custom" | "profile";
 
-export function OpenCodeManagedModelHint({ runtime }: { runtime?: string | null }) {
+export function OpenCodeManagedModelHint({
+  runtime,
+  structuredRole,
+}: {
+  runtime?: string | null;
+  structuredRole?: StructuredVoiceRole;
+}) {
   const { t } = useTranslation("actors");
-  if (
-    !["opencode", "kilo"].includes(
-      String(runtime || "")
-        .trim()
-        .toLowerCase(),
-    )
-  )
-    return null;
+  const name = runtime?.trim().toLowerCase();
+  if (name !== "opencode" && name !== "kilo") return null;
+  const terminalMember = name === "kilo" && !structuredRole;
   return (
     <p
       className="mt-1.5 flex items-start gap-1.5 text-xs font-medium leading-5 text-orange-700 dark:text-orange-300"
@@ -43,7 +45,9 @@ export function OpenCodeManagedModelHint({ runtime }: { runtime?: string | null 
         className="mt-0.5 shrink-0"
         aria-hidden="true"
       />
-      <span className="min-w-0">{t("opencodeManagedModelHint")}</span>
+      <span className="min-w-0">
+        {t(terminalMember ? "kiloManagedModelHint" : "opencodeManagedModelHint")}
+      </span>
     </p>
   );
 }
@@ -109,6 +113,7 @@ export function RuntimeProfilePicker({
   emptyHint,
   hostNote,
   detailsLabel,
+  structuredRole,
   onChange,
 }: {
   value: string;
@@ -118,6 +123,8 @@ export function RuntimeProfilePicker({
   emptyHint?: string;
   hostNote?: string;
   detailsLabel?: string;
+  /** Chet or the Voice Secretary: label each Profile with the mode the role runs it in. */
+  structuredRole?: StructuredVoiceRole;
   onChange: (value: string) => void;
 }) {
   const { t } = useTranslation("actors");
@@ -140,7 +147,7 @@ export function RuntimeProfilePicker({
             { value: "", label: busy ? t("loadingProfiles") : t("selectActorProfile") },
             ...profiles.map((profile) => ({
               value: actorProfileIdentityKey(profile),
-              label: `${profile.name || profile.id} · ${runtimeProfileScopeLabel(profile, t)} · ${runtimeProfileRuntimeLabel(profile)}`,
+              label: `${profile.name || profile.id} · ${runtimeProfileScopeLabel(profile, t)} · ${runtimeProfileRuntimeLabel(profile, structuredRole)}`,
               // A Profile on a retired runtime stays readable but cannot be chosen anew.
               ...(isRetiredRuntime(profile.runtime)
                 ? { description: t("runtimeDetection.retiredOption"), disabled: true }
@@ -149,7 +156,7 @@ export function RuntimeProfilePicker({
           ]}
           searchable
         />
-        <OpenCodeManagedModelHint runtime={selected?.runtime} />
+        <OpenCodeManagedModelHint runtime={selected?.runtime} structuredRole={structuredRole} />
         {isWebModelRuntime(selected?.runtime) && (
           <p className="mt-2 text-sm text-[var(--color-text-secondary)]">
             {t("webModelProfileHint")}
@@ -173,7 +180,7 @@ export function RuntimeProfilePicker({
               <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[var(--color-text-muted)]">
                 <span>{runtimeProfileScopeLabel(selected, t)}</span>
                 <span aria-hidden="true">·</span>
-                <span>{runtimeProfileRuntimeLabel(selected)}</span>
+                <span>{runtimeProfileRuntimeLabel(selected, structuredRole)}</span>
               </div>
             </div>
           </div>
@@ -201,7 +208,7 @@ export function RuntimeProfilePicker({
           <div className="font-medium">{selected.name || selected.id}</div>
           <div className="mt-1">{runtimeProfileScopeLabel(selected, t)}</div>
           <div className="mt-1 flex flex-wrap items-center gap-2">
-            <span>{runtimeProfileRuntimeLabel(selected)}</span>
+            <span>{runtimeProfileRuntimeLabel(selected, structuredRole)}</span>
           </div>
           {selectedCommand ? (
             <div className="mt-1 break-all font-mono">{selectedCommand}</div>

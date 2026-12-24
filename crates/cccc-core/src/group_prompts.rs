@@ -10,6 +10,9 @@ pub const DEFAULT_PREAMBLE_BODY: &str = "Startup:\n- On cold start or resume, us
 pub const BUILTIN_HELP_MARKDOWN: &str = include_str!("../../../resources/cccc-help.md");
 pub const MAX_PROMPT_BYTES: usize = 512 * 1024;
 pub const CANONICAL_MESSAGE_DELIVERY_HEADING: &str = "Canonical Message Delivery";
+/// Returned when a scoped note would be cut at a level-2 heading.
+pub const SECTION_BREAK_MESSAGE: &str =
+    "A level-2 heading (##) ends this section. Use a level-3 heading (###) and save again.";
 
 pub struct PromptFile {
     pub path: PathBuf,
@@ -122,6 +125,29 @@ fn is_h2(line: &str) -> bool {
     })
 }
 
+/// Whether saving this text inside a scoped block would end the block early:
+/// any line the parser reads as a level-2 heading starts a new section. Lines are split
+/// at the same boundaries as `sections`, which also treats a lone `\r` as a line break.
+#[must_use]
+pub fn breaks_section(text: &str) -> bool {
+    text.split(['\n', '\r']).any(is_h2)
+}
+
+/// Trims like `str::trim`, except that an indented first line which would read as a
+/// level-2 heading keeps its indentation, so rebuilding the file cannot split the block.
+fn trim_block(text: &str) -> &str {
+    let trimmed = text.trim();
+    if !trimmed.lines().next().is_some_and(is_h2) {
+        return trimmed;
+    }
+    let text = text.trim_end();
+    let content_start = text.len() - text.trim_start().len();
+    let line_start = text[..content_start]
+        .rfind('\n')
+        .map_or(0, |index| index + 1);
+    &text[line_start..]
+}
+
 fn tag(line: &str) -> Option<HelpTag> {
     if !is_h2(line) {
         return None;
@@ -203,7 +229,7 @@ pub fn parse_help_markdown(markdown: &str) -> HelpDocument {
     let mut parsed = HelpDocument::default();
     let mut common = Vec::new();
     for section in sections(markdown) {
-        let raw = section.trim();
+        let raw = trim_block(&section);
         if raw.is_empty() {
             continue;
         }
@@ -211,23 +237,23 @@ pub fn parse_help_markdown(markdown: &str) -> HelpDocument {
         let body = raw.lines().skip(1).collect::<Vec<_>>().join("\n");
         match tag(first) {
             Some(HelpTag::Role(role)) if role == "foreman" => {
-                parsed.foreman = body.trim().to_owned();
+                parsed.foreman = trim_block(&body).to_owned();
             }
             Some(HelpTag::Role(role)) if role == "peer" => {
-                parsed.peer = body.trim().to_owned();
+                parsed.peer = trim_block(&body).to_owned();
             }
             Some(HelpTag::Actor(actor_id, inline)) if !actor_id.is_empty() => {
                 let note = [inline.as_str(), body.as_str()]
                     .into_iter()
                     .filter(|value| !value.is_empty())
                     .collect::<Vec<_>>()
-                    .join("\n")
-                    .trim()
-                    .to_owned();
-                parsed.actor_notes.insert(actor_id, note);
+                    .join("\n");
+                parsed
+                    .actor_notes
+                    .insert(actor_id, trim_block(&note).to_owned());
             }
             Some(HelpTag::VoiceSecretary) => {
-                parsed.voice_secretary = body.trim().to_owned();
+                parsed.voice_secretary = trim_block(&body).to_owned();
             }
             Some(HelpTag::Role(_)) | Some(HelpTag::Actor(_, _)) | Some(HelpTag::LegacyPet) => {
                 parsed.extra_tagged_blocks.push(raw.to_owned())
@@ -235,25 +261,28 @@ pub fn parse_help_markdown(markdown: &str) -> HelpDocument {
             None => common.push(raw.to_owned()),
         }
     }
-    parsed.common = common.join("\n\n").trim().to_owned();
+    parsed.common = trim_block(&common.join("\n\n")).to_owned();
     parsed
 }
 
 pub fn build_help_markdown(document: &HelpDocument, actor_order: &[String]) -> String {
     let mut parts = Vec::new();
     if !document.common.trim().is_empty() {
-        parts.push(document.common.trim().to_owned());
+        parts.push(trim_block(&document.common).to_owned());
     }
     if !document.foreman.trim().is_empty() {
-        parts.push(format!("## @role: foreman\n\n{}", document.foreman.trim()));
+        parts.push(format!(
+            "## @role: foreman\n\n{}",
+            trim_block(&document.foreman)
+        ));
     }
     if !document.peer.trim().is_empty() {
-        parts.push(format!("## @role: peer\n\n{}", document.peer.trim()));
+        parts.push(format!("## @role: peer\n\n{}", trim_block(&document.peer)));
     }
     if !document.voice_secretary.trim().is_empty() {
         parts.push(format!(
             "## @voice_secretary\n\n{}",
-            document.voice_secretary.trim()
+            trim_block(&document.voice_secretary)
         ));
     }
     let mut ordered = Vec::new();
@@ -268,13 +297,21 @@ pub fn build_help_markdown(document: &HelpDocument, actor_order: &[String]) -> S
         }
     }
     for actor_id in ordered {
-        let body = document
-            .actor_notes
-            .get(&actor_id)
-            .map(String::as_str)
-            .unwrap_or_default()
-            .trim();
-        if !body.is_empty() {
+        let body = trim_block(
+            document
+                .actor_notes
+                .get(&actor_id)
+                .map(String::as_str)
+                .unwrap_or_default(),
+        );
+        if body.is_empty() {
+            continue;
+        }
+        // A legacy note written on its tag line keeps that form; on a line of its own a
+        // leading level-2 heading would start a new section.
+        if body.lines().next().is_some_and(is_h2) {
+            parts.push(format!("## @actor: {actor_id} {body}"));
+        } else {
             parts.push(format!("## @actor: {actor_id}\n\n{body}"));
         }
     }
@@ -286,7 +323,7 @@ pub fn build_help_markdown(document: &HelpDocument, actor_order: &[String]) -> S
             .filter(|value| !value.is_empty())
             .map(str::to_owned),
     );
-    let rendered = parts.join("\n\n").trim().to_owned();
+    let rendered = trim_block(&parts.join("\n\n")).to_owned();
     if rendered.is_empty() {
         String::new()
     } else {
@@ -308,7 +345,7 @@ pub fn update_actor_help_note(
         } else {
             document
                 .actor_notes
-                .insert(actor_id.to_owned(), note.trim().to_owned());
+                .insert(actor_id.to_owned(), trim_block(note).to_owned());
         }
     }
     build_help_markdown(&document, actor_order)

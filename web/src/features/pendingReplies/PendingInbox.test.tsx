@@ -248,7 +248,8 @@ it("hands focus to the card after the one that left, also after cards above it l
   pages = { g_alpha: page(rows([]), "g_alpha") };
   await render(list, { g_alpha: { state: "fresh", pending: 5, revision: "r1" } });
   const third = host.querySelector<HTMLElement>('[data-pending-inbox-card="a3"]')!;
-  showInChat(third)!.focus();
+  // Focus inside a stacked card opens the deck.
+  await act(async () => showInChat(third)!.focus());
 
   pages = { g_alpha: page(rows(["a1"]), "g_alpha") };
   await render(list, { g_alpha: { state: "fresh", pending: 4, revision: "r2" } });
@@ -331,6 +332,96 @@ it("shows one line when no Group's count is known, or when the daemon lacks the 
   });
   expect(host.textContent).toContain("chat:pendingReply.daemonUnsupported");
   expect(mocks.page).not.toHaveBeenCalled();
+});
+
+const stackToggle = (group: string) =>
+  host.querySelector<HTMLButtonElement>(
+    `[data-pending-inbox-group="${group}"] h2 button[aria-expanded]`,
+  );
+const under = () =>
+  [...host.querySelectorAll('[data-inbox-stack="under"]')].map((node) =>
+    node.getAttribute("data-pending-inbox-card"),
+  );
+
+it("stacks a Group's cards under the first, and opens them by button, by the deck or by keyboard", async () => {
+  pages = {
+    g_alpha: page(
+      [
+        ["a1", "open"],
+        ["a2", "open"],
+        ["a3", "open"],
+      ],
+      "g_alpha",
+    ),
+    g_beta: page([["b1", "open"]], "g_beta"),
+  };
+  await render(groups(["g_alpha", "Alpha"], ["g_beta", "Beta"]), {
+    g_alpha: { state: "fresh", pending: 3, revision: "a" },
+    g_beta: { state: "fresh", pending: 1, revision: "b" },
+  });
+  // A single card has nothing to stack.
+  expect(stackToggle("g_beta")).toBeNull();
+  const toggle = stackToggle("g_alpha")!;
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(toggle.getAttribute("aria-controls")).toBe(
+    host.querySelector('[data-pending-inbox-group="g_alpha"] ul')!.id,
+  );
+  expect(toggle.textContent).toBe("chat:pendingReply.stackExpand");
+  expect(under()).toEqual(["a2", "a3"]);
+  // Every card stays in the list for screen readers and the keyboard.
+  expect(cards("g_alpha")).toEqual(["a1", "a2", "a3"]);
+
+  await act(async () => toggle.click());
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(toggle.textContent).toBe("chat:pendingReply.stackCollapse");
+  expect(under()).toEqual([]);
+  await act(async () => toggle.click());
+  expect(under()).toEqual(["a2", "a3"]);
+
+  // Clicking the edges that show under the first card opens the deck.
+  await act(async () => host.querySelector<HTMLElement>('[data-pending-inbox-card="a3"]')!.click());
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  await act(async () => toggle.click());
+
+  // Tabbing into a card under the first opens the deck too, so focus never lands out of sight.
+  await act(async () => showInChat(host.querySelector('[data-pending-inbox-card="a2"]')!)!.focus());
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(under()).toEqual([]);
+});
+
+it("lets an answered card fade out in place while the rest move up, unless motion is reduced", async () => {
+  const list = groups(["g_alpha", "Alpha"]);
+  const rows = (closed: string[]): [string, RowState][] =>
+    ["a1", "a2", "a3"].map((id) => [id, closed.includes(id) ? "answered" : "open"]);
+  const ghosts = () => host.querySelectorAll(".inbox-ghost");
+  pages = { g_alpha: page(rows([]), "g_alpha") };
+  await render(list, { g_alpha: { state: "fresh", pending: 3, revision: "r1" } });
+
+  pages = { g_alpha: page(rows(["a1"]), "g_alpha") };
+  await render(list, { g_alpha: { state: "fresh", pending: 2, revision: "r2" } });
+  // The next card comes to the top; the answered one is only a shadow that cannot be used.
+  expect(cards()).toEqual(["a2", "a3"]);
+  expect(under()).toEqual(["a3"]);
+  expect(ghosts()).toHaveLength(1);
+  expect(ghosts()[0].getAttribute("aria-hidden")).toBe("true");
+  expect((ghosts()[0] as HTMLElement).inert).toBe(true);
+  expect(ghosts()[0].textContent).toContain("Question a1");
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 400)));
+  expect(ghosts()).toHaveLength(0);
+
+  const matchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    ...matchMedia(query),
+    matches: query.includes("reduced-motion"),
+  })) as typeof window.matchMedia;
+  try {
+    pages = { g_alpha: page(rows(["a1", "a2"]), "g_alpha") };
+    await render(list, { g_alpha: { state: "fresh", pending: 1, revision: "r3" } });
+    expect(cards()).toEqual(["a3"]);
+    expect(ghosts()).toHaveLength(0);
+  } finally {
+    window.matchMedia = matchMedia;
+  }
 });
 
 it("opens a pasted picture from any Group's card in the list's own viewer", async () => {

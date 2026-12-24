@@ -370,23 +370,7 @@ fn conditional_stop_preserves_a_different_session() {
 }
 
 #[test]
-fn restarts_a_naturally_exited_session_without_reap() {
-    let _guard = test_guard();
-    let temp = tempfile::tempdir().expect("tempdir");
-    start(spec(&temp, "g_restart_exited", "peer1", "exit 0")).expect("first");
-    for _ in 0..100 {
-        if !status("g_restart_exited", "peer1").expect("status").running {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(!status("g_restart_exited", "peer1").expect("status").running);
-    start(spec(&temp, "g_restart_exited", "peer1", "sleep 30")).expect("restart");
-    stop("g_restart_exited", "peer1").expect("cleanup");
-}
-
-#[test]
-fn write_rejects_a_naturally_exited_session_before_reap() {
+fn naturally_exited_session_rejects_writes_and_restarts_without_reap() {
     let _guard = test_guard();
     let temp = tempfile::tempdir().expect("tempdir");
     let group_id = "g_write_exited";
@@ -399,11 +383,13 @@ fn write_rejects_a_naturally_exited_session_before_reap() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
+    assert!(!status(group_id, actor_id).expect("status").running);
     assert!(matches!(
         write(group_id, actor_id, b"must-not-be-reported-as-delivered"),
         Err(RuntimeError::NotFound(group, actor))
             if group == group_id && actor == actor_id
     ));
+    start(spec(&temp, group_id, actor_id, "sleep 30")).expect("restart");
     stop(group_id, actor_id).expect("cleanup");
 }
 
@@ -431,4 +417,108 @@ fn submit_delay_stops_promptly_when_cancelled() {
     assert!(!worker.join().expect("join"));
     assert!(started.elapsed() < Duration::from_millis(500));
     stop("g_cancel_submit", "peer1").expect("cleanup");
+}
+
+#[test]
+fn codex_viewer_checks_the_current_root_before_the_first_automatic_write() {
+    use super::{
+        PtyHandoff, PtyHandoffReason, release_startup_input, start_held_codex_viewer,
+        submit_sequence_for_session_with_evidence_interruptible,
+    };
+    let _guard = test_guard();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let group = "g_held_codex";
+    let actor = "member";
+    let start_viewer = || {
+        let mut launch = spec(&temp, group, actor, "sleep 30");
+        launch.runner = cccc_contracts::RunnerKind::Pty;
+        start_held_codex_viewer(
+            launch,
+            crate::transcript_archive::HistoryConfig {
+                path: temp.path().join("viewer.pty"),
+                max_bytes: 1024 * 1024,
+                hot_bytes: 1024,
+                persist: false,
+            },
+        )
+        .expect("start held viewer")
+    };
+    let first = start_viewer();
+    assert!(first.launch.is_none() && first.startup_input_pending);
+    let output = lookup(group, actor)
+        .expect("session")
+        .lock()
+        .expect("lock")
+        .history_handle();
+    let offer = || {
+        submit_sequence_for_session_with_evidence_interruptible(
+            &first,
+            b"pending",
+            &[b"\r"],
+            Duration::ZERO,
+            Duration::ZERO,
+            &AtomicBool::new(false),
+        )
+    };
+    for frame in [
+        "?",
+        "state=idle",
+        "app=other:state=idle",
+        "app=codex:state=idle:id=child",
+        "app=codex:state=blocked:kind=auth",
+        "app=codex:state=working",
+    ] {
+        output
+            .push(format!("\x1b]7501;{frame}\x07").as_bytes())
+            .expect("startup report");
+        assert!(
+            matches!(
+                offer(),
+                PtyHandoff::NotWritten(PtyHandoffReason::StartupInputPending)
+            ),
+            "{frame}"
+        );
+    }
+    let ready = b"\x1b]7501;state=idle:app=codex\x1b\\";
+    output.push(ready).expect("ready");
+    assert!(!status(group, actor).expect("observe").startup_input_pending);
+    output.push(b"\x1b]7501;state=clear\x07").expect("clear");
+    assert!(matches!(
+        offer(),
+        PtyHandoff::NotWritten(PtyHandoffReason::StartupInputPending)
+    ));
+    output.push(ready).expect("ready again");
+    assert!(matches!(offer(), PtyHandoff::Accepted));
+    output
+        .push(b"\x1b]7501;state=error:app=codex\x07")
+        .expect("later report");
+    assert!(
+        !status(group, actor)
+            .expect("already released")
+            .startup_input_pending
+    );
+    stop(group, actor).expect("stop released viewer");
+
+    let second = start_viewer();
+    assert!(!release_startup_input(group, actor, &first.started_at).expect("stale generation"));
+    assert!(
+        status(group, actor)
+            .expect("new hold")
+            .startup_input_pending
+    );
+    for _ in 0..2 {
+        assert!(release_startup_input(group, actor, &second.started_at).expect("release"));
+    }
+    assert!(
+        !status(group, actor)
+            .expect("released")
+            .startup_input_pending
+    );
+    stop(group, actor).expect("stop");
+    assert!(start_viewer().startup_input_pending);
+    assert!(
+        !stop(group, actor)
+            .expect("stop held viewer")
+            .startup_input_pending
+    );
 }

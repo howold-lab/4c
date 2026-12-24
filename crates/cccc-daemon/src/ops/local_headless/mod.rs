@@ -1,3 +1,4 @@
+mod acp_bridge;
 #[cfg(all(test, unix))]
 mod claude_resume_tests;
 mod confirmation_pause;
@@ -281,6 +282,8 @@ impl BatchSubmission {
 struct ActiveTurn {
     turn_id: String,
     event_id: Option<String>,
+    started_at: String,
+    accumulated_text: String,
 }
 
 /// Everything needed to re-open the viewer attachment (`claude attach` or

@@ -82,6 +82,12 @@ export function mergeStreamingActivity(
     file_paths: mergedFilePaths,
     query:
       normalizeActivityText(next?.query) || normalizeActivityText(previous?.query) || undefined,
+    plan_entries:
+      Array.isArray(next?.plan_entries) && next.plan_entries.length > 0
+        ? next.plan_entries
+        : Array.isArray(previous?.plan_entries) && previous.plan_entries.length > 0
+          ? previous.plan_entries
+          : undefined,
   };
 }
 

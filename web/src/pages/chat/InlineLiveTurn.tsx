@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Terminal, Wrench } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Circle, ListChecks, Terminal, Wrench } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ActorAvatar } from "../../components/ActorAvatar";
@@ -137,8 +137,10 @@ function ActorLiveTurnBlock({
 }) {
   const { t } = useTranslation("chat");
   const [toolsExpanded, setToolsExpanded] = useState(false);
+  const [thoughtExpanded, setThoughtExpanded] = useState(false);
   const elapsed = formatElapsedSeconds(turn.startedAtMs, nowMs);
   const completedCount = turn.completedTools.length;
+  const completedPlanCount = turn.planSteps.filter((step) => step.status === "completed").length;
 
   return (
     <div
@@ -187,6 +189,83 @@ function ActorLiveTurnBlock({
           </button>
         )}
       </div>
+
+      {/* Native ACP plan checklist (plan sessionUpdate) */}
+      {turn.planSteps.length > 0 && (
+        <div
+          className="ml-4 rounded-lg border border-[var(--color-border-secondary)]/70 bg-[var(--color-bg-secondary)]/45 px-3 py-2 text-xs"
+          data-inline-live-plan
+        >
+          <div className="mb-1.5 flex items-center gap-1.5 font-medium text-[var(--color-text-secondary)]">
+            <ListChecks className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
+            <span>
+              {t("inlineLive.planProgress", {
+                done: completedPlanCount,
+                total: turn.planSteps.length,
+                defaultValue: `执行计划 · ${completedPlanCount}/${turn.planSteps.length}`,
+              })}
+            </span>
+          </div>
+          <ul className="space-y-1">
+            {turn.planSteps.map((step, idx) => (
+              <li
+                key={`${idx}:${step.content}`}
+                className="flex items-start gap-2 leading-5"
+                data-inline-plan-status={step.status}
+              >
+                <span className="mt-1 flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                  {step.status === "completed" ? (
+                    <Check className="h-3 w-3 text-[var(--color-text-primary)]" strokeWidth={2.2} />
+                  ) : step.status === "in_progress" ? (
+                    <span className="inline-block h-2 w-2 rounded-full bg-[var(--color-text-primary)] animate-pulse" />
+                  ) : (
+                    <Circle className="h-2.5 w-2.5 text-[var(--color-text-tertiary)] opacity-60" />
+                  )}
+                </span>
+                <span
+                  className={classNames(
+                    "min-w-0 flex-1 break-words",
+                    step.status === "completed"
+                      ? "text-[var(--color-text-tertiary)] line-through decoration-[var(--color-border-primary)]"
+                      : step.status === "in_progress"
+                        ? "font-medium text-[var(--color-text-primary)] workbench-shimmer"
+                        : "text-[var(--color-text-secondary)]",
+                  )}
+                >
+                  {step.content}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Native ACP reasoning/thought stream (compact collapsible line by default) */}
+      {turn.thoughtText && (
+        <div className="ml-4" data-inline-live-thought>
+          <button
+            type="button"
+            onClick={() => setThoughtExpanded((prev) => !prev)}
+            className="inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--glass-bg-hover)] hover:text-[var(--color-text-secondary)]"
+          >
+            <span className="truncate">
+              {thoughtExpanded
+                ? t("inlineLive.thoughtHide", { defaultValue: "收起思考过程" })
+                : turn.thoughtText.replace(/\s+/g, " ").slice(0, 72)}
+            </span>
+            {thoughtExpanded ? (
+              <ChevronDown className="h-3 w-3 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3 w-3 shrink-0" />
+            )}
+          </button>
+          {thoughtExpanded && (
+            <div className="mt-1 ml-1 border-l border-[var(--color-border-secondary)] pl-3 text-xs leading-5 whitespace-pre-wrap text-[var(--color-text-secondary)]">
+              {turn.thoughtText}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Flat unbubbled commentary / streaming narrative */}
       {turn.narrativeBlocks.map((block) => (

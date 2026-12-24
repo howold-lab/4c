@@ -194,6 +194,12 @@ export type ConnectGroupMessageRef = MessageRef & {
   token?: string;
 };
 
+export type StreamingPlanEntry = {
+  content: string;
+  status: "pending" | "in_progress" | "completed" | string;
+  priority?: string;
+};
+
 export type StreamingActivity = {
   id: string;
   kind: "queued" | "thinking" | "plan" | "search" | "command" | "patch" | "tool" | "reply" | string;
@@ -208,6 +214,7 @@ export type StreamingActivity = {
   cwd?: string;
   file_paths?: string[];
   query?: string;
+  plan_entries?: StreamingPlanEntry[];
 };
 
 export type HeadlessPreviewBlock = {
@@ -471,6 +478,7 @@ export type Actor = {
   runner_effective?: string;
   runtime?: string;
   runtime_mode?: RuntimeMode;
+  acp_plugin_id?: string;
   effective_runtime_mode?: RuntimeMode;
   effective_runtime?: string;
   runtime_state_source?: "terminal" | "managed_session" | string;
@@ -1689,6 +1697,7 @@ export const SUPPORTED_RUNTIMES = [
   "pi",
   "qoder",
   "vibe",
+  "acp_plugin",
   "web_model",
   "chatgpt_dots",
   "grok_web_model",
@@ -1741,6 +1750,10 @@ export const RUNTIME_INFO: Record<string, { label: string; desc: string }> = {
   pi: { label: "Pi", desc: "" },
   qoder: { label: "Qoder CLI", desc: "" },
   vibe: { label: "Mistral Vibe", desc: "" },
+  acp_plugin: {
+    label: "ACP Plugin",
+    desc: "External ACP CLI from ~/.cccc/acp-plugins/*.yaml (auto MCP & direct stream)",
+  },
   web_model: {
     label: "ChatGPT Web Model",
     desc: "ChatGPT browser delivery + remote MCP connector",
@@ -1793,6 +1806,7 @@ export function supportsAcpMode(runtime?: string | null): boolean {
     "droid",
     "qoder",
     "vibe",
+    "acp_plugin",
   ].includes(runtime || "");
 }
 

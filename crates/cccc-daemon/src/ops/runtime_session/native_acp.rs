@@ -138,6 +138,7 @@ pub(crate) fn retire_all(home: &HomeLayout, group: &str, actor: &str) -> std::io
         ActorRuntime::Droid,
         ActorRuntime::Qoder,
         ActorRuntime::Vibe,
+        ActorRuntime::AcpPlugin,
     ] {
         match std::fs::remove_file(receipt_path(home, group, actor, runtime)?) {
             Ok(()) => {}

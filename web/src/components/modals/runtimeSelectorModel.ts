@@ -33,7 +33,10 @@ export function runtimeSelectorItems({
       const acp = detectsModesSeparately(runtime)
         ? runtimeDetectionKey(runtime, info, status, "acp")
         : null;
-      const missing = key === "missing" && (acp === null || acp === "missing");
+      const missing =
+        runtime === "acp_plugin"
+          ? false
+          : key === "missing" && (acp === null || acp === "missing");
       const description =
         acp !== null
           ? `TUI: ${detectionLabel(key)} · ACP: ${detectionLabel(acp)}`

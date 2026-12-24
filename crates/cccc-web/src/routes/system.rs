@@ -17,6 +17,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/ready", get(ready))
         .route("/api/v1/host-status", get(host_status))
         .route("/api/v1/runtimes", get(runtimes))
+        .route("/api/v1/acp-plugins", get(acp_plugins))
         .route("/api/v1/runtimes/{runtime}/models", get(runtime_models))
         .route(
             "/api/v1/observability",
@@ -127,6 +128,19 @@ async fn runtimes() -> ApiResult {
         )
     })?;
     Ok(success(result))
+}
+
+async fn acp_plugins(State(state): State<AppState>) -> ApiResult {
+    let home = state.home.clone();
+    let plugins = tokio::task::spawn_blocking(move || cccc_core::acp_plugins::list_plugins(&home))
+        .await
+        .map_err(|_| {
+            ApiError::unavailable(
+                "acp_plugins_failed",
+                "Could not scan local ACP plugins",
+            )
+        })?;
+    Ok(success(json!({ "plugins": plugins })))
 }
 
 #[derive(serde::Deserialize)]

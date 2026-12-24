@@ -165,6 +165,7 @@ export async function addActor(
   envPrivate?: Record<string, string>,
   options?: {
     runtimeMode?: "default" | "acp";
+    acpPluginId?: string;
     profileId?: string;
     profileScope?: ProfileScope;
     profileOwner?: string;
@@ -184,6 +185,7 @@ export async function addActor(
         role,
         runtime,
         ...(options?.runtimeMode ? { runtime_mode: options.runtimeMode } : {}),
+        ...(options?.acpPluginId ? { acp_plugin_id: options.acpPluginId } : {}),
         command,
         env: {},
         env_private: envPrivate && Object.keys(envPrivate).length ? envPrivate : undefined,

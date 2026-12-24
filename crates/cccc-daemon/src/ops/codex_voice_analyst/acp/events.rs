@@ -106,6 +106,16 @@ pub(super) fn handle_notification<'a>(
                     publish_agent_delta(update, events, generation, session_id, active.as_ref());
                 }
             }
+            "agent_thought_chunk" => {
+                if active.as_ref().is_some_and(|turn| turn.admitted) {
+                    publish_thought_delta(update, events, generation, session_id, active.as_ref());
+                }
+            }
+            "plan" => {
+                if active.as_ref().is_some_and(|turn| turn.admitted) {
+                    publish_plan_update(update, events, generation, session_id, active.as_ref());
+                }
+            }
             "tool_call" | "tool_call_update"
                 if active.as_ref().is_some_and(|turn| turn.admitted) =>
             {
@@ -270,6 +280,91 @@ fn publish_agent_delta(
             }),
         );
     }
+}
+
+fn publish_thought_delta(
+    update: &Value,
+    events: &broadcast::Sender<AnalystEvent>,
+    generation: &str,
+    session_id: &str,
+    active: Option<&ActiveTurn>,
+) {
+    let Some(turn) = active else { return };
+    let text = update
+        .get("content")
+        .and_then(|content| content.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !text.is_empty() {
+        publish(
+            events,
+            generation,
+            json!({
+                "method":"cccc/agentThought/delta",
+                "params":{
+                    "threadId":session_id,
+                    "turnId":turn.turn_id,
+                    "delta":text,
+                }
+            }),
+        );
+    }
+}
+
+const MAX_PLAN_ENTRIES: usize = 24;
+const MAX_PLAN_ENTRY_CHARS: usize = 240;
+
+fn publish_plan_update(
+    update: &Value,
+    events: &broadcast::Sender<AnalystEvent>,
+    generation: &str,
+    session_id: &str,
+    active: Option<&ActiveTurn>,
+) {
+    let Some(turn) = active else { return };
+    let Some(raw_entries) = update.get("entries").and_then(Value::as_array) else {
+        return;
+    };
+    let entries: Vec<Value> = raw_entries
+        .iter()
+        .take(MAX_PLAN_ENTRIES)
+        .filter_map(|item| {
+            let content = item.get("content").and_then(Value::as_str)?.trim();
+            if content.is_empty() {
+                return None;
+            }
+            let content: String = content.chars().take(MAX_PLAN_ENTRY_CHARS).collect();
+            let status = match item.get("status").and_then(Value::as_str) {
+                Some("completed") => "completed",
+                Some("in_progress") => "in_progress",
+                _ => "pending",
+            };
+            let priority = item
+                .get("priority")
+                .and_then(Value::as_str)
+                .filter(|v| matches!(*v, "high" | "medium" | "low"));
+            let mut obj = json!({"content": content, "status": status});
+            if let Some(p) = priority {
+                obj["priority"] = json!(p);
+            }
+            Some(obj)
+        })
+        .collect();
+    if entries.is_empty() {
+        return;
+    }
+    publish(
+        events,
+        generation,
+        json!({
+            "method":"cccc/planUpdated",
+            "params":{
+                "threadId":session_id,
+                "turnId":turn.turn_id,
+                "entries":entries,
+            }
+        }),
+    );
 }
 
 fn settle_from_update(

@@ -342,6 +342,7 @@ pub fn default_command_for(runtime: ActorRuntime, mode: RuntimeMode) -> Vec<Stri
         ActorRuntime::Vibe if mode == RuntimeMode::Acp => "vibe-acp",
         ActorRuntime::Vibe => "vibe --auto-approve",
         ActorRuntime::Cursor
+        | ActorRuntime::AcpPlugin
         | ActorRuntime::WebModel
         | ActorRuntime::ChatgptDots
         | ActorRuntime::GrokWebModel
@@ -502,6 +503,7 @@ const fn display_name(runtime: ActorRuntime) -> &'static str {
         ActorRuntime::Pi => "Pi",
         ActorRuntime::Qoder => "Qoder CLI",
         ActorRuntime::Vibe => "Mistral Vibe",
+        ActorRuntime::AcpPlugin => "ACP Plugin",
         ActorRuntime::WebModel => "ChatGPT Web Model",
         ActorRuntime::ChatgptDots => "ChatGPT Dots",
         ActorRuntime::GrokWebModel => "Grok Bot Web Model",

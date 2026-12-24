@@ -134,6 +134,7 @@ pub(crate) fn name(runtime: ActorRuntime) -> &'static str {
         ActorRuntime::Droid => "droid",
         ActorRuntime::Qoder => "qoder",
         ActorRuntime::Vibe => "vibe",
+        ActorRuntime::AcpPlugin => "acp-plugin",
         _ => unreachable!("native ACP runtime was validated at launch"),
     }
 }
@@ -146,6 +147,19 @@ pub(crate) fn hermes_profile(command: &[String]) -> io::Result<Option<String>> {
 
 pub(super) fn options(runtime: ActorRuntime, command: &[String]) -> io::Result<Options> {
     runtime.require_active()?;
+    if runtime == ActorRuntime::AcpPlugin {
+        if command.is_empty() || command[0].trim().is_empty() {
+            return Err(invalid("Empty ACP plugin command"));
+        }
+        return Ok(Options {
+            command: command.to_vec(),
+            model: None,
+            mode: None,
+            effort: None,
+            unrestricted: false,
+            profile: None,
+        });
+    }
     let default = cccc_runtime::default_command_for(runtime, cccc_contracts::RuntimeMode::Acp);
     let command = if command.is_empty() {
         &default
@@ -420,7 +434,7 @@ pub(super) async fn initialize(
     runtime: ActorRuntime,
     cwd: &Path,
     resume: Option<&str>,
-    mcp: Value,
+    mcp: Option<Value>,
     options: &Options,
     change: Option<&super::super::runtime_session::decision::Change>,
 ) -> io::Result<(String, bool)> {
@@ -462,7 +476,12 @@ pub(super) async fn initialize(
     {
         verify_hermes_session(protocol, &capabilities, cwd, id, HANDSHAKE_TIMEOUT).await?;
     }
-    let mut params = json!({"cwd":cwd.to_string_lossy(),"mcpServers":if runtime == ActorRuntime::Copilot { vec![] } else { vec![mcp] }});
+    let mcp_servers = if runtime == ActorRuntime::Copilot {
+        vec![]
+    } else {
+        mcp.into_iter().collect::<Vec<_>>()
+    };
+    let mut params = json!({"cwd":cwd.to_string_lossy(),"mcpServers":mcp_servers});
     let method = if let Some(id) = resume {
         params["sessionId"] = json!(id);
         "session/load"

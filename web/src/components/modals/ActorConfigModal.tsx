@@ -40,6 +40,7 @@ import { CommandErrorBody } from "../CommandErrorBody";
 import { actorProfileIdentityKey } from "../../utils/actorProfiles";
 import { formatRuntimeCommand, runtimeCommandHint } from "./runtimeProfileControlsModel";
 import { commandChangesWithMode, initialRuntimeMode } from "../../utils/runtimeModes";
+import { fetchAcpPlugins, type AcpPluginSummary } from "../../services/api/acpPlugins";
 import { CapabilityPicker } from "../CapabilityPicker";
 import { ActorAvatarField } from "../ActorAvatarField";
 import { Button } from "../ui/button";
@@ -306,6 +307,7 @@ export interface CreateActorConfigProps extends ActorConfigBaseProps {
     defaultScopeKey?: string,
     environment?: ActorSecretSaveChanges,
     avatarBadge?: ActorAvatarBadge | null,
+    acpPluginId?: string,
   ) => Promise<boolean> | boolean;
   onSelectGroup?: (groupId: string) => void;
 }
@@ -440,6 +442,35 @@ function CreateActorConfigModal({
   const { modalRef } = useModalA11y(isOpen, onCancel);
   useChatObscuringView(isOpen);
   const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>(() => initialRuntimeMode(runtime));
+  const [acpPlugins, setAcpPlugins] = useState<AcpPluginSummary[]>([]);
+  const [acpPluginsLoading, setAcpPluginsLoading] = useState(false);
+  const [acpPluginId, setAcpPluginId] = useState("");
+  useEffect(() => {
+    if (!isOpen || runtime !== "acp_plugin") return;
+    let alive = true;
+    const abort = new AbortController();
+    setAcpPluginsLoading(true);
+    void fetchAcpPlugins(abort.signal)
+      .then((res) => {
+        if (!alive) return;
+        const list = res.ok && Array.isArray(res.result.plugins) ? res.result.plugins : [];
+        setAcpPlugins(list);
+        setAcpPluginId((prev) => {
+          if (prev && list.some((item) => item.id === prev)) return prev;
+          return list.find((item) => item.available)?.id ?? list[0]?.id ?? "";
+        });
+      })
+      .catch(() => {
+        if (alive) setAcpPlugins([]);
+      })
+      .finally(() => {
+        if (alive) setAcpPluginsLoading(false);
+      });
+    return () => {
+      alive = false;
+      abort.abort();
+    };
+  }, [isOpen, runtime]);
   const createDrafts = useRef<
     Partial<
       Record<
@@ -602,6 +633,10 @@ function CreateActorConfigModal({
       return;
     }
     try {
+      if (runtime === "acp_plugin" && !useProfile && !acpPluginId.trim()) {
+        onChangeError("请先在 ~/.cccc/acp-plugins/*.yaml 配置并选择一个 ACP 插件");
+        return;
+      }
       const resolvedRuntimeMode = supportsAcpMode(runtime) ? runtimeMode : "default";
       const ok = await Promise.resolve(
         runtime === "deepseek" && !useProfile
@@ -614,15 +649,24 @@ function CreateActorConfigModal({
                 avatarBadgeDraft,
               )
             : onCreate(avatarFile, "default", defaultScopeKey, deepSeekSaveChanges)
-          : avatarBadgeDraft
+          : runtime === "acp_plugin" && !useProfile
             ? onCreate(
                 avatarFile,
-                resolvedRuntimeMode,
+                "acp",
                 defaultScopeKey,
                 undefined,
-                avatarBadgeDraft,
+                avatarBadgeDraft ?? undefined,
+                acpPluginId.trim(),
               )
-            : onCreate(avatarFile, resolvedRuntimeMode, defaultScopeKey),
+            : avatarBadgeDraft
+              ? onCreate(
+                  avatarFile,
+                  resolvedRuntimeMode,
+                  defaultScopeKey,
+                  undefined,
+                  avatarBadgeDraft,
+                )
+              : onCreate(avatarFile, resolvedRuntimeMode, defaultScopeKey),
       );
       if (ok) {
         setAvatarFile(null);
@@ -945,18 +989,62 @@ function CreateActorConfigModal({
                                 }}
                               />
                             ) : null}
-                            {supportsAcpMode(runtime) && !isRetiredRuntime(runtime) && (
-                              <AcpRuntimeMode
-                                runtime={runtime}
-                                value={runtimeMode}
-                                onChange={(mode) => {
-                                  setRuntimeMode(mode);
-                                  if (useDefaultCommand && commandChangesWithMode(runtime)) {
-                                    onChangeCommand(runtimeCommandHint(runtime, mode));
-                                  }
-                                }}
-                                disabled={busy === "actor-add"}
-                              />
+                            {runtime === "acp_plugin" ? (
+                              <div className="mt-3 space-y-1.5" data-acp-plugin-picker>
+                                <label className="block text-xs font-medium text-[var(--color-text-muted)]">
+                                  ACP 插件（~/.cccc/acp-plugins/*.yaml）
+                                </label>
+                                {acpPluginsLoading ? (
+                                  <div className="text-xs text-[var(--color-text-tertiary)]">
+                                    正在扫描本地 ACP 插件…
+                                  </div>
+                                ) : acpPlugins.length === 0 ? (
+                                  <div className="rounded-xl border border-dashed border-[var(--color-border-secondary)] px-3 py-2 text-xs text-[var(--color-text-secondary)]">
+                                    未发现插件。在 <code>~/.cccc/acp-plugins/</code> 下放入 YAML 清单即可自动识别。
+                                  </div>
+                                ) : (
+                                  <>
+                                    <select
+                                      className="w-full rounded-xl border px-3 py-2 text-sm glass-input text-[var(--color-text-primary)]"
+                                      value={acpPluginId}
+                                      disabled={busy === "actor-add"}
+                                      onChange={(event) => setAcpPluginId(event.target.value)}
+                                    >
+                                      {acpPlugins.map((plugin) => (
+                                        <option key={plugin.id} value={plugin.id}>
+                                          {plugin.title} ({plugin.id}) · MCP:{plugin.mcp_inject}
+                                          {plugin.available ? "" : " [未检测到命令]"}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {(() => {
+                                      const selected = acpPlugins.find((p) => p.id === acpPluginId);
+                                      if (!selected) return null;
+                                      return (
+                                        <div className="text-xs text-[var(--color-text-tertiary)]">
+                                          {selected.description ? `${selected.description} · ` : ""}
+                                          命令：<code>{selected.command.join(" ")}</code>
+                                        </div>
+                                      );
+                                    })()}
+                                  </>
+                                )}
+                              </div>
+                            ) : (
+                              supportsAcpMode(runtime) &&
+                              !isRetiredRuntime(runtime) && (
+                                <AcpRuntimeMode
+                                  runtime={runtime}
+                                  value={runtimeMode}
+                                  onChange={(mode) => {
+                                    setRuntimeMode(mode);
+                                    if (useDefaultCommand && commandChangesWithMode(runtime)) {
+                                      onChangeCommand(runtimeCommandHint(runtime, mode));
+                                    }
+                                  }}
+                                  disabled={busy === "actor-add"}
+                                />
+                              )
                             )}
                           </div>
 

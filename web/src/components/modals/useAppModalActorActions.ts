@@ -999,6 +999,7 @@ export function useAppModalActorActions(args: {
     defaultScopeKey = "",
     environment?: ActorSecretSaveChanges,
     avatarBadge?: ActorAvatarBadge | null,
+    acpPluginId?: string,
   ): Promise<boolean> => {
     if (!selectedGroupId) return false;
     const creationGroupId = selectedGroupId;
@@ -1065,6 +1066,9 @@ export function useAppModalActorActions(args: {
               capabilityAutoload,
               defaultScopeKey,
               ...(supportsAcpMode(newActorRuntime) ? { runtimeMode } : {}),
+              ...(newActorRuntime === "acp_plugin" && acpPluginId
+                ? { acpPluginId: acpPluginId.trim() }
+                : {}),
               ...(!avatarFile && avatarBadge ? { avatarBadge } : {}),
             },
       );

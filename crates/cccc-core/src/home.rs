@@ -106,6 +106,10 @@ impl HomeLayout {
         self.root.join("daemon")
     }
     #[must_use]
+    pub fn acp_plugins_dir(&self) -> PathBuf {
+        self.root.join("acp-plugins")
+    }
+    #[must_use]
     pub fn groups_dir(&self) -> PathBuf {
         self.root.join("groups")
     }

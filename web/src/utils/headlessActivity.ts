@@ -31,5 +31,18 @@ export function parseHeadlessActivity(ev: HeadlessStreamEvent): StreamingActivit
       ? data.file_paths.map((item) => String(item || "").trim()).filter(Boolean)
       : undefined,
     query: typeof data.query === "string" ? data.query.trim() : undefined,
+    plan_entries: Array.isArray(data.plan_entries)
+      ? data.plan_entries
+          .map((item) => {
+            if (!item || typeof item !== "object") return null;
+            const rec = item as Record<string, unknown>;
+            const content = typeof rec.content === "string" ? rec.content.trim() : "";
+            if (!content) return null;
+            const status = typeof rec.status === "string" ? rec.status.trim() : "pending";
+            const priority = typeof rec.priority === "string" ? rec.priority.trim() : undefined;
+            return { content, status, ...(priority ? { priority } : {}) };
+          })
+          .filter((item): item is { content: string; status: string; priority?: string } => Boolean(item))
+      : undefined,
   };
 }

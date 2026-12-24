@@ -318,4 +318,72 @@ describe("inlineLiveTurnModel", () => {
     expect(stopped.activeCount).toBe(0);
     expect(stopped.activeActorIds.size).toBe(0);
   });
+
+  it("extracts native ACP plan checklist steps and thinking stream cleanly", () => {
+    const actor = makeActor({
+      id: "plugin-1",
+      title: "ACP Demo",
+      runtime: "acp_plugin",
+      running: true,
+      effective_working_state: "working",
+    });
+    const card: LiveWorkCard = {
+      actorId: "plugin-1",
+      actorLabel: "ACP Demo",
+      runtime: "acp_plugin",
+      phase: "streaming",
+      streamPhase: "thinking",
+      text: "先读取文件再总结",
+      transcriptBlocks: [
+        {
+          id: "t1",
+          streamId: "g:turn-1:thinking",
+          streamPhase: "thinking",
+          text: "先读取文件再总结",
+          updatedAt: "2026-12-24T11:20:01Z",
+          completed: false,
+          transient: true,
+        },
+      ],
+      activities: [
+        {
+          id: "turn-1:plan",
+          kind: "plan",
+          status: "updated",
+          summary: "Plan (1/3): 分析需求",
+          ts: "2026-12-24T11:20:02Z",
+          plan_entries: [
+            { content: "读取代码", status: "completed" },
+            { content: "分析需求", status: "in_progress" },
+            { content: "生成结论", status: "pending" },
+          ],
+        },
+      ],
+      updatedAt: "2026-12-24T11:20:02Z",
+      streamId: "g:turn-1",
+      pendingEventId: "u-plan",
+    };
+
+    const model = buildInlineLiveTurnModel({
+      actors: [actor],
+      liveWorkCards: [card],
+      messages: [
+        {
+          id: "u-plan",
+          kind: "chat.message",
+          by: "user",
+          ts: "2026-12-24T11:20:00Z",
+          data: { text: "帮我分析" },
+        },
+      ],
+    });
+    expect(model.activeCount).toBe(1);
+    expect(model.turns[0].thoughtText).toBe("先读取文件再总结");
+    expect(model.turns[0].planSteps).toEqual([
+      { content: "读取代码", status: "completed" },
+      { content: "分析需求", status: "in_progress" },
+      { content: "生成结论", status: "pending" },
+    ]);
+    expect(model.turns[0].statusLine).toBe("分析需求");
+  });
 });

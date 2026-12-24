@@ -43,6 +43,11 @@ export type InlineStatusKey =
   | "ptyAuth"
   | "ptyQuestion";
 
+export type InlinePlanStep = {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+};
+
 export type InlineLiveActorTurn = {
   actorId: string;
   actorLabel: string;
@@ -50,6 +55,8 @@ export type InlineLiveActorTurn = {
   mode: "structured" | "pty";
   phase: "thinking" | "working" | "queued" | "waiting" | "error";
   startedAtMs: number | null;
+  thoughtText: string;
+  planSteps: InlinePlanStep[];
   narrativeBlocks: Array<{ id: string; text: string; live: boolean; streamPhase: string }>;
   completedTools: InlineToolStep[];
   activeTool: InlineToolStep | null;
@@ -432,6 +439,8 @@ export function buildInlineLiveTurnModel(args: {
       const renderGroups = buildHeadlessPreviewRenderGroups(entries);
 
       const narrativeBlocks: InlineLiveActorTurn["narrativeBlocks"] = [];
+      const thoughtParts: string[] = [];
+      let planSteps: InlinePlanStep[] = [];
       const completedTools: InlineToolStep[] = [];
       let activeTool: InlineToolStep | null = null;
       let latestActiveToolTsMs: number | null = null;
@@ -447,6 +456,10 @@ export function buildInlineLiveTurnModel(args: {
           if (!text) continue;
           if (isInternalMcpHousekeepingText(text)) continue;
           const phaseNorm = String(group.entry.streamPhase || "").toLowerCase();
+          if (phaseNorm === "thinking" || phaseNorm === "reasoning") {
+            thoughtParts.push(text);
+            continue;
+          }
           // Skip exact duplicate of finalized ledger message, or post-reply final_answer chatter.
           if (finalizedReply) {
             if (oneLine(text) === finalizedReply.text) continue;
@@ -461,6 +474,18 @@ export function buildInlineLiveTurnModel(args: {
         } else {
           for (const entry of group.entries) {
             const act = entry.activity;
+            if (act.kind === "plan" && Array.isArray(act.plan_entries) && act.plan_entries.length > 0) {
+              planSteps = act.plan_entries.map((item) => ({
+                content: oneLine(item.content),
+                status:
+                  item.status === "completed"
+                    ? "completed"
+                    : item.status === "in_progress"
+                      ? "in_progress"
+                      : "pending",
+              }));
+              continue;
+            }
             if (isInternalCcccReplyTool(act)) continue;
             const actTsMs = parseTsMs(act.ts || group.ts);
             const step: InlineToolStep = {
@@ -496,11 +521,19 @@ export function buildInlineLiveTurnModel(args: {
         }
       }
 
+      const thoughtText = thoughtParts.join("\n").trim();
+      const activePlanStep = planSteps.find((step) => step.status === "in_progress");
       const streamPhase = String(card?.streamPhase || "").toLowerCase();
       const phase: InlineLiveActorTurn["phase"] =
-        card?.phase === "pending" && narrativeBlocks.length === 0 && !activeTool
+        card?.phase === "pending" &&
+        narrativeBlocks.length === 0 &&
+        !activeTool &&
+        !thoughtText &&
+        planSteps.length === 0
           ? "queued"
-          : streamPhase === "thinking" || streamPhase === "reasoning"
+          : (streamPhase === "thinking" ||
+                streamPhase === "reasoning" ||
+                (Boolean(thoughtText) && narrativeBlocks.length === 0 && !activeTool))
             ? "thinking"
             : "working";
 
@@ -514,9 +547,13 @@ export function buildInlineLiveTurnModel(args: {
         phase === "queued" ? "queued" : phase === "thinking" ? "thinking" : "working";
       const statusLine = activeTool
         ? activeTool.summary
-        : narrativeBlocks.length > 0
-          ? truncateText(narrativeBlocks[narrativeBlocks.length - 1].text, 64)
-          : "";
+        : activePlanStep
+          ? truncateText(activePlanStep.content, 64)
+          : narrativeBlocks.length > 0
+            ? truncateText(narrativeBlocks[narrativeBlocks.length - 1].text, 64)
+            : thoughtText
+              ? truncateText(thoughtText, 64)
+              : "";
 
       turns.push({
         actorId,
@@ -525,6 +562,8 @@ export function buildInlineLiveTurnModel(args: {
         mode: "structured",
         phase,
         startedAtMs,
+        thoughtText,
+        planSteps,
         narrativeBlocks,
         completedTools,
         activeTool,
@@ -577,6 +616,8 @@ export function buildInlineLiveTurnModel(args: {
       mode: "pty",
       phase: ptyPhase,
       startedAtMs: parseTsMs(actor.effective_working_updated_at) ?? lastUser.tsMs,
+      thoughtText: "",
+      planSteps: [],
       narrativeBlocks: [],
       completedTools: [],
       activeTool: null,
@@ -610,6 +651,8 @@ export function buildInlineLiveTurnModel(args: {
         mode: managed ? "structured" : "pty",
         phase: "thinking",
         startedAtMs: lastUser.tsMs,
+        thoughtText: "",
+        planSteps: [],
         narrativeBlocks: [],
         completedTools: [],
         activeTool: null,

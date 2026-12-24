@@ -201,6 +201,13 @@ pub fn add(group: &mut GroupDoc, mut actor: Actor) -> io::Result<Actor> {
         .runtime_mode
         .validate(actor.runtime)
         .map_err(io::Error::other)?;
+    if actor.runtime == cccc_contracts::ActorRuntime::AcpPlugin {
+        actor.runtime_mode = cccc_contracts::RuntimeMode::Acp;
+        actor.acp_plugin_id = actor.acp_plugin_id.trim().to_owned();
+        crate::acp_plugins::validate_plugin_id(&actor.acp_plugin_id)?;
+    } else {
+        actor.acp_plugin_id.clear();
+    }
     actor.normalize_runtime_constraints();
     if find(group, &actor.id).is_some() {
         return Err(io::Error::other(format!(
@@ -293,6 +300,13 @@ pub fn update(
         .runtime_mode
         .validate(actor.runtime)
         .map_err(io::Error::other)?;
+    if actor.runtime == cccc_contracts::ActorRuntime::AcpPlugin {
+        actor.runtime_mode = cccc_contracts::RuntimeMode::Acp;
+        actor.acp_plugin_id = actor.acp_plugin_id.trim().to_owned();
+        crate::acp_plugins::validate_plugin_id(&actor.acp_plugin_id)?;
+    } else {
+        actor.acp_plugin_id.clear();
+    }
     actor.normalize_runtime_constraints();
     group.actors[index] = actor.clone();
     actor.role = effective_role(group, actor_id);

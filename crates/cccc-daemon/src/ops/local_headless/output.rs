@@ -43,9 +43,35 @@ fn project_structured_event(session: &Session, message: &Value) {
     let kind = match message["method"].as_str().unwrap_or_default() {
         "turn/started" => "headless.turn.started",
         "item/agentMessage/delta" => {
+            if let Some(delta) = params["delta"].as_str()
+                && let Ok(mut active) = session.active_turn.lock()
+                && let Some(turn) = active.as_mut()
+            {
+                super::acp_bridge::append_text(&mut turn.accumulated_text, delta);
+            }
             data.insert("delta".into(), params["delta"].clone());
             "headless.message.delta"
         }
+        "cccc/agentThought/delta" => {
+            let delta = crate::ops::codex_voice_analyst::sanitize_multiline_diagnostic(
+                params["delta"].as_str().unwrap_or_default(),
+                &session.journal_private,
+            );
+            if delta.is_empty() {
+                return;
+            }
+            data.insert("stream_id".into(), json!(format!("{stream_id}:thinking")));
+            data.insert("phase".into(), json!("thinking"));
+            data.insert("delta".into(), json!(delta));
+            "headless.message.delta"
+        }
+        "cccc/planUpdated" => match plan_activity(session, params, turn_id) {
+            Some(activity) => {
+                data.extend(activity);
+                "headless.activity.updated"
+            }
+            None => return,
+        },
         "cccc/approvalRequired" => {
             data.insert("summary".into(), json!("Permission confirmation required"));
             data.insert("kind".into(), json!("approval"));
@@ -110,6 +136,70 @@ fn tool_activity(
         activity.insert(field.into(), json!(detail));
     }
     Some((kind, activity))
+}
+
+fn plan_activity(
+    session: &Session,
+    params: &Value,
+    turn_id: &str,
+) -> Option<Map<String, Value>> {
+    let raw_entries = params["entries"].as_array()?;
+    let mut entries = Vec::new();
+    let mut completed = 0usize;
+    let mut active_label = None;
+    for entry in raw_entries.iter().take(24) {
+        let raw_content = entry["content"].as_str().unwrap_or_default().trim();
+        if raw_content.is_empty() {
+            continue;
+        }
+        let content: String = crate::ops::codex_voice_analyst::sanitize_diagnostic(
+            raw_content,
+            &session.journal_private,
+        )
+        .chars()
+        .take(240)
+        .collect();
+        let status = match entry["status"].as_str() {
+            Some("completed") => {
+                completed += 1;
+                "completed"
+            }
+            Some("in_progress") => {
+                if active_label.is_none() {
+                    active_label = Some(content.clone());
+                }
+                "in_progress"
+            }
+            _ => "pending",
+        };
+        let mut obj = json!({ "content": content, "status": status });
+        if let Some(priority) = entry["priority"].as_str() {
+            obj["priority"] = json!(priority);
+        }
+        entries.push(obj);
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    let total = entries.len();
+    let summary = match active_label {
+        Some(label) => format!("Plan ({completed}/{total}): {label}"),
+        None => format!("Plan ({completed}/{total})"),
+    };
+    Some(Map::from_iter([
+        ("activity_id".into(), json!(format!("{turn_id}:plan"))),
+        ("kind".into(), json!("plan")),
+        (
+            "status".into(),
+            json!(if completed == total {
+                "completed"
+            } else {
+                "updated"
+            }),
+        ),
+        ("summary".into(), json!(summary)),
+        ("plan_entries".into(), Value::Array(entries)),
+    ]))
 }
 
 /// Fields the launch overwrites: CCCC's location and identity, and its CLI.
@@ -384,6 +474,8 @@ fn observe_started_turn(
             *active_turn = Some(ActiveTurn {
                 turn_id: turn_id.to_owned(),
                 event_id: source.map(str::to_owned),
+                started_at: cccc_contracts::utc_now(),
+                accumulated_text: String::new(),
             });
             StartedTurnDisposition::Adopted
         }
@@ -403,7 +495,11 @@ fn complete_turn(session: &Session, message: &Value) {
         return;
     };
     let source = current.event_id.clone();
+    let started_at = current.started_at.clone();
+    let accumulated_text = current.accumulated_text.clone();
     active_turn.take();
+    drop(active_turn);
+    let completed_ok = matches!(settled.outcome, TurnSettle::Completed);
     // A completed turn is not automatically a successful turn. Providers report
     // failure out of band (ACP stopReason, a model API error surfaced as an
     // errored assistant message), and reporting "idle" for a rejected turn hid
@@ -421,7 +517,7 @@ fn complete_turn(session: &Session, message: &Value) {
             json!(format!("{}:{turn_id}", session.managed.generation())),
         ),
     ]);
-    if let Some(source) = source {
+    if let Some(ref source) = source {
         data.insert("event_id".into(), json!(source));
     }
     if session.managed.structured_only() {
@@ -458,6 +554,21 @@ fn complete_turn(session: &Session, message: &Value) {
     // Structured providers and non-success outcomes close this stream once.
     if session.managed.structured_only() || kind != "headless.turn.completed" {
         emit(session, kind, data);
+    }
+    // Auto-bridge structured ACP final text to group chat when the member did
+    // not explicitly call `cccc_message_reply` / `cccc_message_send` via MCP.
+    if session.managed.structured_only() && completed_ok {
+        super::acp_bridge::maybe_publish_reply(
+            &session.home,
+            &session.group_id,
+            &session.actor_id,
+            session.managed.runtime(),
+            session.managed.generation(),
+            &turn_id,
+            source.as_deref(),
+            &started_at,
+            &accumulated_text,
+        );
     }
 }
 

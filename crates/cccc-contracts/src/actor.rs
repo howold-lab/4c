@@ -86,6 +86,7 @@ pub enum ActorRuntime {
     Pi,
     Qoder,
     Vibe,
+    AcpPlugin,
     WebModel,
     ChatgptDots,
     GrokWebModel,
@@ -131,6 +132,7 @@ impl ActorRuntime {
             Self::Pi => "pi",
             Self::Qoder => "qoder",
             Self::Vibe => "vibe",
+            Self::AcpPlugin => "acp_plugin",
             Self::WebModel => "web_model",
             Self::ChatgptDots => "chatgpt_dots",
             Self::GrokWebModel => "grok_web_model",
@@ -155,12 +157,14 @@ impl ActorRuntime {
                 | Self::Droid
                 | Self::Qoder
                 | Self::Vibe
+                | Self::AcpPlugin
         )
     }
 
     #[must_use]
     pub const fn is_headless_acp(self, mode: RuntimeMode) -> bool {
-        self.supports_acp_mode() && matches!(mode, RuntimeMode::Acp)
+        matches!(self, Self::AcpPlugin)
+            || (self.supports_acp_mode() && matches!(mode, RuntimeMode::Acp))
     }
 
     #[must_use]
@@ -206,9 +210,12 @@ impl ActorRuntime {
     #[must_use]
     pub const fn runner(self) -> RunnerKind {
         match self {
-            Self::Deepseek | Self::Pi | Self::WebModel | Self::ChatgptDots | Self::GrokWebModel => {
-                RunnerKind::Headless
-            }
+            Self::Deepseek
+            | Self::Pi
+            | Self::AcpPlugin
+            | Self::WebModel
+            | Self::ChatgptDots
+            | Self::GrokWebModel => RunnerKind::Headless,
             _ => RunnerKind::Pty,
         }
     }
@@ -303,6 +310,9 @@ pub struct Actor {
     pub runtime: ActorRuntime,
     #[serde(default, skip_serializing_if = "RuntimeMode::is_default")]
     pub runtime_mode: RuntimeMode,
+    /// Declarative ACP plugin manifest id (`~/.cccc/acp-plugins/<id>.yaml`) when `runtime == acp_plugin`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub acp_plugin_id: String,
     #[serde(default)]
     pub runtime_state_source: RuntimeStateSource,
     /// User-owned native receiver; CCCC must never launch or stop its runtime.
@@ -370,6 +380,7 @@ impl Actor {
             runner: RunnerKind::default(),
             runtime: ActorRuntime::default(),
             runtime_mode: RuntimeMode::default(),
+            acp_plugin_id: String::new(),
             runtime_state_source: RuntimeStateSource::default(),
             external_session_id: String::new(),
             background_session: false,

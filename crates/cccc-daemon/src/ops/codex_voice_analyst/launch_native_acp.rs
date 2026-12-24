@@ -7,14 +7,54 @@ impl AnalystSession {
         home: &HomeLayout,
         binding: WorkspaceBinding,
         runtime: ActorRuntime,
-        command: Vec<String>,
+        mut command: Vec<String>,
         mut env: BTreeMap<String, String>,
         resume: Option<String>,
         purpose: SessionPurpose,
         actor: Option<ManagedActorLaunch<'_>>,
         viewer: bool,
     ) -> io::Result<Self> {
-        let options = native_acp::options(runtime, &command)?;
+        let mut inject_mcp = true;
+        let mut plugin_allow_once = false;
+        if runtime == ActorRuntime::AcpPlugin {
+            let (group_id, actor_id) = actor.as_ref().map(|a| a.ids).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "ACP plugin launch requires an actor context",
+                )
+            })?;
+            let store = cccc_core::GroupStore::new(home.clone())
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            let group = store
+                .load(group_id)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            let member = group
+                .actors
+                .iter()
+                .find(|a| a.id == actor_id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Actor not found"))?;
+            let spec = cccc_core::acp_plugins::load_plugin(home, &member.acp_plugin_id)?;
+            if command.is_empty() {
+                command = spec.command;
+            }
+            for (k, v) in spec.env {
+                env.entry(k).or_insert(v);
+            }
+            let non_internal_count = group
+                .actors
+                .iter()
+                .filter(|a| a.internal_kind.is_none())
+                .count();
+            inject_mcp = cccc_core::acp_plugins::should_inject_mcp(spec.mcp_inject, non_internal_count);
+            plugin_allow_once = matches!(
+                spec.permission_policy,
+                cccc_core::acp_plugins::AcpPluginPermissionPolicy::AllowOnce
+            );
+        }
+        let mut options = native_acp::options(runtime, &command)?;
+        if plugin_allow_once {
+            options.unrestricted = true;
+        }
         let mut launch_command = options.command.clone();
         cccc_runtime::inherit_acp_login_environment(runtime, &mut env);
         let admission = nonempty_environment_values(&env);
@@ -87,12 +127,16 @@ impl AnalystSession {
         let cccc = super::super::codex_mcp::configure_actor_cli(home, &mut env)?;
         #[cfg(test)]
         let cccc = cccc.or_else(|| env.remove("ACP_FIXTURE_CLI").map(PathBuf::from));
-        let cccc = cccc.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "CCCC executable is unavailable for ACP MCP binding",
-            )
-        })?;
+        let cccc = if inject_mcp {
+            Some(cccc.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "CCCC executable is unavailable for ACP MCP binding",
+                )
+            })?)
+        } else {
+            cccc
+        };
         // Use the same selected program for ancillary calls and the ACP spawn.
         // This also resolves Windows shims before handing them to Command.
         if let Some(executable) = preferred.or_else(|| {
@@ -101,33 +145,42 @@ impl AnalystSession {
                 &launch_command[0],
                 &env,
                 &binding.root,
-                Some(&cccc),
+                cccc.as_deref(),
             )
         }) {
             launch_command[0] = executable.to_string_lossy().into_owned();
         }
         let (group, actor_id, profile) =
             actor.map_or(("", "user", Some("full")), |(g, a)| (g, a, None));
-        let mut mcp = acp_mcp_server(
-            home,
-            &cccc,
-            group,
-            actor_id,
-            task_tool_profile(purpose, profile),
-        );
         let generation = uuid::Uuid::new_v4().simple().to_string();
-        add_mcp_session_identity(&mut mcp, &env, purpose, &generation);
-        let gateway_editor = (runtime == ActorRuntime::Hermes && viewer).then(|| {
-            // Hermes hashes the descriptor its ACP adapter serializes. Its
-            // schema includes a null `_meta` at both levels when absent.
-            mcp["_meta"] = Value::Null;
-            if let Some(values) = mcp["env"].as_array_mut() {
-                for entry in values {
-                    entry["_meta"] = Value::Null;
+        let mut mcp = if inject_mcp {
+            let cccc_path = cccc.as_ref().expect("cccc path verified when inject_mcp");
+            let mut server = acp_mcp_server(
+                home,
+                cccc_path,
+                group,
+                actor_id,
+                task_tool_profile(purpose, profile),
+            );
+            add_mcp_session_identity(&mut server, &env, purpose, &generation);
+            Some(server)
+        } else {
+            None
+        };
+        let gateway_editor = (runtime == ActorRuntime::Hermes && viewer)
+            .then(|| {
+                let server = mcp.as_mut()?;
+                // Hermes hashes the descriptor its ACP adapter serializes. Its
+                // schema includes a null `_meta` at both levels when absent.
+                server["_meta"] = Value::Null;
+                if let Some(values) = server["env"].as_array_mut() {
+                    for entry in values {
+                        entry["_meta"] = Value::Null;
+                    }
                 }
-            }
-            serde_json::json!({"mcp_servers":[mcp.clone()]})
-        });
+                Some(serde_json::json!({"mcp_servers":[server.clone()]}))
+            })
+            .flatten();
         if runtime == ActorRuntime::Qoder && purpose == SessionPurpose::VoiceSecretary {
             // Per-session task tools are the only MCP servers for this worker.
             launch_command.push("--strict-mcp-config".into());
@@ -160,17 +213,19 @@ impl AnalystSession {
             }
             // Process-local stdio MCP injection: the official ACP session
             // mcpServers surface currently accepts remote servers only.
-            let env = mcp["env"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| {
-                    Some((entry["name"].as_str()?.to_owned(), entry["value"].clone()))
-                })
-                .collect::<serde_json::Map<String, Value>>();
-            // This configuration contains only the CCCC-scoped transport
-            // identity, no provider credentials and no global config writes.
-            launch_command.extend(super::super::runtime_mcp::copilot_mcp_args(&cccc, env));
+            if let (Some(server), Some(cccc_path)) = (mcp.as_ref(), cccc.as_ref()) {
+                let env = server["env"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| {
+                        Some((entry["name"].as_str()?.to_owned(), entry["value"].clone()))
+                    })
+                    .collect::<serde_json::Map<String, Value>>();
+                // This configuration contains only the CCCC-scoped transport
+                // identity, no provider credentials and no global config writes.
+                launch_command.extend(super::super::runtime_mcp::copilot_mcp_args(cccc_path, env));
+            }
         }
         let gateway_private_values = gateway_editor
             .as_ref()

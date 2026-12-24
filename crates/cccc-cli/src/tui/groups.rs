@@ -411,6 +411,7 @@ fn runtime_label(runtime: &str) -> String {
         ActorRuntime::Pi => "Pi",
         ActorRuntime::Qoder => "Qoder CLI",
         ActorRuntime::Vibe => "Mistral Vibe",
+        ActorRuntime::AcpPlugin => "ACP Plugin",
         ActorRuntime::WebModel => "ChatGPT Web",
         ActorRuntime::ChatgptDots => "ChatGPT Dots",
         ActorRuntime::GrokWebModel => "Grok Web",

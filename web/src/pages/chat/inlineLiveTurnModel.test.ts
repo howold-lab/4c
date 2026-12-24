@@ -248,6 +248,8 @@ describe("inlineLiveTurnModel", () => {
     });
     expect(settledModel.activeCount).toBe(0);
     expect(settledModel.turns).toHaveLength(0);
+    expect(settledModel.settledActorIds.has("antigravity-1")).toBe(true);
+    expect(settledModel.activeActorIds.size).toBe(0);
   });
 
   it("shows 0ms optimistic thinking state right after user sends a message before daemon reports working", () => {
@@ -276,6 +278,7 @@ describe("inlineLiveTurnModel", () => {
       nowMs: sentAt + 1000,
     });
     expect(immediate.activeCount).toBe(1);
+    expect(immediate.activeActorIds.has("antigravity-1")).toBe(true);
     expect(immediate.turns[0].phase).toBe("thinking");
     expect(immediate.turns[0].statusKey).toBe("thinking");
 

@@ -65,6 +65,8 @@ export type InlineLiveTurnModel = {
   delegations: InlineDelegationRow[];
   activeCount: number;
   headline: string;
+  activeActorIds: ReadonlySet<string>;
+  settledActorIds: ReadonlySet<string>;
 };
 
 function parseTsMs(value: string | undefined | null): number | null {
@@ -376,6 +378,7 @@ export function buildInlineLiveTurnModel(args: {
   const lastUser = findLastUserMessage(messages);
   const finalizedReplies = getFinalizedUserRepliesAfter(messages, lastUser, actorById);
   const turns: InlineLiveActorTurn[] = [];
+  const settledActorIds = new Set<string>();
 
   for (const actor of actors) {
     const actorId = String(actor?.id || "").trim();
@@ -480,7 +483,10 @@ export function buildInlineLiveTurnModel(args: {
           latestActiveToolTsMs !== null &&
           finalizedReply.tsMs !== null &&
           latestActiveToolTsMs > finalizedReply.tsMs + 500;
-        if (!hasNewToolAfterReply) continue;
+        if (!hasNewToolAfterReply) {
+          settledActorIds.add(actorId);
+          continue;
+        }
       }
 
       const streamPhase = String(card?.streamPhase || "").toLowerCase();
@@ -532,7 +538,10 @@ export function buildInlineLiveTurnModel(args: {
         terminalReport?.state === "working" ||
         terminalReport?.state === "blocked");
     if (!ptyBusy) continue;
-    if (finalizedReply && workingState !== "working") continue;
+    if (finalizedReply && workingState !== "working") {
+      settledActorIds.add(actorId);
+      continue;
+    }
 
     const ptyPhase: InlineLiveActorTurn["phase"] =
       workingState === "error"
@@ -618,12 +627,15 @@ export function buildInlineLiveTurnModel(args: {
 
   const lead = turns[0];
   const headline = lead ? (lead.statusLine ? `${lead.actorLabel} · ${lead.statusLine}` : lead.actorLabel) : "";
+  const activeActorIds = new Set(turns.map((turn) => turn.actorId));
 
   return {
     turns,
     delegations,
     activeCount: turns.length,
     headline,
+    activeActorIds,
+    settledActorIds,
   };
 }
 

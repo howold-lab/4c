@@ -2139,6 +2139,7 @@ export function ChatTab({
                               groupId={selectedGroupId}
                               runtimeActors={runtimeActors}
                               liveWorkCards={liveWorkCards}
+                              liveTurnSync={inlineLiveModel}
                               isDark={isDark}
                               isSmallScreen={isSmallScreen}
                               readOnly={readOnly}

@@ -207,6 +207,7 @@ function RuntimeDockActorButtonView({
   hidden = false,
   motionVisible = true,
   showName = false,
+  liveSyncState = null,
   onToneChange,
   onHiddenAttention,
 }: {
@@ -224,6 +225,8 @@ function RuntimeDockActorButtonView({
   motionVisible?: boolean;
   /** In the "+N" list the name sits beside the tile. */
   showName?: boolean;
+  /** Keeps the dock avatar ring strictly synchronized with the inline live turn lifecycle. */
+  liveSyncState?: "active" | "settled" | null;
   onToneChange?: (actorId: string, tone: RuntimeRingTone | null) => void;
   onHiddenAttention?: (actorId: string) => void;
 }) {
@@ -248,12 +251,20 @@ function RuntimeDockActorButtonView({
       className="pointer-events-none absolute bottom-0 left-0 z-20"
     />
   ) : null;
-  const ringTone = getRuntimeRingTone(item, isRunning, workingState, startupWaiting);
+  const baseRingTone = getRuntimeRingTone(item, isRunning, workingState, startupWaiting);
+  const ringTone: RuntimeRingTone =
+    liveSyncState === "settled" && baseRingTone === "active"
+      ? "idle"
+      : liveSyncState === "active" && isRunning && baseRingTone === "idle"
+        ? "active"
+        : baseRingTone;
   // The existing active tone also covers queued tasks. A moving ring must
   // describe work actually in progress, not merely a pending item.
   const working =
     ringTone === "active" &&
-    (workingState === "working" || item.liveWorkCard?.phase === "streaming");
+    (liveSyncState === "active" ||
+      workingState === "working" ||
+      item.liveWorkCard?.phase === "streaming");
   const moving = working && !hidden && motionVisible;
   const delay = useLcdRingDelay(moving);
   const { attentionFlash, flourish } = useLcdTileTransitions({
@@ -306,6 +317,11 @@ function RuntimeDockActorButtonView({
       return t(nativeStatusKey.includes(":") ? nativeStatusKey : `actors:${nativeStatusKey}`);
     }
     if (terminalReport) return t(`actors:${terminalProgramStatusLabelKey(terminalReport)}`);
+    if (liveSyncState === "settled") {
+      return getRuntimeStatusLabel(isRunning, "idle", (key, options) =>
+        t(key === "error" ? "common:error" : `actors:${key}`, options),
+      );
+    }
     if (item.liveWorkCard && !useRuntimeStatus) {
       return getLiveWorkBadgeLabel(item.liveWorkCard, (key, options) => t(`chat:${key}`, options));
     }
@@ -572,6 +588,7 @@ const RuntimeDockActorButton = memo(
     previous.hidden === next.hidden &&
     previous.motionVisible === next.motionVisible &&
     previous.showName === next.showName &&
+    previous.liveSyncState === next.liveSyncState &&
     previous.onToneChange === next.onToneChange &&
     previous.onHiddenAttention === next.onHiddenAttention,
 );
@@ -593,6 +610,24 @@ export interface RuntimeDockProps {
   placement?: "dock" | "row";
   /** False while the caller has hidden the entire dock. */
   motionVisible?: boolean;
+  /** Synchronizes avatar ring start/stop with the chat timeline's live turn model. */
+  liveTurnSync?: {
+    activeActorIds: ReadonlySet<string>;
+    settledActorIds: ReadonlySet<string>;
+  };
+}
+
+function resolveLiveSyncState(
+  actorId: string,
+  liveTurnSync?: {
+    activeActorIds: ReadonlySet<string>;
+    settledActorIds: ReadonlySet<string>;
+  },
+): "active" | "settled" | null {
+  if (!liveTurnSync) return null;
+  if (liveTurnSync.settledActorIds.has(actorId)) return "settled";
+  if (liveTurnSync.activeActorIds.has(actorId)) return "active";
+  return null;
 }
 
 export function RuntimeDock({
@@ -609,6 +644,7 @@ export function RuntimeDock({
   terminal,
   placement = "dock",
   motionVisible = true,
+  liveTurnSync,
 }: RuntimeDockProps) {
   const { t } = useTranslation("chat");
   const storeRuntimeEvents = useGroupStore(
@@ -648,6 +684,7 @@ export function RuntimeDock({
         readOnly={readOnly}
         motionVisible={motionVisible}
         actorStatusProvisional={actorStatusProvisional}
+        liveTurnSync={liveTurnSync}
         onAddAgent={onAddAgent}
         onOpenRuntimeActor={onOpenRuntimeActor}
         terminalKey={trailingKeys}
@@ -716,6 +753,7 @@ export function RuntimeDock({
                     isSmallScreen={isSmallScreen}
                     actorStatusProvisional={actorStatusProvisional}
                     motionVisible={motionVisible}
+                    liveSyncState={resolveLiveSyncState(item.actorId, liveTurnSync)}
                     onOpenInspector={onOpenRuntimeActor}
                   />
                 ))}
@@ -792,6 +830,7 @@ function RuntimeDockMemberRow({
   readOnly,
   actorStatusProvisional,
   motionVisible,
+  liveTurnSync,
   onAddAgent,
   onOpenRuntimeActor,
   terminalKey,
@@ -802,6 +841,10 @@ function RuntimeDockMemberRow({
   readOnly?: boolean;
   actorStatusProvisional: boolean;
   motionVisible: boolean;
+  liveTurnSync?: {
+    activeActorIds: ReadonlySet<string>;
+    settledActorIds: ReadonlySet<string>;
+  };
   onAddAgent?: () => void;
   onOpenRuntimeActor: (actorId: string) => void;
   terminalKey?: ReactNode;
@@ -992,6 +1035,7 @@ function RuntimeDockMemberRow({
             isSmallScreen={false}
             actorStatusProvisional={actorStatusProvisional}
             motionVisible={motionVisible}
+            liveSyncState={resolveLiveSyncState(item.actorId, liveTurnSync)}
             onOpenInspector={onOpenRuntimeActor}
             onToneChange={reportTone}
             onHiddenAttention={reportHiddenAttention}
@@ -1056,6 +1100,7 @@ function RuntimeDockMemberRow({
                   isSmallScreen={false}
                   actorStatusProvisional={actorStatusProvisional}
                   motionVisible={motionVisible}
+                  liveSyncState={resolveLiveSyncState(item.actorId, liveTurnSync)}
                   onOpenInspector={(actorId) => {
                     setMoreOpen(false);
                     onOpenRuntimeActor(actorId);

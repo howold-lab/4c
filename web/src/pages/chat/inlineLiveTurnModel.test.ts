@@ -298,5 +298,24 @@ describe("inlineLiveTurnModel", () => {
       nowMs: sentAt + 61_000,
     });
     expect(expired.activeCount).toBe(0);
+
+    // Explicitly stopped by user -> immediately clears optimistic thinking without waiting 60s
+    const stopped = buildInlineLiveTurnModel({
+      actors: [idleActor],
+      liveWorkCards: [],
+      messages: [
+        {
+          id: "u-now",
+          kind: "chat.message",
+          by: "user",
+          ts: "2026-12-24T08:55:00Z",
+          data: { text: "测试一下", to: ["@foreman"] },
+        },
+      ],
+      nowMs: sentAt + 2_000,
+      stoppedUserMessageId: "u-now",
+    });
+    expect(stopped.activeCount).toBe(0);
+    expect(stopped.activeActorIds.size).toBe(0);
   });
 });

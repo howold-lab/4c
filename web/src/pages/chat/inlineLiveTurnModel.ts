@@ -358,11 +358,14 @@ export function buildInlineLiveTurnModel(args: {
   liveWorkCards: LiveWorkCard[];
   messages: LedgerEvent[];
   nowMs?: number;
+  /** Latest user message ID explicitly stopped by the user; suppresses optimistic thinking lock. */
+  stoppedUserMessageId?: string | null;
 }): InlineLiveTurnModel {
   const actors = Array.isArray(args.actors) ? args.actors : [];
   const cards = Array.isArray(args.liveWorkCards) ? args.liveWorkCards : [];
   const messages = Array.isArray(args.messages) ? args.messages : [];
   const nowMs = typeof args.nowMs === "number" && Number.isFinite(args.nowMs) ? args.nowMs : Date.now();
+  const stoppedUserMessageId = String(args.stoppedUserMessageId || "").trim();
 
   const actorById = new Map<string, Actor>();
   for (const actor of actors) {
@@ -376,6 +379,10 @@ export function buildInlineLiveTurnModel(args: {
   }
 
   const lastUser = findLastUserMessage(messages);
+  const userStoppedCurrentTurn =
+    Boolean(stoppedUserMessageId) &&
+    Boolean(lastUser.id) &&
+    stoppedUserMessageId === lastUser.id;
   const finalizedReplies = getFinalizedUserRepliesAfter(messages, lastUser, actorById);
   const turns: InlineLiveActorTurn[] = [];
   const settledActorIds = new Set<string>();
@@ -585,6 +592,7 @@ export function buildInlineLiveTurnModel(args: {
   // publishing `effective_working_state="working"`, so the chat area never sits blank.
   if (
     turns.length === 0 &&
+    !userStoppedCurrentTurn &&
     lastUser.index >= 0 &&
     lastUser.tsMs !== null &&
     finalizedReplies.size === 0 &&

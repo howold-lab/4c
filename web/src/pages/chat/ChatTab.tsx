@@ -626,14 +626,28 @@ export function ChatTab({
     bucket: liveWorkBucket,
   });
   const [liveTurnRecheckTick, setLiveTurnRecheckTick] = useState(0);
+  const [stoppedUserMessageId, setStoppedUserMessageId] = useState<string | null>(null);
+  const latestUserMessageId = useMemo(() => {
+    for (let i = chatMessages.length - 1; i >= 0; i -= 1) {
+      const ev = chatMessages[i];
+      if (String(ev.kind || "") === "chat.message" && String(ev.by || "") === "user") {
+        return String(ev.id || "").trim();
+      }
+    }
+    return "";
+  }, [chatMessages]);
+  useEffect(() => {
+    setStoppedUserMessageId(null);
+  }, [selectedGroupId, latestUserMessageId]);
   const inlineLiveModel = useMemo(() => {
     void liveTurnRecheckTick;
     return buildInlineLiveTurnModel({
       actors,
       liveWorkCards,
       messages: chatMessages,
+      stoppedUserMessageId,
     });
-  }, [actors, liveWorkCards, chatMessages, liveTurnRecheckTick]);
+  }, [actors, liveWorkCards, chatMessages, liveTurnRecheckTick, stoppedUserMessageId]);
   useEffect(() => {
     if (inlineLiveModel.activeCount <= 0) return;
     const timer = window.setTimeout(() => setLiveTurnRecheckTick((n) => n + 1), 62_000);
@@ -656,6 +670,8 @@ export function ChatTab({
         const res = await cancelHeadlessTurn(selectedGroupId, actorId);
         if (!res.ok) {
           useUIStore.getState().showError(res.message || t("stopActiveTurnFailed", { defaultValue: "停止执行失败" }));
+        } else if (latestUserMessageId) {
+          setStoppedUserMessageId(latestUserMessageId);
         }
       } catch (err) {
         useUIStore.getState().showError(
@@ -672,12 +688,15 @@ export function ChatTab({
         });
       }
     },
-    [selectedGroupId, t],
+    [selectedGroupId, latestUserMessageId, t],
   );
   const handleStopActiveTurn = useCallback(() => {
+    if (latestUserMessageId) {
+      setStoppedUserMessageId(latestUserMessageId);
+    }
     if (cancellableActorIds.length === 0) return;
     void Promise.all(cancellableActorIds.map((actorId) => handleStopActor(actorId)));
-  }, [cancellableActorIds, handleStopActor]);
+  }, [cancellableActorIds, handleStopActor, latestUserMessageId]);
 
   // A request for the side-by-side viewer, which is now a resource tab (see below).
   const panelPresentationRequest =

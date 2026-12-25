@@ -1676,38 +1676,42 @@ export type PresentationWorkspaceListing = {
   items: PresentationWorkspaceItem[];
 };
 
-// Runtime configuration
+// Runtime configuration (focused core runtimes; niche/legacy CLIs retired in favor of `acp_plugin`)
 export const SUPPORTED_RUNTIMES = [
-  "claude",
-  "cline",
-  "codex",
-  "deepseek",
-  "copilot",
-  "devin",
-  "kiro",
-  "kilo",
   "antigravity",
-  "droid",
-  "amp",
-  "auggie",
-  "grok",
-  "hermes",
-  "kimi",
+  "claude",
+  "codex",
   "opencode",
-  "pi",
-  "qoder",
-  "vibe",
+  "kimi",
   "acp_plugin",
-  "web_model",
-  "chatgpt_dots",
-  "grok_web_model",
   "custom",
 ] as const;
 
-export type SupportedRuntime = (typeof SUPPORTED_RUNTIMES)[number];
+/** Runtimes CCCC no longer launches in selectors; saved members and settings keep the value for read-only display. */
+export const RETIRED_RUNTIMES = [
+  "cursor",
+  "amp",
+  "auggie",
+  "cline",
+  "copilot",
+  "deepseek",
+  "devin",
+  "droid",
+  "grok",
+  "hermes",
+  "kilo",
+  "kiro",
+  "pi",
+  "qoder",
+  "vibe",
+  "web_model",
+  "chatgpt_dots",
+  "grok_web_model",
+] as const;
 
-/** Runtimes CCCC no longer launches; saved members and settings keep the value for display. */
-export const RETIRED_RUNTIMES = ["cursor"] as const;
+export type SupportedRuntime =
+  | (typeof SUPPORTED_RUNTIMES)[number]
+  | (typeof RETIRED_RUNTIMES)[number];
 
 export function isRetiredRuntime(runtime: string | null | undefined): boolean {
   return (RETIRED_RUNTIMES as readonly string[]).includes(runtime || "");

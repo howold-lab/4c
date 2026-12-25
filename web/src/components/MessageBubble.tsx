@@ -109,6 +109,8 @@ export interface MessageBubbleProps {
   /** The message before this one is from the same sender. */
   sameSender?: boolean;
   resolvedReplyQuoteText?: string;
+  /** Suppresses the redundant inline reply quote box when replying directly to the immediately preceding message. */
+  suppressAdjacentReplyQuote?: boolean;
   /** Absent where this Group's composer is not on screen: no Reply action, no composer fallback. */
   onReply?: () => void;
   /** Absent where the recipient list cannot open: the footer shows its status as text. */
@@ -146,6 +148,7 @@ export const MessageBubble = memo(
     collapseHeader,
     sameSender,
     resolvedReplyQuoteText,
+    suppressAdjacentReplyQuote,
     onReply,
     onShowRecipients,
     onCopyLink,
@@ -544,7 +547,24 @@ export const MessageBubble = memo(
         (msgData?.sg && (msgData.sg.wire_group || ev.group_id || groupId) === sharedNames.wire));
     const displayNameMap = fromCurrentShare ? sharedNames.names : localNames;
     const sharedAllLabel = fromCurrentShare ? t("sharedChat.all") : "";
+    const nonInternalActorCount = useMemo(
+      () => actors.filter((actor) => actor && !actor.internal_kind).length,
+      [actors],
+    );
     const toLabel = useMemo(() => {
+      if (!hasDestination && !hasSource && !isRemoteSource && !isMail && !isGroupChat) {
+        if (
+          !isUserMessage &&
+          Array.isArray(recipients) &&
+          recipients.length === 1 &&
+          (recipients[0] === "user" || recipients[0] === "@user")
+        ) {
+          return "";
+        }
+        if (isUserMessage && nonInternalActorCount <= 1) {
+          return "";
+        }
+      }
       return buildToLabel({
         hasDestination,
         dstGroupId,
@@ -564,7 +584,12 @@ export const MessageBubble = memo(
       displayNameMap,
       groupLabelById,
       hasDestination,
+      hasSource,
       isGroupChat,
+      isMail,
+      isRemoteSource,
+      isUserMessage,
+      nonInternalActorCount,
       recipients,
       sharedAllLabel,
       userRecipientLabel,
@@ -888,8 +913,8 @@ export const MessageBubble = memo(
           }
           isUserMessage={isUserMessage}
           isDark={isDark}
-          quoteText={quoteText}
-          replyToEventId={replyToEventId}
+          quoteText={suppressAdjacentReplyQuote ? undefined : quoteText}
+          replyToEventId={suppressAdjacentReplyQuote ? "" : replyToEventId}
           presentationRefs={presentationRefs}
           voiceDocumentRefs={voiceDocumentRefs}
           taskRefs={taskRefs}
@@ -1076,6 +1101,8 @@ export const MessageBubble = memo(
       prevProps.isHighlighted === nextProps.isHighlighted &&
       prevProps.collapseHeader === nextProps.collapseHeader &&
       prevProps.sameSender === nextProps.sameSender &&
+      prevProps.resolvedReplyQuoteText === nextProps.resolvedReplyQuoteText &&
+      prevProps.suppressAdjacentReplyQuote === nextProps.suppressAdjacentReplyQuote &&
       prevProps.onViewContext === nextProps.onViewContext &&
       prevProps.onTogglePin === nextProps.onTogglePin &&
       prevProps.onRelay === nextProps.onRelay &&

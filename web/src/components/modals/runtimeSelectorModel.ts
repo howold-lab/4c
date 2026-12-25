@@ -45,10 +45,7 @@ export function runtimeSelectorItems({
             : undefined;
       return {
         value: runtime,
-        label:
-          runtime === "pi"
-            ? `${RUNTIME_INFO[runtime].label} (RPC)`
-            : RUNTIME_INFO[runtime]?.label || runtime,
+        label: RUNTIME_INFO[runtime]?.label || runtime,
         description,
         group: missing ? notDetectedGroup : undefined,
         disabled: !allowUndetected && missing,

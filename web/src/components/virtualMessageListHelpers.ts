@@ -192,6 +192,19 @@ export function getStableMessageKey(
   return eventId || index;
 }
 
+export function isAdjacentReply(
+  previous: LedgerEvent | undefined,
+  message: LedgerEvent | undefined,
+): boolean {
+  if (!previous?.id || !message?.data || typeof message.data !== "object") return false;
+  const prevId = String(previous.id).trim();
+  const replyTo =
+    typeof (message.data as { reply_to?: unknown }).reply_to === "string"
+      ? String((message.data as { reply_to?: string }).reply_to || "").trim()
+      : "";
+  return Boolean(prevId && replyTo && prevId === replyTo);
+}
+
 export function getReplyQuoteText(
   message: LedgerEvent | undefined,
   messageTextById: ReadonlyMap<string, string>,

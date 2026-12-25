@@ -6,7 +6,7 @@ export function RuntimeCategoryPicker({
   value,
   current,
   canSwitch,
-  choices = ["managed", "native", "web"],
+  choices = current === "web" ? ["managed", "native", "web"] : ["managed", "native"],
   disabled,
   disabledReasons,
   onChange,

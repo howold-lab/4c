@@ -2,7 +2,7 @@ import type { MutableRefObject } from "react";
 import type { ChatDisplayEvent } from "../../hooks/chat/chatInternalChatter";
 import type { Actor, AgentState, LedgerEvent } from "../../types";
 import { MessageBubble, type MessageBubbleProps } from "../MessageBubble";
-import { getReplyQuoteText, getStableMessageKey } from "../virtualMessageListHelpers";
+import { getReplyQuoteText, getStableMessageKey, isAdjacentReply } from "../virtualMessageListHelpers";
 import { InternalChatterCollapseBar, InternalChatterCollapsedRow } from "./InternalChatterRow";
 import { VirtualMessageRow } from "./VirtualMessageRow";
 import { getMessageRowGrouping } from "./grouping";
@@ -130,6 +130,7 @@ export function MessageRows({
               virtualRow={virtualRow}
               message={message}
               resolvedReplyQuoteText={getReplyQuoteText(message, messageTextById)}
+              suppressAdjacentReplyQuote={isAdjacentReply(previous, message)}
               collapseHeader={grouping.collapseHeader}
               compactSpacing={grouping.compactSpacing}
               sameSender={grouping.sameSender}
@@ -173,10 +174,8 @@ export function MessageRows({
             </div>
           );
         }
-        const grouping = getMessageRowGrouping(
-          index > 0 ? messages[index - 1] : undefined,
-          message,
-        );
+        const previous = index > 0 ? messages[index - 1] : undefined;
+        const grouping = getMessageRowGrouping(previous, message);
         return (
           <div
             key={String(getStableMessageKey(message, index))}
@@ -203,6 +202,7 @@ export function MessageRows({
               {...common}
               event={message}
               resolvedReplyQuoteText={getReplyQuoteText(message, messageTextById)}
+              suppressAdjacentReplyQuote={isAdjacentReply(previous, message)}
               agentState={agentStateById.get(String(message.by || "")) || null}
               webModelDeliveryStatus={deliveryStatus(message)}
               isHighlighted={

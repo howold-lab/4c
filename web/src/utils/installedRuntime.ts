@@ -24,9 +24,7 @@ export function installedRuntimeFor(
     SUPPORTED_RUNTIMES.find(
       (name) =>
         name !== "custom" &&
-        name !== "deepseek" &&
-        name !== "qoder" &&
-        name !== "vibe" &&
+        name !== "acp_plugin" &&
         !isWebModelRuntime(name) &&
         installed(name),
     ) ?? null

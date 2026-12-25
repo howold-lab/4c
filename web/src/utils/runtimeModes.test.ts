@@ -2,14 +2,14 @@ import { describe, expect, it } from "vitest";
 import { commandChangesWithMode, initialRuntimeMode } from "./runtimeModes";
 
 describe("runtimeModes", () => {
-  it.each(["antigravity", "copilot", "devin", "grok", "kimi", "auggie", "kiro", "hermes", "droid", "qoder", "vibe"])(
+  it.each(["antigravity", "kimi", "acp_plugin"])(
     "defaults active ACP-capable runtime %s to acp mode",
     (runtime) => {
       expect(initialRuntimeMode(runtime)).toBe("acp");
     },
   );
 
-  it.each(["claude", "codex", "gemini", "opencode", "pi", "custom", "cursor"])(
+  it.each(["claude", "codex", "opencode", "custom", "cursor", "copilot", "hermes", "pi", "web_model"])(
     "keeps non-ACP or retired runtime %s in default mode",
     (runtime) => {
       expect(initialRuntimeMode(runtime)).toBe("default");

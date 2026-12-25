@@ -399,28 +399,11 @@ pub fn inherit_acp_login_environment(
 pub fn detect_runtimes() -> Vec<RuntimeProbe> {
     let discovery_env = unicode_environment().collect::<BTreeMap<_, _>>();
     serde_json::from_value::<Vec<ActorRuntime>>(serde_json::json!([
-        "claude",
-        "cline",
-        "codex",
-        "deepseek",
-        "copilot",
-        "devin",
-        "kiro",
-        "kilo",
         "antigravity",
-        "droid",
-        "amp",
-        "auggie",
-        "grok",
-        "hermes",
-        "kimi",
+        "claude",
+        "codex",
         "opencode",
-        "pi",
-        "qoder",
-        "vibe",
-        "web_model",
-        "chatgpt_dots",
-        "grok_web_model",
+        "kimi",
         "custom"
     ]))
     .unwrap_or_default()
@@ -541,27 +524,18 @@ mod tests {
     #[test]
     fn runtime_discovery_returns_frontend_contract() {
         let runtimes = detect_runtimes();
+        let names: Vec<&str> = runtimes.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["antigravity", "claude", "codex", "opencode", "kimi", "custom"]
+        );
         let custom = runtimes
             .iter()
             .find(|runtime| runtime.name == "custom")
             .expect("custom runtime");
         assert_eq!(custom.display_name, "Custom");
         assert!(custom.available);
-        assert!(runtimes.iter().any(|runtime| runtime.name == "codex"));
-        let dots = runtimes
-            .iter()
-            .find(|runtime| runtime.name == "chatgpt_dots")
-            .expect("Dots runtime");
-        assert_eq!(dots.display_name, "ChatGPT Dots");
-        assert!(dots.available);
-        assert!(dots.recommended_command.is_empty());
         assert!(default_command(ActorRuntime::ChatgptDots).is_empty());
-        let cline = runtimes
-            .iter()
-            .find(|runtime| runtime.name == "cline")
-            .expect("cline runtime");
-        assert_eq!(cline.display_name, "Cline CLI");
-        assert_eq!(cline.recommended_command, "cline --tui --auto-approve true");
         assert_eq!(
             default_command(ActorRuntime::Cline),
             ["cline", "--tui", "--auto-approve", "true"]

@@ -127,6 +127,51 @@ export function isInternalMcpHousekeepingText(text: string): boolean {
   return false;
 }
 
+const LIVE_CCCC_TOOL_LABELS: Record<string, string> = {
+  actor: "查看成员",
+  actor_notes: "成员备注",
+  agent_state: "更新状态",
+  backlog: "更新待办池",
+  capability_search: "检索能力",
+  capability_use: "加载能力",
+  connect: "跨群连接",
+  context_get: "读取上下文",
+  coordination: "同步协调",
+  debug: "诊断状态",
+  file: "读取文件",
+  file_send: "发送附件",
+  group: "工作组信息",
+  help: "查阅协议",
+  message_deliver: "消息投递",
+  message_history: "历史消息",
+  presentation: "更新看板",
+  repo: "代码仓库",
+  runtime_list: "运行时检测",
+  task: "更新任务板",
+  terminal: "查看终端",
+  tracker: "状态追踪",
+};
+
+function humanizeLiveToolSummary(raw: string | undefined): string {
+  const cleaned = oneLine(raw);
+  if (!cleaned) return "Working";
+  const failedMatch = /^failed:\s*(.+)$/i.exec(cleaned);
+  let body = (failedMatch ? failedMatch[1] : cleaned).trim();
+  body = body.replace(/^run\s+/i, "").trim();
+  const ccccMatch = /^(?:mcp__?cccc__?)?cccc_([a-z0-9_]+)$/i.exec(body);
+  if (ccccMatch) {
+    const key = ccccMatch[1].toLowerCase();
+    const label = LIVE_CCCC_TOOL_LABELS[key] || key.replace(/_/g, " ");
+    return failedMatch ? `失败: ${label}` : label;
+  }
+  const genericMcp = /^mcp__?([a-z0-9_-]+)__([a-z0-9_-]+)$/i.exec(body);
+  if (genericMcp) {
+    const label = `${genericMcp[1]}:${genericMcp[2]}`;
+    return failedMatch ? `失败: ${label}` : label;
+  }
+  return cleaned;
+}
+
 function isInternalCcccReplyTool(activity: StreamingActivity): boolean {
   const raw = `${activity.tool_name || ""} ${activity.summary || ""}`.toLowerCase();
   return /cccc_message_(?:reply|send)|cccc_inbox_read|cccc_bootstrap/.test(raw);
@@ -523,7 +568,10 @@ export function buildInlineLiveTurnModel(args: {
             const step: InlineToolStep = {
               id: entry.id,
               kind: String(act.kind || "tool"),
-              summary: truncateText(act.summary || act.tool_name || "Working", 92),
+              summary: truncateText(
+                humanizeLiveToolSummary(act.summary || act.tool_name || "Working"),
+                92,
+              ),
               detail: formatActivityDetail(act),
               status: String(act.status || (entry.live ? "running" : "completed")).toLowerCase(),
             };

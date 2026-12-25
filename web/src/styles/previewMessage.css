@@ -144,6 +144,24 @@
   align-items: center;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  :root[data-ui-style="preview"] .preview-message-actions {
+    opacity: 0;
+    transition: opacity 140ms ease;
+  }
+
+  :root[data-ui-style="preview"]
+    :is(
+      .lcd-row:hover,
+      .lcd-row:focus-within,
+      .lcd-row:has([data-state="open"]),
+      .lcd-row:has([aria-expanded="true"])
+    )
+    .preview-message-actions {
+    opacity: 1;
+  }
+}
+
 :root[data-ui-style="preview"] .preview-message-status {
   min-width: 0;
   flex: 1 1 auto;

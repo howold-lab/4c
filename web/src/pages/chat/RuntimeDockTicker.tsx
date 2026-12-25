@@ -9,10 +9,36 @@ type RuntimeDockTickerProps = {
   groupId: string;
   entries: RuntimeDockTickerEntry[];
   suppressed?: boolean;
+  settledActorIds?: ReadonlySet<string>;
 };
 
-function RuntimeDockTickerView({ groupId, entries, suppressed = false }: RuntimeDockTickerProps) {
-  const visibleEntries = useRuntimeDockTickerEntries(groupId, entries, suppressed);
+function areStringSetsEqual(
+  left?: ReadonlySet<string>,
+  right?: ReadonlySet<string>,
+): boolean {
+  if (left === right) return true;
+  const leftSize = left?.size ?? 0;
+  const rightSize = right?.size ?? 0;
+  if (leftSize !== rightSize) return false;
+  if (!left || !right) return leftSize === 0 && rightSize === 0;
+  for (const id of left) {
+    if (!right.has(id)) return false;
+  }
+  return true;
+}
+
+function RuntimeDockTickerView({
+  groupId,
+  entries,
+  suppressed = false,
+  settledActorIds,
+}: RuntimeDockTickerProps) {
+  const visibleEntries = useRuntimeDockTickerEntries(
+    groupId,
+    entries,
+    suppressed,
+    settledActorIds,
+  );
 
   if (visibleEntries.length <= 0) return null;
   return (
@@ -61,5 +87,6 @@ export const RuntimeDockTicker = memo(
   (previous, next) =>
     previous.groupId === next.groupId &&
     previous.suppressed === next.suppressed &&
+    areStringSetsEqual(previous.settledActorIds, next.settledActorIds) &&
     areRuntimeDockTickerEntriesEqual(previous.entries, next.entries),
 );

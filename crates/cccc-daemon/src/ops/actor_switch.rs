@@ -32,6 +32,7 @@ pub(crate) use completion::{complete_stranded, refuse_pending};
 const MANAGED_PATCH_FIELDS: &[&str] = &[
     "runtime",
     "runtime_mode",
+    "acp_plugin_id",
     "command",
     "env",
     "submit",
@@ -487,6 +488,14 @@ fn plan_managed(
         .runtime_mode
         .validate(actor.runtime)
         .map_err(OpError::invalid)?;
+    if actor.runtime == cccc_contracts::ActorRuntime::AcpPlugin {
+        actor.runtime_mode = RuntimeMode::Acp;
+        actor.acp_plugin_id = actor.acp_plugin_id.trim().to_owned();
+        cccc_core::acp_plugins::validate_plugin_id(&actor.acp_plugin_id)
+            .map_err(OpError::invalid)?;
+    } else {
+        actor.acp_plugin_id.clear();
+    }
     actor.normalize_runtime_constraints();
     // Check the resolved target before giving up the old owner. A switch
     // without a start may save settings for the member's next launch.
@@ -1028,6 +1037,7 @@ fn clear_managed_configuration(actor: &mut Actor) {
     actor.env.clear();
     actor.submit = ActorSubmit::default();
     actor.runtime_mode = RuntimeMode::default();
+    actor.acp_plugin_id.clear();
     actor.profile_id.clear();
     actor.profile_scope = "global".into();
     actor.profile_owner.clear();

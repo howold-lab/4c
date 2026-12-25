@@ -43,7 +43,11 @@ export const WorkRhythmBar = memo(function WorkRhythmBar({
   const [expanded, setExpanded] = useState(false);
   const items = Array.isArray(activities)
     ? activities.filter(
-        (item) => item && !isInternalReplyTool(item) && cleanStep(item.summary || item.tool_name),
+        (item) =>
+          item &&
+          item.kind !== "plan" &&
+          !isInternalReplyTool(item) &&
+          cleanStep(item.summary || item.tool_name),
       )
     : [];
   if (items.length === 0) return null;

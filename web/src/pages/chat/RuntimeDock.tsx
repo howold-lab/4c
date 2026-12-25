@@ -656,10 +656,12 @@ export function RuntimeDock({
     () => buildRuntimeDockItems({ actors: runtimeActors, liveWorkCards }),
     [runtimeActors, liveWorkCards],
   );
-  const tickerEntries = useMemo(
-    () => buildRuntimeDockTickerEntries(items, effectiveRuntimeEvents),
-    [items, effectiveRuntimeEvents],
-  );
+  const settledActorIds = liveTurnSync?.settledActorIds;
+  const tickerEntries = useMemo(() => {
+    const raw = buildRuntimeDockTickerEntries(items, effectiveRuntimeEvents);
+    if (!settledActorIds || settledActorIds.size === 0) return raw;
+    return raw.filter((entry) => !settledActorIds.has(entry.actorId));
+  }, [items, effectiveRuntimeEvents, settledActorIds]);
   // The sidebar's bars colour members by the same live reply phases these rings use.
   usePublishLiveWorkPhases(groupId, items);
 
@@ -694,7 +696,12 @@ export function RuntimeDock({
     // keep the live ticker above it.
     return isSmallScreen ? (
       <div className="pointer-events-none flex w-full min-w-0 flex-col items-center">
-        <RuntimeDockTicker key={groupId} groupId={groupId} entries={tickerEntries} />
+        <RuntimeDockTicker
+          key={groupId}
+          groupId={groupId}
+          entries={tickerEntries}
+          settledActorIds={settledActorIds}
+        />
         {row}
       </div>
     ) : (
@@ -734,7 +741,12 @@ export function RuntimeDock({
             isSmallScreen ? "w-full min-w-0 flex-col items-center" : "",
           )}
         >
-          <RuntimeDockTicker key={groupId} groupId={groupId} entries={tickerEntries} />
+          <RuntimeDockTicker
+            key={groupId}
+            groupId={groupId}
+            entries={tickerEntries}
+            settledActorIds={settledActorIds}
+          />
           <div className="flex min-w-0 max-w-full items-end gap-2" data-dock-plate>
             <div
               className={classNames(

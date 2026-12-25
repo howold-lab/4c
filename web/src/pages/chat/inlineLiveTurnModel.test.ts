@@ -386,4 +386,131 @@ describe("inlineLiveTurnModel", () => {
     ]);
     expect(model.turns[0].statusLine).toBe("分析需求");
   });
+
+  it("folds pre-tool commentary into completed steps and marks idle finalized actors as settled", () => {
+    const actor: Actor = {
+      id: "agy-1",
+      title: "Antigravity",
+      runtime: "antigravity",
+      runner: "headless",
+      runner_effective: "headless",
+      runtime_mode: "acp",
+      running: true,
+      effective_working_state: "working",
+    };
+    const streamingCard: LiveWorkCard = {
+      actorId: "agy-1",
+      actorLabel: "Antigravity",
+      runtime: "antigravity",
+      phase: "streaming",
+      text: "",
+      transcriptBlocks: [
+        {
+          id: "b1",
+          streamId: "g:t1",
+          streamPhase: "",
+          text: "我先查一下日志。",
+          updatedAt: "2026-12-24T12:00:01Z",
+          completed: true,
+          transient: false,
+        },
+        {
+          id: "b2",
+          streamId: "g:t1",
+          streamPhase: "",
+          text: "查清楚了，根因是端口冲突。",
+          updatedAt: "2026-12-24T12:00:04Z",
+          completed: false,
+          transient: false,
+        },
+      ],
+      previewSessions: [
+        {
+          actorId: "agy-1",
+          pendingEventId: "u-final",
+          currentStreamId: "g:t1",
+          phase: "streaming",
+          streamPhase: "",
+          updatedAt: "2026-12-24T12:00:04Z",
+          latestText: "查清楚了，根因是端口冲突。",
+          transcriptBlocks: [
+            {
+              id: "b1",
+              streamId: "g:t1",
+              streamPhase: "",
+              text: "我先查一下日志。",
+              updatedAt: "2026-12-24T12:00:01Z",
+              completed: true,
+              transient: false,
+            },
+            {
+              id: "b2",
+              streamId: "g:t1",
+              streamPhase: "",
+              text: "查清楚了，根因是端口冲突。",
+              updatedAt: "2026-12-24T12:00:04Z",
+              completed: false,
+              transient: false,
+            },
+          ],
+          activities: [
+            {
+              id: "t1:tool1",
+              kind: "tool",
+              status: "completed",
+              summary: "Read server.log",
+              ts: "2026-12-24T12:00:02Z",
+            },
+          ],
+        },
+      ],
+      activities: [],
+      updatedAt: "2026-12-24T12:00:04Z",
+      streamId: "g:t1",
+      pendingEventId: "u-final",
+    };
+
+    const liveModel = buildInlineLiveTurnModel({
+      actors: [actor],
+      liveWorkCards: [streamingCard],
+      messages: [
+        {
+          id: "u-final",
+          kind: "chat.message",
+          by: "user",
+          ts: "2026-12-24T12:00:00Z",
+          data: { text: "帮我查" },
+        },
+      ],
+    });
+    expect(liveModel.turns[0].narrativeBlocks.map((b) => b.text)).toEqual([
+      "查清楚了，根因是端口冲突。",
+    ]);
+    expect(liveModel.turns[0].completedTools.map((s) => s.summary)).toContain("我先查一下日志。");
+
+    // Once the reply lands and actor transitions to idle, settledActorIds still records agy-1
+    // so RuntimeDockTicker evicts stale 6s hold entries immediately.
+    const idleModel = buildInlineLiveTurnModel({
+      actors: [{ ...actor, effective_working_state: "idle" }],
+      liveWorkCards: [{ ...streamingCard, phase: "completed" }],
+      messages: [
+        {
+          id: "u-final",
+          kind: "chat.message",
+          by: "user",
+          ts: "2026-12-24T12:00:00Z",
+          data: { text: "帮我查" },
+        },
+        {
+          id: "r-final",
+          kind: "chat.message",
+          by: "agy-1",
+          ts: "2026-12-24T12:00:05Z",
+          data: { text: "查清楚了，根因是端口冲突。", to: ["user"], reply_to: "u-final" },
+        },
+      ],
+    });
+    expect(idleModel.activeCount).toBe(0);
+    expect(idleModel.settledActorIds.has("agy-1")).toBe(true);
+  });
 });

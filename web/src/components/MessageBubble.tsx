@@ -799,42 +799,68 @@ export const MessageBubble = memo(
         ? state.chatByGroup[groupId]?.previewSessionsByActorId?.[senderActorId]
         : undefined,
     );
+    const fallbackActorActivities = useGroupStore((state) =>
+      senderActorId && groupId
+        ? state.chatByGroup[groupId]?.latestActorActivitiesByActorId?.[senderActorId]
+        : undefined,
+    );
     const rhythmActivities = useMemo(() => {
       if (isUserMessage || ev._streaming) return [];
       if (Array.isArray(msgData?.activities) && msgData.activities.length > 0) {
         return msgData.activities.filter(Boolean);
       }
-      if (!Array.isArray(actorPreviewSessions) || actorPreviewSessions.length === 0) {
-        return [];
-      }
       const replyId = String(replyToEventId || "").trim();
-      if (replyId) {
-        const exact = actorPreviewSessions.find(
-          (session) =>
-            String(session.pendingEventId || "").trim() === replyId &&
-            Array.isArray(session.activities) &&
-            session.activities.length > 0,
-        );
-        if (exact) return exact.activities;
-      }
-      const msgMs = Date.parse(String(ev.ts || ""));
-      if (!Number.isFinite(msgMs)) return [];
-      let best: { activities: (typeof actorPreviewSessions)[number]["activities"]; delta: number } | null =
-        null;
-      for (const session of actorPreviewSessions) {
-        if (!Array.isArray(session.activities) || session.activities.length === 0) continue;
-        const sesMs = Date.parse(String(session.updatedAt || ""));
-        if (!Number.isFinite(sesMs)) continue;
-        const diff = sesMs - msgMs;
-        if (diff >= -180_000 && diff <= 20_000) {
-          const delta = Math.abs(diff);
-          if (!best || delta < best.delta) {
-            best = { activities: session.activities, delta };
+      if (Array.isArray(actorPreviewSessions) && actorPreviewSessions.length > 0) {
+        if (replyId) {
+          const exact = actorPreviewSessions.find(
+            (session) =>
+              String(session.pendingEventId || "").trim() === replyId &&
+              Array.isArray(session.activities) &&
+              session.activities.length > 0,
+          );
+          if (exact) return exact.activities;
+        }
+        const msgMs = Date.parse(String(ev.ts || ""));
+        if (Number.isFinite(msgMs)) {
+          let best: {
+            activities: (typeof actorPreviewSessions)[number]["activities"];
+            delta: number;
+          } | null = null;
+          for (const session of actorPreviewSessions) {
+            if (!Array.isArray(session.activities) || session.activities.length === 0) continue;
+            const sesMs = Date.parse(String(session.updatedAt || ""));
+            if (!Number.isFinite(sesMs)) continue;
+            const diff = sesMs - msgMs;
+            if (diff >= -180_000 && diff <= 20_000) {
+              const delta = Math.abs(diff);
+              if (!best || delta < best.delta) {
+                best = { activities: session.activities, delta };
+              }
+            }
           }
+          if (best) return best.activities;
         }
       }
-      return best?.activities ?? [];
-    }, [actorPreviewSessions, ev._streaming, ev.ts, isUserMessage, msgData?.activities, replyToEventId]);
+      if (Array.isArray(fallbackActorActivities) && fallbackActorActivities.length > 0) {
+        const msgMs = Date.parse(String(ev.ts || ""));
+        if (Number.isFinite(msgMs)) {
+          const withinWindow = fallbackActorActivities.filter((act) => {
+            const actMs = Date.parse(String(act?.ts || ""));
+            return Number.isFinite(actMs) && actMs - msgMs >= -60_000 && actMs - msgMs <= 10_000;
+          });
+          if (withinWindow.length > 0) return withinWindow;
+        }
+      }
+      return [];
+    }, [
+      actorPreviewSessions,
+      ev._streaming,
+      ev.ts,
+      fallbackActorActivities,
+      isUserMessage,
+      msgData?.activities,
+      replyToEventId,
+    ]);
     const lcdAuthorName = fromReader
       ? t("messageAuthorYou")
       : isUserMessage

@@ -67,7 +67,9 @@ pub fn render_batch_with_mail_context(
     events: &[Event],
 ) -> Option<String> {
     let context = inbox::delivery_context(home, group, actor_id, events).unwrap_or_default();
-    let mut text = render_with_context(group, events, &context)?;
+    let suppress_reply_guidance = is_direct_acp_user_batch(group, actor_id, events);
+    let mut text =
+        render_with_context_options(group, events, &context, !suppress_reply_guidance)?;
     if events.iter().any(|event| {
         event.data.get("group_chat") != Some(&Value::Bool(true))
             && event
@@ -84,10 +86,49 @@ pub fn render_batch_with_mail_context(
     Some(text)
 }
 
+fn is_direct_acp_user_batch(group: &GroupDoc, actor_id: &str, events: &[Event]) -> bool {
+    let Some(actor) = cccc_core::actors::find(group, actor_id) else {
+        return false;
+    };
+    if !actor.external_session_id.is_empty()
+        || !actor.runtime.is_headless_acp(actor.runtime_mode)
+    {
+        return false;
+    }
+    let mut has_chat = false;
+    for event in events {
+        if event.kind != "chat.message" {
+            continue;
+        }
+        has_chat = true;
+        if event.by.trim() != "user" {
+            return false;
+        }
+        if event.data.get("message_mode").and_then(Value::as_str) == Some("mail") {
+            return false;
+        }
+        if cccc_core::actors::has_current_chet_provenance(group, event)
+            || is_connect_message(event)
+        {
+            return false;
+        }
+    }
+    has_chat
+}
+
 pub(super) fn render_with_context(
     group: &GroupDoc,
     events: &[Event],
     context: &inbox::DeliveryContext<'_>,
+) -> Option<String> {
+    render_with_context_options(group, events, context, true)
+}
+
+fn render_with_context_options(
+    group: &GroupDoc,
+    events: &[Event],
+    context: &inbox::DeliveryContext<'_>,
+    include_reply_guidance: bool,
 ) -> Option<String> {
     let messages = events
         .iter()
@@ -108,7 +149,11 @@ pub(super) fn render_with_context(
             messages.join("\n\n")
         )),
     }?;
-    let mut output = reply_guidance::append(events, rendered);
+    let mut output = if include_reply_guidance {
+        reply_guidance::append(events, rendered)
+    } else {
+        rendered
+    };
     let count = context.pending_mail;
     if count > 0 {
         let noun = if count == 1 { "item" } else { "items" };

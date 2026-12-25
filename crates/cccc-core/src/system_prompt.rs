@@ -102,8 +102,12 @@ fn render_with_body(
             lines.push(format!("foreman: {}", foremen.join(", ")));
         }
     }
+    let direct_acp =
+        actor.external_session_id.is_empty() && actor.runtime.is_headless_acp(actor.runtime_mode);
     if !actor.external_session_id.is_empty() {
         lines.push("session: externally owned; CCCC does not host its terminal".into());
+    } else if direct_acp {
+        lines.push("runner: headless (ACP direct stream, no PTY)".into());
     } else if runner == "headless" {
         lines.push("runner: headless (MCP-only, no PTY)".into());
     }
@@ -146,19 +150,37 @@ fn render_with_body(
         lines.push("scopes (* = Group active):".into());
         lines.extend(scope_lines);
     }
-    lines.extend([
-        String::new(),
-        "---".into(),
-        "CCCC Protocol:".into(),
-        format!("- {}", if actor.external_session_id.is_empty() { NEW_MESSAGE_MODE_GUIDANCE } else { NATIVE_MESSAGE_MODE_GUIDANCE }),
-        format!("- {EXISTING_MESSAGE_REPLY_GUIDANCE}"),
-        format!("- {USER_QUESTION_GUIDANCE}"),
-        "- Before replying, verify `event_id`; before any message, verify `to` and make the audience explicit when it differs."
-            .into(),
-        "- Terminal output is not delivered.".into(),
-        format!("- {TASK_GUIDANCE}"),
-        format!("- {BACKLOG_GUIDANCE}"),
-    ]);
+    if direct_acp {
+        lines.extend([
+            String::new(),
+            "---".into(),
+            "CCCC Protocol:".into(),
+            "- Direct ACP reply to user: when answering a normal chat message from `user`, write your final answer directly as assistant output — CCCC delivers it automatically. Do NOT call `cccc_message_reply` for normal user replies."
+                .into(),
+            "- Silent turn: if a turn needs no visible reply to `user`, output `[NO_REPLY]` (or keep assistant output empty)."
+                .into(),
+            format!("- {NEW_MESSAGE_MODE_GUIDANCE}"),
+            format!("- {USER_QUESTION_GUIDANCE}"),
+            "- Use CCCC MCP tools (`cccc_message_send`, `cccc_message_reply`, `cccc_file_send`, `cccc_task`, `cccc_presentation`, etc.) when messaging `@peers` / other agents, answering cross-group Connect or Chet messages, sending file attachments, or updating shared tasks/presentations."
+                .into(),
+            format!("- {TASK_GUIDANCE}"),
+            format!("- {BACKLOG_GUIDANCE}"),
+        ]);
+    } else {
+        lines.extend([
+            String::new(),
+            "---".into(),
+            "CCCC Protocol:".into(),
+            format!("- {}", if actor.external_session_id.is_empty() { NEW_MESSAGE_MODE_GUIDANCE } else { NATIVE_MESSAGE_MODE_GUIDANCE }),
+            format!("- {EXISTING_MESSAGE_REPLY_GUIDANCE}"),
+            format!("- {USER_QUESTION_GUIDANCE}"),
+            "- Before replying, verify `event_id`; before any message, verify `to` and make the audience explicit when it differs."
+                .into(),
+            "- Terminal output is not delivered.".into(),
+            format!("- {TASK_GUIDANCE}"),
+            format!("- {BACKLOG_GUIDANCE}"),
+        ]);
+    }
     if !actor.external_session_id.is_empty() {
         lines.push(format!("- Pass group_id=\"{}\" to every Group tool. On cold start or context reset, call cccc_bootstrap({{\"group_id\":\"{}\"}}).", group.group_id, group.group_id));
     }
@@ -285,5 +307,29 @@ mod tests {
         assert!(prompt.ends_with("custom startup\n"));
         assert!(!prompt.contains("cccc_bootstrap"));
         assert!(!prompt.contains("Current Context Snapshot"));
+    }
+
+    #[test]
+    fn direct_acp_actor_uses_direct_output_protocol_without_mcp_only_or_terminal_undelivered() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = GroupStore::new(HomeLayout::from_path(temp.path().join("home")).expect("home"))
+            .expect("store");
+        let mut group = store.create("acp direct", "").expect("group");
+        let mut acp_actor = Actor::new("antigravity-1");
+        acp_actor.runtime = cccc_contracts::ActorRuntime::Antigravity;
+        acp_actor.runtime_mode = cccc_contracts::RuntimeMode::Acp;
+        acp_actor.runner = cccc_contracts::RunnerKind::Headless;
+        group.actors.push(acp_actor.clone());
+
+        let prompt = render(&group, &acp_actor);
+        assert!(prompt.contains("ACP direct stream"), "{prompt}");
+        assert!(prompt.contains("Direct ACP reply to user"), "{prompt}");
+        assert!(!prompt.contains("MCP-only"), "{prompt}");
+        assert!(!prompt.contains("Terminal output is not delivered."), "{prompt}");
+        assert!(!prompt.contains(super::EXISTING_MESSAGE_REPLY_GUIDANCE), "{prompt}");
+
+        let pty_actor = Actor::new("claude-pty");
+        let pty_prompt = render(&group, &pty_actor);
+        assert!(pty_prompt.contains("Terminal output is not delivered."), "{pty_prompt}");
     }
 }

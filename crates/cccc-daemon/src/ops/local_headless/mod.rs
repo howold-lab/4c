@@ -283,7 +283,8 @@ struct ActiveTurn {
     turn_id: String,
     event_id: Option<String>,
     started_at: String,
-    accumulated_text: String,
+    current_segment_text: String,
+    last_completed_segment_text: String,
 }
 
 /// Everything needed to re-open the viewer attachment (`claude attach` or
@@ -312,6 +313,7 @@ struct Session {
     stopped: AtomicBool,
     stop_lock: Mutex<()>,
     startup_prompt: Mutex<Option<String>>,
+    pending_delivery_event_id: Mutex<Option<String>>,
     active_turn: Mutex<Option<ActiveTurn>>,
     /// Values the activity journal redacts. They come from the environment this
     /// launch delivered, so a later settings change cannot unmask what the

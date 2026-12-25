@@ -90,6 +90,17 @@ export function upsertRuntimeDockTickerCache(
   return pruneRuntimeDockTickerCache(cache, nowMs);
 }
 
+export function evictRuntimeDockTickerActors(
+  cache: RuntimeDockTickerCache,
+  actorIds?: ReadonlySet<string>,
+): void {
+  if (!actorIds || actorIds.size === 0) return;
+  for (const actorId of actorIds) {
+    const cached = cache.entries.get(actorId);
+    if (cached) cached.expiresAt = 0;
+  }
+}
+
 export function nextRuntimeDockTickerExpiry(cache: RuntimeDockTickerCache): number | null {
   let next = Infinity;
   for (const { expiresAt } of cache.entries.values()) {

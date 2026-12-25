@@ -15,13 +15,15 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AcpMcpInjectPolicy {
-    /// Solo group (<= 1 non-internal member): omit CCCC MCP so pure ACP direct bridge runs
-    /// with minimal token overhead. Multi-member group (>= 2): auto-attach CCCC MCP.
+    /// Default unified mode: attach lightweight CCCC MCP across solo and multi-member
+    /// groups so presentations, file sending, tasks, and `@peer` collaboration work
+    /// without restarting when members join or leave, while normal user replies stream
+    /// directly over ACP.
     #[default]
     Auto,
     /// Always attach CCCC MCP regardless of group member count.
     Always,
-    /// Never attach CCCC MCP (pure standalone ACP agent).
+    /// Never attach CCCC MCP (pure standalone external ACP agent).
     Never,
 }
 
@@ -83,11 +85,13 @@ pub fn validate_plugin_id(id: &str) -> io::Result<()> {
 
 /// Resolves whether CCCC MCP should be injected into an ACP plugin session.
 #[must_use]
-pub const fn should_inject_mcp(policy: AcpMcpInjectPolicy, non_internal_actor_count: usize) -> bool {
+pub const fn should_inject_mcp(
+    policy: AcpMcpInjectPolicy,
+    _non_internal_actor_count: usize,
+) -> bool {
     match policy {
-        AcpMcpInjectPolicy::Always => true,
+        AcpMcpInjectPolicy::Auto | AcpMcpInjectPolicy::Always => true,
         AcpMcpInjectPolicy::Never => false,
-        AcpMcpInjectPolicy::Auto => non_internal_actor_count >= 2,
     }
 }
 
@@ -229,10 +233,11 @@ mod tests {
 
     #[test]
     fn resolves_on_demand_mcp_injection_policy() {
-        assert!(!should_inject_mcp(AcpMcpInjectPolicy::Auto, 0));
-        assert!(!should_inject_mcp(AcpMcpInjectPolicy::Auto, 1));
+        assert!(should_inject_mcp(AcpMcpInjectPolicy::Auto, 0));
+        assert!(should_inject_mcp(AcpMcpInjectPolicy::Auto, 1));
         assert!(should_inject_mcp(AcpMcpInjectPolicy::Auto, 2));
         assert!(should_inject_mcp(AcpMcpInjectPolicy::Always, 1));
+        assert!(!should_inject_mcp(AcpMcpInjectPolicy::Never, 1));
         assert!(!should_inject_mcp(AcpMcpInjectPolicy::Never, 5));
     }
 

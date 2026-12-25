@@ -3,6 +3,7 @@ import type { RuntimeDockTickerEntry } from "./runtimeDockTickerEntries";
 import { runtimeDockTickerCacheRegistry } from "./runtimeDockTickerCacheRegistry";
 import {
   areRuntimeDockTickerEntriesEqual,
+  evictRuntimeDockTickerActors,
   nextRuntimeDockTickerExpiry,
   upsertRuntimeDockTickerCache,
 } from "./runtimeDockTickerCache";
@@ -11,6 +12,7 @@ export function useRuntimeDockTickerEntries(
   groupId: string,
   entries: RuntimeDockTickerEntry[],
   suppressed: boolean,
+  settledActorIds?: ReadonlySet<string>,
 ): RuntimeDockTickerEntry[] {
   const cache = useMemo(() => runtimeDockTickerCacheRegistry.get(groupId), [groupId]);
   const [visibleEntries, setVisibleEntries] = useState<RuntimeDockTickerEntry[]>([]);
@@ -27,8 +29,12 @@ export function useRuntimeDockTickerEntries(
       if (document.hidden || suppressed) return;
       const now = Date.now();
       const next = upsertRuntimeDockTickerCache(cache, entries, now);
+      evictRuntimeDockTickerActors(cache, settledActorIds);
+      const filtered = settledActorIds?.size
+        ? next.filter((entry) => !settledActorIds.has(entry.actorId))
+        : next;
       setVisibleEntries((current) =>
-        areRuntimeDockTickerEntriesEqual(current, next) ? current : next,
+        areRuntimeDockTickerEntriesEqual(current, filtered) ? current : filtered,
       );
       const expiry = nextRuntimeDockTickerExpiry(cache);
       if (expiry !== null) timer = window.setTimeout(refresh, Math.max(1, expiry - now));
@@ -40,7 +46,11 @@ export function useRuntimeDockTickerEntries(
       cancel();
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [cache, entries, suppressed]);
+  }, [cache, entries, settledActorIds, suppressed]);
 
-  return suppressed ? [] : visibleEntries;
+  return suppressed
+    ? []
+    : settledActorIds?.size
+      ? visibleEntries.filter((entry) => !settledActorIds.has(entry.actorId))
+      : visibleEntries;
 }

@@ -409,7 +409,12 @@ export function buildInlineLiveTurnModel(args: {
     if (managed) {
       const cardActive = card?.phase === "streaming" || card?.phase === "pending";
       const actorActive = running && workingState === "working";
-      if (!cardActive && !actorActive) continue;
+      if (!cardActive && !actorActive) {
+        if (finalizedReply) {
+          settledActorIds.add(actorId);
+        }
+        continue;
+      }
 
       // Filter preview sessions strictly to the current user turn so previous-turn text
       // never bleeds into a new turn.
@@ -446,7 +451,22 @@ export function buildInlineLiveTurnModel(args: {
       let latestActiveToolTsMs: number | null = null;
       let earliestTsMs: number | null = null;
 
-      for (const group of renderGroups) {
+      // Identify the last activity group containing real (non-internal) tool steps so any
+      // pre-tool prose can be folded into completed steps rather than stacked above the final
+      // streaming answer (matching the backend's post-tool final segment bridge).
+      let lastRealToolGroupIdx = -1;
+      for (let gIdx = 0; gIdx < renderGroups.length; gIdx += 1) {
+        const g = renderGroups[gIdx];
+        if (
+          g.kind !== "message" &&
+          g.entries.some((e) => e.activity.kind !== "plan" && !isInternalCcccReplyTool(e.activity))
+        ) {
+          lastRealToolGroupIdx = gIdx;
+        }
+      }
+
+      for (let gIdx = 0; gIdx < renderGroups.length; gIdx += 1) {
+        const group = renderGroups[gIdx];
         const tsMs = parseTsMs(group.ts);
         if (tsMs !== null && (earliestTsMs === null || tsMs < earliestTsMs)) {
           earliestTsMs = tsMs;
@@ -458,6 +478,18 @@ export function buildInlineLiveTurnModel(args: {
           const phaseNorm = String(group.entry.streamPhase || "").toLowerCase();
           if (phaseNorm === "thinking" || phaseNorm === "reasoning") {
             thoughtParts.push(text);
+            continue;
+          }
+          // Pre-tool commentary belongs to the step trace, keeping the live main block aligned
+          // 1:1 with the final bridged bubble for a zero-jump settle.
+          if (lastRealToolGroupIdx > gIdx) {
+            completedTools.push({
+              id: `commentary:${group.id}`,
+              kind: "commentary",
+              summary: truncateText(text, 92),
+              detail: "",
+              status: "completed",
+            });
             continue;
           }
           // Skip exact duplicate of finalized ledger message, or post-reply final_answer chatter.

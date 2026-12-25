@@ -312,7 +312,7 @@ fn publish_thought_delta(
 }
 
 const MAX_PLAN_ENTRIES: usize = 24;
-const MAX_PLAN_ENTRY_CHARS: usize = 240;
+const MAX_PLAN_RAW_ENTRY_CHARS: usize = 4096;
 
 fn publish_plan_update(
     update: &Value,
@@ -333,7 +333,14 @@ fn publish_plan_update(
             if content.is_empty() {
                 return None;
             }
-            let content: String = content.chars().take(MAX_PLAN_ENTRY_CHARS).collect();
+            // Do not cut near the 240-char display bound before redaction in
+            // `output.rs`, because splitting a secret across the cut would prevent
+            // redaction. Oversized frames are replaced whole instead.
+            let content = if content.chars().nth(MAX_PLAN_RAW_ENTRY_CHARS).is_some() {
+                "Plan step"
+            } else {
+                content
+            };
             let status = match item.get("status").and_then(Value::as_str) {
                 Some("completed") => "completed",
                 Some("in_progress") => "in_progress",

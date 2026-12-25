@@ -61,13 +61,31 @@ pub(crate) fn receipt_path(
     runtime: ActorRuntime,
 ) -> std::io::Result<PathBuf> {
     let base = path(home, group, actor)?;
+    let subdir = if runtime == ActorRuntime::AcpPlugin {
+        let plugin_id = cccc_core::GroupStore::new(home.clone())
+            .ok()
+            .and_then(|store| store.load(group).ok())
+            .and_then(|doc| {
+                doc.actors
+                    .into_iter()
+                    .find(|a| a.id == actor)
+                    .map(|a| a.acp_plugin_id)
+            })
+            .filter(|id| !id.trim().is_empty() && cccc_core::acp_plugins::validate_plugin_id(id).is_ok());
+        match plugin_id {
+            Some(id) => format!("acp-plugin-{}-acp", id.trim()),
+            None => "acp-plugin-acp".to_owned(),
+        }
+    } else {
+        format!(
+            "{}-acp",
+            super::super::codex_voice_analyst::native_acp_name(runtime)
+        )
+    };
     Ok(base
         .parent()
         .expect("runtime session directory")
-        .join(format!(
-            "{}-acp",
-            super::super::codex_voice_analyst::native_acp_name(runtime)
-        ))
+        .join(subdir)
         .join(base.file_name().expect("receipt name")))
 }
 
@@ -144,6 +162,22 @@ pub(crate) fn retire_all(home: &HomeLayout, group: &str, actor: &str) -> std::io
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
+        }
+    }
+    let base = path(home, group, actor)?;
+    if let (Some(parent), Some(file_name)) = (base.parent(), base.file_name())
+        && let Ok(entries) = std::fs::read_dir(parent)
+    {
+        for entry in entries.flatten() {
+            let dir_name = entry.file_name();
+            let dir_str = dir_name.to_string_lossy();
+            if dir_str.starts_with("acp-plugin-") && dir_str.ends_with("-acp") {
+                match std::fs::remove_file(entry.path().join(file_name)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
         }
     }
     Ok(())

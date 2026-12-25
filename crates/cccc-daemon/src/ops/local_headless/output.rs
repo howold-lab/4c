@@ -35,10 +35,17 @@ fn project_structured_event(session: &Session, message: &Value) {
         ("turn_id".into(), json!(turn_id)),
         ("stream_id".into(), json!(stream_id)),
     ]);
-    if let Ok(active) = session.active_turn.lock()
-        && let Some(source) = active.as_ref().and_then(|turn| turn.event_id.as_deref())
+    if let Ok(mut active) = session.active_turn.lock()
+        && let Some(turn) = active.as_mut()
     {
-        data.insert("event_id".into(), json!(source));
+        if turn.event_id.is_none()
+            && let Ok(mut pending) = session.pending_delivery_event_id.lock()
+        {
+            turn.event_id = pending.take();
+        }
+        if let Some(source) = turn.event_id.as_deref() {
+            data.insert("event_id".into(), json!(source));
+        }
     }
     let kind = match message["method"].as_str().unwrap_or_default() {
         "turn/started" => "headless.turn.started",
@@ -47,7 +54,7 @@ fn project_structured_event(session: &Session, message: &Value) {
                 && let Ok(mut active) = session.active_turn.lock()
                 && let Some(turn) = active.as_mut()
             {
-                super::acp_bridge::append_text(&mut turn.accumulated_text, delta);
+                super::acp_bridge::append_text(&mut turn.current_segment_text, delta);
             }
             data.insert("delta".into(), params["delta"].clone());
             "headless.message.delta"
@@ -79,6 +86,15 @@ fn project_structured_event(session: &Session, message: &Value) {
         }
         "cccc/toolActivity" => match tool_activity(session, params, turn_id) {
             Some((kind, activity)) => {
+                if kind == "headless.activity.started"
+                    && let Ok(mut active) = session.active_turn.lock()
+                    && let Some(turn) = active.as_mut()
+                {
+                    super::acp_bridge::roll_segment_on_tool_start(
+                        &mut turn.current_segment_text,
+                        &mut turn.last_completed_segment_text,
+                    );
+                }
                 data.extend(activity);
                 kind
             }
@@ -436,10 +452,22 @@ fn handle_managed_turn_started(session: &Session, message: &Value) -> bool {
     let Some(turn_id) = turn_id else {
         return false;
     };
+    let source_event_id = message["params"]["event_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            session
+                .pending_delivery_event_id
+                .lock()
+                .ok()
+                .and_then(|mut pending| pending.take())
+        });
     match observe_started_turn(
         &session.active_turn,
         turn_id,
-        message["params"]["event_id"].as_str(),
+        source_event_id.as_deref(),
     ) {
         StartedTurnDisposition::Adopted => {
             session.set_status("working", Some(turn_id.to_owned()));
@@ -468,14 +496,20 @@ fn observe_started_turn(
         return StartedTurnDisposition::Conflict;
     };
     match active_turn.as_mut() {
-        Some(active) if active.turn_id == turn_id => StartedTurnDisposition::Matched,
+        Some(active) if active.turn_id == turn_id => {
+            if active.event_id.is_none() && source.is_some() {
+                active.event_id = source.map(str::to_owned);
+            }
+            StartedTurnDisposition::Matched
+        }
         Some(_) => StartedTurnDisposition::Conflict,
         None => {
             *active_turn = Some(ActiveTurn {
                 turn_id: turn_id.to_owned(),
                 event_id: source.map(str::to_owned),
                 started_at: cccc_contracts::utc_now(),
-                accumulated_text: String::new(),
+                current_segment_text: String::new(),
+                last_completed_segment_text: String::new(),
             });
             StartedTurnDisposition::Adopted
         }
@@ -494,9 +528,16 @@ fn complete_turn(session: &Session, message: &Value) {
         // A completion for some other turn is not this session's to settle.
         return;
     };
-    let source = current.event_id.clone();
+    let source = current.event_id.clone().or_else(|| {
+        session
+            .pending_delivery_event_id
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.take())
+    });
     let started_at = current.started_at.clone();
-    let accumulated_text = current.accumulated_text.clone();
+    let current_segment = current.current_segment_text.clone();
+    let fallback_segment = current.last_completed_segment_text.clone();
     active_turn.take();
     drop(active_turn);
     let completed_ok = matches!(settled.outcome, TurnSettle::Completed);
@@ -558,6 +599,8 @@ fn complete_turn(session: &Session, message: &Value) {
     // Auto-bridge structured ACP final text to group chat when the member did
     // not explicitly call `cccc_message_reply` / `cccc_message_send` via MCP.
     if session.managed.structured_only() && completed_ok {
+        let final_text =
+            super::acp_bridge::select_final_reply_text(&current_segment, &fallback_segment);
         super::acp_bridge::maybe_publish_reply(
             &session.home,
             &session.group_id,
@@ -567,7 +610,7 @@ fn complete_turn(session: &Session, message: &Value) {
             &turn_id,
             source.as_deref(),
             &started_at,
-            &accumulated_text,
+            final_text,
         );
     }
 }

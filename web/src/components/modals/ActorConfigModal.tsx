@@ -193,6 +193,7 @@ function CreateActorRuntimeCategoryPicker({
 export interface EditActorSavePayload {
   mode: ConfigMode;
   runtimeMode?: RuntimeMode;
+  acpPluginId?: string;
   setVars: Record<string, string>;
   unsetKeys: string[];
   clear: boolean;
@@ -1396,6 +1397,37 @@ function EditActorConfigModal({
   const [secretKeysLoadFailed, setSecretKeysLoadFailed] = useState(false);
   const [attachProfileId, setAttachProfileId] = useState("");
   const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>("default");
+  const [acpPlugins, setAcpPlugins] = useState<AcpPluginSummary[]>([]);
+  const [acpPluginsLoading, setAcpPluginsLoading] = useState(false);
+  const [acpPluginId, setAcpPluginId] = useState(() => savedActor?.acp_plugin_id || "");
+  useEffect(() => {
+    if (!isOpen || runtime !== "acp_plugin") return;
+    let alive = true;
+    const abort = new AbortController();
+    setAcpPluginsLoading(true);
+    void fetchAcpPlugins(abort.signal)
+      .then((res) => {
+        if (!alive) return;
+        const list = res.ok && Array.isArray(res.result.plugins) ? res.result.plugins : [];
+        setAcpPlugins(list);
+        setAcpPluginId((prev) => {
+          if (prev && list.some((item) => item.id === prev)) return prev;
+          const persisted = String(savedActor?.acp_plugin_id || "").trim();
+          if (persisted) return persisted;
+          return list.find((item) => item.available)?.id ?? list[0]?.id ?? "";
+        });
+      })
+      .catch(() => {
+        if (alive) setAcpPlugins([]);
+      })
+      .finally(() => {
+        if (alive) setAcpPluginsLoading(false);
+      });
+    return () => {
+      alive = false;
+      abort.abort();
+    };
+  }, [isOpen, runtime, savedActor?.acp_plugin_id]);
   const [managedSwitchBlocked, setManagedSwitchBlocked] = useState(false);
   const [managedSwitchDone, setManagedSwitchDone] = useState(false);
   const [webSetupRuntime, setWebSetupRuntime] = useState("");
@@ -1574,6 +1606,8 @@ function EditActorConfigModal({
     (editMode === "custom" &&
       (linked ||
         runtime !== savedRuntime ||
+        (runtime === "acp_plugin" &&
+          acpPluginId.trim() !== String(savedActor?.acp_plugin_id || "").trim()) ||
         (supportsAcpMode(runtime) ? runtimeMode : "default") !==
           (savedActor?.runtime_mode || "default") ||
         (!isWebModelRuntime(runtime) && command.trim() !== baseline.current.command.trim()))) ||
@@ -1790,6 +1824,7 @@ function EditActorConfigModal({
     }
     initializedDraftIdentityRef.current = identity;
     setRuntimeMode(savedActor?.runtime_mode || "default");
+    setAcpPluginId(savedActor?.acp_plugin_id || "");
     setManagedSwitchBlocked(false);
     setManagedSwitchDone(false);
     setWebSetupRuntime("");
@@ -1854,11 +1889,12 @@ function EditActorConfigModal({
     runtime === "deepseek" && editMode === "custom"
       ? deepSeekSettingsError(secretChanges.setVars)
       : "";
-  const requireCommand =
-    !effectiveLinked &&
-    editMode === "custom" &&
-    !isWebModelRuntime(runtime) &&
-    (runtime === "custom" || !available);
+    const requireCommand =
+      !effectiveLinked &&
+      editMode === "custom" &&
+      !isWebModelRuntime(runtime) &&
+      runtime !== "acp_plugin" &&
+      (runtime === "custom" || !available);
   const selectAdvancedTab = (id: string) => {
     const next = id as AdvancedTabId;
     setAdvancedTab(next);
@@ -2084,6 +2120,8 @@ function EditActorConfigModal({
         profileChanged ||
         profileRevisionChanged ||
         nextRuntime !== savedRuntime ||
+        (nextRuntime === "acp_plugin" &&
+          acpPluginId.trim() !== String(savedActor?.acp_plugin_id || "").trim()) ||
         (supportsAcpMode(nextRuntime) ? runtimeMode : "default") !==
           (savedActor?.runtime_mode || "default"));
     const invoke = async (payload: EditActorSavePayload) => {
@@ -2200,6 +2238,11 @@ function EditActorConfigModal({
       return;
     }
 
+    if (runtime === "acp_plugin" && !acpPluginId.trim()) {
+      setSecretsError("请先在 ~/.cccc/acp-plugins/*.yaml 配置并选择一个 ACP 插件");
+      return;
+    }
+
     setSecretsError("");
     const secretSaveChanges = buildActorSecretSaveChanges(
       isWebModelRuntime(runtime)
@@ -2213,7 +2256,8 @@ function EditActorConfigModal({
     try {
       await invoke({
         mode: "custom",
-        runtimeMode: supportsAcpMode(runtime) ? runtimeMode : "default",
+        runtimeMode: runtime === "acp_plugin" ? "acp" : supportsAcpMode(runtime) ? runtimeMode : "default",
+        ...(runtime === "acp_plugin" ? { acpPluginId: acpPluginId.trim() } : {}),
         setVars: secretSaveChanges.setVars,
         unsetKeys: secretSaveChanges.unsetKeys,
         clear: secretSaveChanges.clear,
@@ -2681,21 +2725,65 @@ function EditActorConfigModal({
                                 onCommandChange={onChangeCommand}
                               />
                             ) : null}
-                            {supportsAcpMode(runtime) && !isRetiredRuntime(runtime) && (
-                              <AcpRuntimeMode
-                                runtime={runtime}
-                                value={runtimeMode}
-                                onChange={(mode) => {
-                                  setRuntimeMode(mode);
-                                  if (
-                                    commandChangesWithMode(runtime) &&
-                                    command.trim() === defaultCommand
-                                  ) {
-                                    onChangeCommand(runtimeCommandHint(runtime, mode));
-                                  }
-                                }}
-                                disabled={busy === "actor-update"}
-                              />
+                            {runtime === "acp_plugin" ? (
+                              <div className="mt-3 space-y-1.5" data-acp-plugin-picker>
+                                <label className="block text-xs font-medium text-[var(--color-text-muted)]">
+                                  ACP 插件（~/.cccc/acp-plugins/*.yaml）
+                                </label>
+                                {acpPluginsLoading ? (
+                                  <div className="text-xs text-[var(--color-text-tertiary)]">
+                                    正在扫描本地 ACP 插件…
+                                  </div>
+                                ) : acpPlugins.length === 0 ? (
+                                  <div className="rounded-xl border border-dashed border-[var(--color-border-secondary)] px-3 py-2 text-xs text-[var(--color-text-secondary)]">
+                                    未发现插件。在 <code>~/.cccc/acp-plugins/</code> 下放入 YAML 清单即可自动识别。
+                                  </div>
+                                ) : (
+                                  <>
+                                    <select
+                                      className="w-full rounded-xl border px-3 py-2 text-sm glass-input text-[var(--color-text-primary)]"
+                                      value={acpPluginId}
+                                      disabled={busy === "actor-update"}
+                                      onChange={(event) => setAcpPluginId(event.target.value)}
+                                    >
+                                      {acpPlugins.map((plugin) => (
+                                        <option key={plugin.id} value={plugin.id}>
+                                          {plugin.title} ({plugin.id}) · MCP:{plugin.mcp_inject}
+                                          {plugin.available ? "" : " [未检测到命令]"}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {(() => {
+                                      const selected = acpPlugins.find((p) => p.id === acpPluginId);
+                                      if (!selected) return null;
+                                      return (
+                                        <div className="text-xs text-[var(--color-text-tertiary)]">
+                                          {selected.description ? `${selected.description} · ` : ""}
+                                          命令：<code>{selected.command.join(" ")}</code>
+                                        </div>
+                                      );
+                                    })()}
+                                  </>
+                                )}
+                              </div>
+                            ) : (
+                              supportsAcpMode(runtime) &&
+                              !isRetiredRuntime(runtime) && (
+                                <AcpRuntimeMode
+                                  runtime={runtime}
+                                  value={runtimeMode}
+                                  onChange={(mode) => {
+                                    setRuntimeMode(mode);
+                                    if (
+                                      commandChangesWithMode(runtime) &&
+                                      command.trim() === defaultCommand
+                                    ) {
+                                      onChangeCommand(runtimeCommandHint(runtime, mode));
+                                    }
+                                  }}
+                                  disabled={busy === "actor-update"}
+                                />
+                              )
                             )}
                           </div>
 

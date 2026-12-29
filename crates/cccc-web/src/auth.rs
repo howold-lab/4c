@@ -403,6 +403,7 @@ fn requires_admin(method: &Method, path: &str) -> bool {
         || path == "/api/v1/usage-limits"
         || path.starts_with("/api/v1/observability")
         || path.starts_with("/api/v1/branding")
+        || (path == "/api/v1/sidebar/sections" && *method != Method::GET)
         || (path.starts_with("/api/v1/web_mods") && *method != Method::GET)
         || path.starts_with("/api/v1/fs/")
         || path.starts_with("/api/v1/registry/")

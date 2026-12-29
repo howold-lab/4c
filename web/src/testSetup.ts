@@ -21,6 +21,15 @@ globalThis.fetch = async (input, init) => {
       { status: 400, headers: { "content-type": "application/json" } },
     );
   }
+  if (method === "GET" && path === "/api/v1/sidebar/sections") {
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        result: { saved: false, sections: { v: 1, pinned: [], sections: [] } },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }
   const description = `${method} ${path}`;
   unmockedRequests.push(description);
   throw new TypeError(`Unmocked fetch: ${description}`);

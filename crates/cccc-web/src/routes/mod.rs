@@ -58,6 +58,7 @@ mod remote_maintenance_test_daemon;
 mod session_nodes;
 mod settings;
 mod shared_groups;
+mod sidebar_sections;
 mod streams;
 mod system;
 mod system_branding;
@@ -106,6 +107,7 @@ fn first_non_blank<'a>(value: &'a Value, names: &[&str]) -> Option<&'a str> {
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(system::routes())
+        .merge(sidebar_sections::routes())
         .merge(system_branding::routes())
         .merge(system_branding_assets::routes())
         .merge(system_branding_manifest::routes())

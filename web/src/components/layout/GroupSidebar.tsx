@@ -12,7 +12,6 @@ import { getGroupStatusFromSource } from "../../utils/groupStatus";
 import {
   CloseIcon,
   EditIcon,
-  FolderIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ClockIcon,
@@ -36,10 +35,16 @@ import {
   groupSidebarRowClass,
   groupSidebarScrollClass,
 } from "./groupSidebarModel";
-import { CodexVoiceCallSurface } from "../../features/codexVoice/CodexVoiceShellSurfaces";
 import { ChetSidebarSection } from "./ChetSidebarSection";
-import { VoiceDockZone } from "./VoiceDockZone";
 import type { CodexVoiceShellState } from "../../features/codexVoice/useCodexVoiceShell";
+import {
+  SidebarEmptyState,
+  SidebarPinnedGroups,
+  SidebarSectionedGroups,
+  SidebarToolRow,
+} from "./GroupSidebarSections";
+import { useSidebarSectionsController } from "./useSidebarSectionsController";
+import { subsetMoveToFull } from "./sidebarSectionsModel";
 import { SidebarResizeHandle } from "./SidebarResizeHandle";
 import { SidebarMobileOverlay } from "./SidebarMobileOverlay";
 import { ConnectSidebar } from "../../features/connect/ConnectSidebar";
@@ -152,6 +157,12 @@ export function GroupSidebar({
     () => orderedGroups.filter((g) => archivedSet.has(String(g.group_id || "").trim())),
     [archivedSet, orderedGroups],
   );
+  const canManageSections = !readOnly && Boolean(onDeleteGroup);
+  const { split, saveOrWarn, sectionActionsFor } = useSidebarSectionsController({
+    workingGroups,
+    archivedSet,
+    canManageSections,
+  });
   const canCreateGroup = !readOnly && Boolean(onCreateGroup);
   const showWorkingGroupsHeader =
     !isCollapsed &&
@@ -284,9 +295,12 @@ export function GroupSidebar({
 
   const trailingActionsFor = useCallback(
     (group: GroupMeta) => {
-      if (!onDeleteGroup || readOnly) return [];
+      if (readOnly) return [];
       const gid = String(group.group_id || "");
+      const sectionItems = sectionActionsFor(gid);
+      if (!onDeleteGroup) return sectionItems;
       return [
+        ...sectionItems,
         {
           label: t("deleteGroup"),
           disabled: controlsBusy,
@@ -297,7 +311,7 @@ export function GroupSidebar({
         },
       ];
     },
-    [onDeleteGroup, readOnly, t, controlsBusy],
+    [onDeleteGroup, readOnly, sectionActionsFor, t, controlsBusy],
   );
 
   const renderGroupList = useCallback(
@@ -312,6 +326,14 @@ export function GroupSidebar({
         setArchivedOpen(true);
         onArchiveGroup(gid);
       };
+      // A section shows part of the working list; map its moves back onto the whole list.
+      const reorder =
+        section === "working" && groups !== workingGroups
+          ? (_: "working" | "archived", fromIndex: number, toIndex: number) => {
+              const mapped = subsetMoveToFull(groups, workingGroups, fromIndex, toIndex);
+              if (mapped) onReorderSection("working", mapped[0], mapped[1]);
+            }
+          : onReorderSection;
       if (getSidebarReorderActivation({ isCollapsed, readOnly }) !== "disabled") {
         return (
           <GroupSidebarSortableList
@@ -330,7 +352,7 @@ export function GroupSidebar({
             onMenuAction={handleMenuAction}
             runActionsFor={runActionsFor}
             trailingActionsFor={trailingActionsFor}
-            onReorderSection={onReorderSection}
+            onReorderSection={reorder}
             onSelectGroup={onSelectGroup}
             onWarmGroup={onWarmGroup}
             onClose={onClose}
@@ -385,6 +407,7 @@ export function GroupSidebar({
       selectedGroupId,
       t,
       trailingActionsFor,
+      workingGroups,
     ],
   );
 
@@ -618,7 +641,31 @@ export function GroupSidebar({
             </div>
           ) : null}
 
-          {renderGroupList(isCollapsed ? collapsedGroups : workingGroups, "working")}
+          {!isCollapsed && (
+            <SidebarPinnedGroups
+              groups={split.pinned}
+              selectedGroupId={selectedGroupId}
+              pending={pending}
+              onSelectGroup={onSelectGroup}
+              onWarmGroup={onWarmGroup}
+              onClose={onClose}
+            />
+          )}
+
+          {isCollapsed ? (
+            renderGroupList(collapsedGroups, "working")
+          ) : split.hasSections ? (
+            <SidebarSectionedGroups
+              split={split}
+              pending={pending}
+              readOnly={readOnly}
+              canManageSections={canManageSections}
+              saveOrWarn={saveOrWarn}
+              renderWorkingList={(groups) => renderGroupList(groups, "working")}
+            />
+          ) : (
+            renderGroupList(split.pinned.length ? split.unsectioned : workingGroups, "working")
+          )}
 
           {!isCollapsed && archivedGroups.length > 0 && (
             <div className="mt-2">
@@ -655,47 +702,11 @@ export function GroupSidebar({
 
           {/* Empty state */}
           {!orderedGroups.length && !isCollapsed && (
-            <div className="p-6 text-center">
-              <div
-                className={classNames(
-                  "w-16 h-16 mx-auto mb-4 rounded-2xl flex items-center justify-center glass-card",
-                  "text-[var(--color-text-tertiary)]",
-                )}
-              >
-                <FolderIcon size={32} />
-              </div>
-              <div className="text-sm mb-2 font-medium text-[var(--color-text-secondary)]">
-                {t("noGroupsYet")}
-              </div>
-              <div className="hidden md:block text-xs mb-5 max-w-[200px] mx-auto leading-relaxed text-[var(--color-text-tertiary)]">
-                {t("noGroupsDescription")}
-              </div>
-              {!readOnly && (onCreateGroup || onJoinGroup) && (
-                <div className="mt-4 md:mt-0 space-y-2">
-                  {onCreateGroup && (
-                    <Button
-                      type="button"
-                      className="w-full whitespace-normal"
-                      onClick={onCreateGroup}
-                      data-create-first-group
-                    >
-                      {t("createFirstGroup")}
-                    </Button>
-                  )}
-                  {onJoinGroup && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="w-full whitespace-normal"
-                      onClick={onJoinGroup}
-                      data-join-group-chat
-                    >
-                      {t("joinGroupChat")}
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
+            <SidebarEmptyState
+              readOnly={readOnly}
+              onCreateGroup={onCreateGroup}
+              onJoinGroup={onJoinGroup}
+            />
           )}
         </div>
 
@@ -730,44 +741,5 @@ export function GroupSidebar({
 
       <SidebarMobileOverlay open={drawerOpen} onClose={onClose} />
     </>
-  );
-}
-
-/**
- * The sidebar's bottom tool row hosting the realtime voice entry on desktop.
- * On phones the voice entry lives beside the header menu key, so the drawer omits this row.
- */
-function SidebarToolRow({
-  voice,
-  collapsed,
-  isDark,
-}: {
-  voice: CodexVoiceShellState;
-  collapsed: boolean;
-  isDark: boolean;
-}) {
-  const isSmallScreen = useUIStore((state) => state.isSmallScreen);
-  const controller = voice.controller;
-  const togglePanel = () => (voice.callPanelOpen ? voice.closeCallPanel() : voice.openCallPanel());
-  if (isSmallScreen) return null;
-  return (
-    <CodexVoiceCallSurface voice={voice} isDark={isDark} presentation="anchored">
-      {collapsed ? (
-        <div
-          className="flex shrink-0 flex-col items-center gap-1.5 border-t border-[var(--glass-border-subtle)] px-2 py-2"
-          data-sidebar-tool-row="collapsed"
-        >
-          <VoiceDockZone controller={controller} variant="collapsed" onOpenPanel={togglePanel} />
-        </div>
-      ) : (
-        <div
-          // Right inset clears the 8px sidebar resize handle while the voice entry spans the full row.
-          className="flex h-14 shrink-0 items-center border-t border-[var(--glass-border-subtle)] pl-2 pr-2.5"
-          data-sidebar-tool-row="row"
-        >
-          <VoiceDockZone controller={controller} variant="row" onOpenPanel={togglePanel} />
-        </div>
-      )}
-    </CodexVoiceCallSurface>
   );
 }

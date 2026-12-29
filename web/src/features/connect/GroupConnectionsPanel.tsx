@@ -37,7 +37,14 @@ export function GroupConnectionsPanel(props: {
               id: option,
               panelId: `${modeId}-panel`,
               label: (
-                <span className="inline-flex items-center gap-1.5 text-[13px] sm:gap-2 sm:text-sm">
+                <span
+                  className={classNames(
+                    "inline-flex items-center gap-1.5 text-[13px] transition-opacity sm:gap-2 sm:text-sm",
+                    option === "other" &&
+                      activePurpose !== "other" &&
+                      "text-xs opacity-70 hover:opacity-100 sm:text-[13px]",
+                  )}
+                >
                   <LcdIcon
                     icon={option === "shared" ? Users : Cable}
                     glyph={option === "shared" ? "user" : "link"}

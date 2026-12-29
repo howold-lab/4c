@@ -236,9 +236,9 @@
     "confirmationExpired": "连接确认已过期，恢复连接后才能打开实例。"
   },
   "groupConnections": {
-    "title": "工作组连接",
-    "description": "邀请成员加入当前群聊，或联系另一个工作组交换消息和文件。终端保持私密。",
-    "otherGroupTab": "联系另一个组",
+    "title": "邀请与协作",
+    "description": "邀请同事加入当前工作组；也可按需桥接外部独立工作组。终端保持私密。",
+    "otherGroupTab": "高级：桥接外部组",
     "otherGroupHint": "两个独立工作组互发消息和文件，不合并成员。",
     "localGroup": "本地工作组",
     "invitation": "请选择要连接的工作组。你将在官网核对双方工作组并确认。",

@@ -1,4 +1,17 @@
 import type { StreamingActivity } from "../../types";
+import {
+  isInternalReplyToolActivity,
+  isPureThinkingActivity,
+  stripShellEnvSetupPrefix,
+  stripSilentStreamTokens,
+} from "./streamSanitizers";
+
+export {
+  isInternalReplyToolActivity,
+  isPureThinkingActivity,
+  stripShellEnvSetupPrefix,
+  stripSilentStreamTokens,
+};
 
 export const DEFAULT_CCCC_TOOL_LABELS: Record<string, string> = {
   actor: "Inspect members",
@@ -119,38 +132,18 @@ function formatShortFileTarget(filePaths: readonly string[]): string {
   return `${first} +${clean.length - 1}`;
 }
 
-export function isInternalReplyToolActivity(item: StreamingActivity): boolean {
-  const raw = `${item.tool_name || ""} ${item.summary || ""}`.toLowerCase();
-  return /cccc_message_(?:reply|send)|cccc_inbox_read|cccc_bootstrap/.test(raw);
-}
-
-export function isPureThinkingActivity(item: StreamingActivity): boolean {
-  const kind = String(item.kind || "")
-    .trim()
-    .toLowerCase();
-  const rawType = String(item.raw_item_type || "")
-    .trim()
-    .toLowerCase();
-  const hasToolTarget = Boolean(
-    String(item.tool_name || "").trim() ||
-    String(item.command || "").trim() ||
-    String(item.query || "").trim() ||
-    (Array.isArray(item.file_paths) && item.file_paths.length > 0),
-  );
-  if (hasToolTarget) return false;
-  return kind === "thinking" || rawType === "reasoning";
-}
-
 export function cleanWorkToolSummary(
   value: string | undefined,
   resolveToolLabel?: (key: string, fallback: string) => string,
 ): { label: string; failed: boolean } {
-  const raw = oneLine(value);
-  if (!raw) return { label: "", failed: false };
-  const failedMatch = /^failed:\s*(.+)$/i.exec(raw);
+  const rawTrimmed = String(value || "").trim();
+  if (!rawTrimmed) return { label: "", failed: false };
+  const failedMatch = /^failed:\s*([\s\S]+)$/i.exec(rawTrimmed);
   const failed = Boolean(failedMatch);
-  let body = (failedMatch ? failedMatch[1] : raw).trim();
-  body = body.replace(/^run\s+/i, "").trim();
+  let bodyRaw = (failedMatch ? failedMatch[1] : rawTrimmed).trim();
+  bodyRaw = bodyRaw.replace(/^run\s+/i, "").trim();
+  const body = oneLine(stripShellEnvSetupPrefix(bodyRaw));
+  if (!body) return { label: "", failed };
 
   const ccccMatch = /^(?:mcp__?cccc__?)?cccc_([a-z0-9_]+)$/i.exec(body);
   if (ccccMatch) {
@@ -251,7 +244,7 @@ function resolveHumanVerbAndTarget(args: {
   const filePaths = Array.isArray(args.filePaths)
     ? args.filePaths.map((p) => String(p || "").trim()).filter(Boolean)
     : [];
-  const command = oneLine(args.command);
+  const command = oneLine(stripShellEnvSetupPrefix(args.command));
   const query = oneLine(args.query);
   const detailLine = oneLine(args.detail);
 

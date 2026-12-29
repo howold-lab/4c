@@ -27,6 +27,7 @@ REPO = "dweb-channel/4c"
     ("files", "expected"),
     [
         (["web/src/App.tsx", "docs/index.md", "README.md", "screenshots/overview.webp"], False),
+        (["web/src/App.tsx", ".config/project-harness/baseline.json", "AGENTS.md"], False),
         ([], False),
         (["web/src/App.tsx", "crates/cccc-core/src/lib.rs"], True),
         (["Cargo.lock"], True),

@@ -3,6 +3,7 @@ import { Check, Circle, ListChecks } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { StreamingMarkdownBody } from "../../components/messageBubble/StreamingMarkdownBody";
+import { stripSilentStreamTokens } from "../../components/messageBubble/streamSanitizers";
 import { SmoothDisclosure } from "../../components/ui/SmoothDisclosure";
 import { WorkStepTimeline } from "../../components/messageBubble/WorkStepTimeline";
 import {
@@ -114,8 +115,8 @@ export const ChetLiveTurnBlock = memo(function ChetLiveTurnBlock({
     [t],
   );
 
-  const trimmedThinking = live?.thinking.trim() ?? "";
-  const trimmedText = live?.text.trim() ?? "";
+  const trimmedThinking = stripSilentStreamTokens(live?.thinking);
+  const trimmedText = stripSilentStreamTokens(live?.text);
   const planEntries = useMemo(
     () => (live ? extractLatestPlanEntries(live.activities) : []),
     [live],
@@ -360,7 +361,7 @@ export const ChetLiveTurnBlock = memo(function ChetLiveTurnBlock({
 
           {trimmedText && live ? (
             <div data-chet-live-text>
-              <StreamingMarkdownBody content={live.text} isDark={isDark} />
+              <StreamingMarkdownBody content={trimmedText} isDark={isDark} />
             </div>
           ) : null}
         </div>

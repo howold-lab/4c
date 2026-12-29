@@ -236,9 +236,9 @@
     "confirmationExpired": "Confirmation expired. Reconnect before opening an instance."
   },
   "groupConnections": {
-    "title": "Group connections",
-    "description": "Invite people into this Group, or connect another Group to exchange messages and files. Terminals stay private.",
-    "otherGroupTab": "Connect another Group",
+    "title": "Invite & connect",
+    "description": "Invite teammates into this Group, or bridge an external Group when needed. Terminals stay private.",
+    "otherGroupTab": "Advanced: Bridge external Group",
     "otherGroupHint": "Exchange messages and files between two separate Groups without merging members.",
     "localGroup": "Local Group",
     "invitation": "Select the Group you want to connect. Review both sides and confirm on the account website.",

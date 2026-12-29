@@ -1,12 +1,4 @@
-/**
- * Global & Preview Modern Design System
- * Solves the harsh "plastic" contrast and jagged mono typography across the entire app.
- * Provides modern sans-serif typography, refined dark-mode surfaces, specular edge
- * highlights, and eliminates harsh chalky-white solid patches on dark backgrounds.
- */
-
-/* Every rule here is scoped to the preview style so the pixel (lcd) style
-   never picks it up. */
+/* Scoped strictly to preview mode so the pixel (lcd) style never picks it up. */
 
 /* Hide group status circles in sidebar rows and header */
 :root[data-ui-style="preview"] .lcd-group-symbol {
@@ -379,86 +371,87 @@
   --preview-name-7: #d4b06a;
 }
 
-/* Light: warm paper canvas (#F3F3EF) paired with a soft warm-grey rail (#EBEBEA) and
-   pure-white elevated cards (#FFFFFF) — calm, tactile hierarchy inspired by Cindy. */
+/* Light: clean neutral porcelain canvas (#F8F8F9) framed by balanced soft-mica rails (#F2F2F3) and crisp #FFFFFF cards. */
 :root[data-ui-style="preview"]:not(.dark) {
-  --color-body-bg: #ebebea;
-  --color-sidebar-bg: #ebebea;
-  --color-sidebar-border: rgba(28, 28, 25, 0.05);
-  --color-chat-bg: #f3f3ef;
+  --color-body-bg: #f2f2f3;
+  --color-sidebar-bg: #f2f2f3;
+  --color-sidebar-border: rgba(24, 24, 27, 0.055);
+  --color-chat-bg: #f8f8f9;
 
-  --color-bg-primary: #f3f3ef;
-  --color-bg-secondary: #ebebea;
-  --color-bg-tertiary: #e2e2de;
+  --color-bg-primary: #f8f8f9;
+  --color-bg-secondary: #f2f2f3;
+  --color-bg-tertiary: #e7e7ea;
   --color-bg-elevated: #ffffff;
 
   --glass-panel-bg: #ffffff;
-  --glass-panel-border: rgba(28, 28, 25, 0.075);
+  --glass-panel-border: rgba(24, 24, 27, 0.075);
 
   --glass-bubble-bg: #ffffff;
-  --glass-bubble-border: rgba(28, 28, 25, 0.038);
-  --glass-bubble-shadow: 0 1px 2px rgba(0, 0, 0, 0.018);
+  --glass-bubble-border: rgba(24, 24, 27, 0.055);
+  --glass-bubble-shadow: 0 1px 2px rgba(15, 23, 42, 0.028);
 
-  --color-border-primary: rgba(28, 28, 25, 0.075);
-  --color-border-secondary: rgba(28, 28, 25, 0.14);
+  --color-border-primary: rgba(24, 24, 27, 0.075);
+  --color-border-secondary: rgba(24, 24, 27, 0.14);
 
-  /* Three warm, legible steps of ink. */
-  --color-text-primary: #1d1d1b;
-  --color-text-secondary: #5f5f5b;
-  --color-text-tertiary: #8c8c85;
-  --color-text-muted: #a3a39c;
+  /* Three crisp, neutral-balanced steps of ink. */
+  --color-text-primary: #18181b;
+  --color-text-secondary: #57575e;
+  --color-text-tertiary: #82828a;
+  --color-text-muted: #9e9ea6;
 
-  --color-sidebar-item-hover: rgba(28, 28, 25, 0.04);
+  --color-sidebar-item-hover: rgba(24, 24, 27, 0.042);
   --color-sidebar-item-active: #ffffff;
   --glass-bg: #ffffff;
-  --glass-bg-hover: #f2f2ef;
-  --glass-bg-active: #e8e8e4;
-  --color-border-focus: rgba(28, 28, 25, 0.35);
-  --focus-ring: 0 0 0 3px rgba(28, 28, 25, 0.06);
+  --glass-bg-hover: #f3f3f5;
+  --glass-bg-active: #eaeaee;
+  --color-border-focus: rgba(24, 24, 27, 0.34);
+  --focus-ring: 0 0 0 3px rgba(24, 24, 27, 0.06);
 
-  /* The one solid accent: warm near-black ink with crisp white text. */
-  --color-accent-primary: #1d1d1b;
+  /* The one solid accent: crisp near-black ink with pure white text. */
+  --color-accent-primary: #18181b;
   --primary-foreground: #ffffff;
 
-  --glass-border: rgba(28, 28, 25, 0.09);
-  --glass-border-subtle: rgba(28, 28, 25, 0.055);
+  --glass-border: rgba(24, 24, 27, 0.085);
+  --glass-border-subtle: rgba(24, 24, 27, 0.055);
 
-  --preview-selected-bg: rgba(28, 28, 25, 0.05);
-  --preview-selected-border: rgba(28, 28, 25, 0.42);
-  --preview-selected-text: #1d1d1b;
+  --preview-selected-bg: rgba(24, 24, 27, 0.05);
+  --preview-selected-border: rgba(24, 24, 27, 0.42);
+  --preview-selected-text: #18181b;
   /* The chosen segment of a switch: a white key raised off its grey track. */
   --preview-segment-bg: #ffffff;
-  --preview-segment-border: rgba(28, 28, 25, 0.07);
-  --preview-segment-shadow: 0 1px 2px rgba(28, 28, 25, 0.08);
+  --preview-segment-border: rgba(24, 24, 27, 0.07);
+  --preview-segment-shadow: 0 1px 2px rgba(15, 23, 42, 0.07);
 
-  --glass-tab-bg: rgba(28, 28, 25, 0.045);
-  --glass-tab-bg-hover: rgba(28, 28, 25, 0.075);
+  --glass-tab-bg: rgba(24, 24, 27, 0.045);
+  --glass-tab-bg-hover: rgba(24, 24, 27, 0.075);
   --glass-tab-bg-active: #ffffff;
-  --glass-tab-border-active: rgba(28, 28, 25, 0.07);
-  --glass-tab-shadow-active: 0 1px 2px rgba(0, 0, 0, 0.03), 0 0 0 1px rgba(28, 28, 25, 0.055);
+  --glass-tab-border-active: rgba(24, 24, 27, 0.065);
+  --glass-tab-shadow-active: 0 1px 2px rgba(15, 23, 42, 0.035), 0 0 0 1px rgba(24, 24, 27, 0.05);
 
   --preview-modal-bg: #ffffff;
-  --preview-modal-border: rgba(28, 28, 25, 0.085);
-  --preview-modal-shadow: 0 24px 64px -16px rgba(28, 28, 25, 0.2), 0 2px 6px rgba(28, 28, 25, 0.05);
-  --preview-field-bg: #f6f6f3;
-  --preview-card-bg: #fbfbfa;
-  --preview-card-border: rgba(28, 28, 25, 0.07);
-  --preview-card-shadow: 0 1px 2px rgba(28, 28, 25, 0.03);
-  --preview-raised-shadow: 0 6px 24px rgba(0, 0, 0, 0.038), 0 1px 3px rgba(0, 0, 0, 0.02);
-  /* User messages share the same crisp pure-white card elevation on the warm canvas. */
+  --preview-modal-border: rgba(24, 24, 27, 0.08);
+  --preview-modal-shadow:
+    0 24px 64px -16px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --preview-field-bg: #f5f5f7;
+  --preview-card-bg: #fbfbfc;
+  --preview-card-border: rgba(24, 24, 27, 0.07);
+  --preview-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.025);
+  --preview-raised-shadow: 0 6px 24px rgba(15, 23, 42, 0.042), 0 1px 3px rgba(15, 23, 42, 0.02);
+  /* User messages share the same crisp pure-white card elevation on the porcelain canvas. */
   --preview-bubble-user-bg: #ffffff;
-  --preview-bubble-user-border: rgba(28, 28, 25, 0.038);
-  --preview-sidebar-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(28, 28, 25, 0.05);
-  --preview-inline-code-bg: #f2f2ee;
-  --preview-inline-code-border: rgba(28, 28, 25, 0.045);
-  --preview-inline-code-fg: #363632;
-  --preview-code-block-bg: #f8f8f6;
-  --preview-code-block-border: rgba(28, 28, 25, 0.055);
-  --preview-code-header-bg: #f8f8f6;
-  --preview-code-header-border: rgba(28, 28, 25, 0.04);
-  --preview-quiet-key-bg: rgba(28, 28, 25, 0.045);
-  --preview-quiet-key-border: rgba(28, 28, 25, 0.13);
-  --preview-quiet-key-hover: rgba(28, 28, 25, 0.08);
+  --preview-bubble-user-border: rgba(24, 24, 27, 0.055);
+  --preview-sidebar-active-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.045), 0 0 0 1px rgba(24, 24, 27, 0.048);
+  --preview-inline-code-bg: #f2f2f5;
+  --preview-inline-code-border: rgba(24, 24, 27, 0.05);
+  --preview-inline-code-fg: #323238;
+  --preview-code-block-bg: #f7f7f9;
+  --preview-code-block-border: rgba(24, 24, 27, 0.055);
+  --preview-code-header-bg: #f7f7f9;
+  --preview-code-header-border: rgba(24, 24, 27, 0.04);
+  --preview-quiet-key-bg: rgba(24, 24, 27, 0.045);
+  --preview-quiet-key-border: rgba(24, 24, 27, 0.13);
+  --preview-quiet-key-hover: rgba(24, 24, 27, 0.08);
   --preview-mark-bg: #f1ead6;
   --preview-mark-fg: #6b5a2e;
   --preview-choice-border: rgba(28, 28, 25, 0.1);

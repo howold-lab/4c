@@ -1,5 +1,20 @@
 按已有接口和调用者使用的行为完成任务。
 
+## 工程护栏（Project Harness — 防膨胀与防乱写铁律）
+
+任何 AI Agent 在本仓库编码前，必须先阅读 [`.config/project-harness/ARCHITECTURE_MAP.md`](.config/project-harness/ARCHITECTURE_MAP.md) 了解模块唯一归属与隐藏组件索引（如 `createPortal` 顶栏入口、主题 CSS 扫描契约等）：
+
+1. **先查复用，严禁盲目新建或堆砌巨石**：
+   - 新增文件前必须先检索现有 `features/`、`components/` 与 `crates/`，确认无法复用既有模块后再创建；
+   - 严禁往历史大文件（如 `ChatTab.tsx`、`VoiceSecretaryComposerControl.tsx`、`actor_delivery_worker.rs` 等）继续堆叠逻辑——修改存量超标文件时必须顺手拆解减重。
+2. **硬性棘轮门禁（Pre-commit 与 CI 自动拦截）**：
+   - 单文件生产代码上限：前端新文件 `≤ 500 行`，Rust 新文件 `≤ 700 行`；存量超标文件受 `.config/project-harness/baseline.json` **只减不增棘轮**锁死；
+   - 高密度平铺目录（`crates/cccc-daemon/src/ops`、`web/src/pages/chat` 等）受顶层直接文件数预算封顶；
+   - 跨层边界：`web/src/components/ui/**` 严禁反向引用 `stores / features / pages / services`，Rust crate 边界由 `scripts/check_crate_boundaries.py` 强制校验；
+   - 提交前必须确保 `python3 scripts/check_project_harness.py` 与 `scripts/quality_gate.sh fast` 全绿通过。
+3. **跨会话可恢复性**：
+   - 关键约束、基线与验收测试必须固化在仓库代码、测试与工作组状态（`cccc_agent_state` / `cccc_task`）中，不依赖易失的聊天上下文猜测。
+
 ## UI 验收标准
 
 UI 不好看、动画不优美、体验不自然，都按 Bug 处理。功能可用只是基本要求。产品判断和审美取舍由人主导，AI 负责实现和验证。

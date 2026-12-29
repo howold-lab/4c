@@ -70,6 +70,13 @@ run_whitespace_check() {
   echo ""
 }
 
+run_harness_check() {
+  echo "Checking Project Harness budgets and layer boundaries..."
+  python3 scripts/check_project_harness.py
+  echo "✓ Project Harness check passed"
+  echo ""
+}
+
 run_frontend_checks() {
   echo "Running web format, lint, and type checks..."
   npm -C web run check
@@ -145,7 +152,7 @@ if [[ ${#changed_files[@]} -gt 0 ]]; then
       package.json|package-lock.json|npm-shrinkwrap.json)
         needs_web=1
         ;;
-      .github/*|scripts/*|tests/*|docs/*|docker/*|pyproject.toml|Dockerfile*|README*.md|SUPPORT.md|.gitignore|.dockerignore)
+      .github/*|scripts/*|tests/*|docs/*|docker/*|.config/*|pyproject.toml|Dockerfile*|README*.md|AGENTS.md|SUPPORT.md|.gitignore|.dockerignore)
         needs_tooling=1
         ;;
       Cargo.toml|Cargo.lock|rust-toolchain|rust-toolchain.toml|.cargo/*|crates/*|*.rs)
@@ -171,6 +178,7 @@ if [[ "$full" == "1" ]]; then
   echo "=== Pre-commit checks (full) ==="
   echo ""
   run_whitespace_check
+  run_harness_check
   run_frontend_checks
   npm -C web test
   npm -C web run build
@@ -184,6 +192,7 @@ echo "=== Pre-commit checks (impacted) ==="
 echo ""
 
 run_whitespace_check
+run_harness_check
 if [[ "$needs_rust" == "1" ]]; then
   run_rust_checks
 else

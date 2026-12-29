@@ -1,8 +1,16 @@
 import {
+  collectSettledActorRepliesForLiveSession,
+  isInternalMcpHousekeepingText,
+  stripSettledReplyFromStreamBlock,
+  stripSilentStreamTokens,
+} from "../../components/messageBubble/streamSanitizers";
+import {
   cleanWorkToolSummary,
   isInternalReplyToolActivity,
   isPureThinkingActivity,
 } from "../../components/messageBubble/workRhythmModel";
+
+export { isInternalMcpHousekeepingText, stripSilentStreamTokens as stripSilentReplyMarkers };
 import type {
   Actor,
   ChatMessageData,
@@ -17,9 +25,7 @@ import { getTerminalProgramReport } from "../../utils/terminalProgramStatus";
 import {
   buildHeadlessPreviewRenderGroups,
   buildHeadlessPreviewTimelineEntries,
-  stripSilentReplyMarkers,
 } from "./headlessPreviewTimeline";
-export { stripSilentReplyMarkers };
 import type { LiveWorkCard } from "./liveWorkCards";
 
 export type InlineToolStep = {
@@ -115,38 +121,6 @@ function truncateText(value: string, maxChars: number): string {
   const text = oneLine(value);
   if (text.length <= maxChars) return text;
   return `${text.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-}
-
-/**
- * Filters out internal MCP housekeeping summaries that ACP agents print to stdout
- * after calling `cccc_message_reply` / `cccc_message_send` (e.g.
- * "已回复用户消息 `d20b6ab2...`（回复事件 `ed594e...`），告知...").
- */
-export function isInternalMcpHousekeepingText(text: string): boolean {
-  const trimmed = String(text || "").trim();
-  if (!trimmed) return true;
-  if (
-    /^(?:已通过\s*`?cccc_message_(?:reply|send)`?\s*)?(?:已回复用户消息|已回复消息|已向用户回复|已完成回复|已发送回复|已将.*回复(?:给)?用户)/i.test(
-      trimmed,
-    )
-  ) {
-    return true;
-  }
-  if (
-    /^(?:replied to (?:the )?user(?: message)?|sent (?:the )?reply via `?(?:cccc_message_reply|cccc_message_send)`?)/i.test(
-      trimmed,
-    )
-  ) {
-    return true;
-  }
-  // Contains raw 24-32 char hex event id alongside reply/MCP wording.
-  if (
-    /\b[0-9a-f]{24,32}\b/i.test(trimmed) &&
-    /(回复事件|用户消息|cccc_message_reply|cccc_message_send|event_id|reply_to)/i.test(trimmed)
-  ) {
-    return true;
-  }
-  return false;
 }
 
 const OPTIMISTIC_THINKING_WINDOW_MS = 12_000;
@@ -637,6 +611,14 @@ export function buildInlineLiveTurnModel(args: {
       let latestActiveToolTsMs: number | null = null;
       // A grouped tool row is dated by its last step. Time the turn from its first event.
       const earliestTsMs = parseTsMs(entries.find((entry) => entry.ts)?.ts);
+      const settledActorReplies = collectSettledActorRepliesForLiveSession({
+        messages,
+        actorId,
+        actorById,
+        effectiveTurnUserIndex: effectiveTurnUser.index,
+        sessionPendingEventId: String(live?.pendingEventId || card?.pendingEventId || "").trim(),
+        earliestSessionTsMs: earliestTsMs,
+      });
 
       // Identify the last activity group containing real (non-internal) tool steps so any
       // pre-tool prose can be folded into completed steps rather than stacked above the final
@@ -660,11 +642,14 @@ export function buildInlineLiveTurnModel(args: {
       for (let gIdx = 0; gIdx < renderGroups.length; gIdx += 1) {
         const group = renderGroups[gIdx];
         if (group.kind === "message") {
-          const text = stripSilentReplyMarkers(group.entry.text);
+          const phaseNorm = String(group.entry.streamPhase || "").toLowerCase();
+          const isThinkingPhase = phaseNorm === "thinking" || phaseNorm === "reasoning";
+          const text = isThinkingPhase
+            ? stripSilentStreamTokens(group.entry.text)
+            : stripSettledReplyFromStreamBlock(group.entry.text, settledActorReplies);
           if (!text) continue;
           if (isInternalMcpHousekeepingText(text)) continue;
-          const phaseNorm = String(group.entry.streamPhase || "").toLowerCase();
-          if (phaseNorm === "thinking" || phaseNorm === "reasoning") {
+          if (isThinkingPhase) {
             thoughtParts.push(text);
             timelineSteps.push({
               id: `thinking:${group.id}`,

@@ -146,6 +146,29 @@ describe("ChatMembers invite entry", () => {
     expect(host.querySelector("[data-chat-members-invite]")).toBeNull();
   });
 
+  it("exposes a direct top-bar invite button on local unshared Groups for admins and hides it for read-only/history", async () => {
+    useGroupStore.setState({ groupDoc: { group_id: "g-local" } });
+    await mount("g-local");
+    const headerInvite = header.querySelector<HTMLButtonElement>("[data-chat-header-invite]");
+    expect(headerInvite).not.toBeNull();
+    await act(async () => headerInvite!.click());
+    expect(useModalStore.getState().groupConnectionsId).toBe("g-local");
+
+    await act(async () => useUIStore.setState({ isWebAdmin: false, webReadOnly: false }));
+    expect(header.querySelector("[data-chat-header-invite]")).toBeNull();
+
+    await act(async () => {
+      useUIStore.setState({ isWebAdmin: true, webReadOnly: false });
+      useGroupStore.setState({
+        groupDoc: {
+          group_id: "g-local",
+          shared_group: { handle: "alice", owner: false, read_only: true, people: [], agents: [] },
+        },
+      });
+    });
+    expect(header.querySelector("[data-chat-header-invite]")).toBeNull();
+  });
+
   it("renders custom avatars for own actors, runtime logos for shared peers, fallback Bot for unknown runtimes, and dimmed style when disabled", async () => {
     const customActors: Actor[] = [
       {

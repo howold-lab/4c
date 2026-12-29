@@ -12,7 +12,17 @@ import subprocess
 import sys
 
 # The macOS job only runs Rust tests. None of them reads these files.
-UNRELATED = ("web/", "docs/", "assets/", "screenshots/", "audits/", "tests/", "docker/", "examples/")
+UNRELATED = (
+    "web/",
+    "docs/",
+    "assets/",
+    "screenshots/",
+    "audits/",
+    "tests/",
+    "docker/",
+    "examples/",
+    ".config/project-harness/",
+)
 
 
 def needs_macos(files: list[str]) -> bool:

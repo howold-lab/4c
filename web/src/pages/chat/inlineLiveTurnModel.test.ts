@@ -1065,4 +1065,92 @@ describe("inlineLiveTurnModel", () => {
     expect(devTurn?.startedAtMs).toBeLessThanOrEqual(Date.parse("2026-12-26T17:20:23Z"));
     expect(devTurn?.startedAtMs).not.toBe(Date.parse("2026-12-26T17:20:25Z"));
   });
+
+  it("strips [NO_REPLY] tails, hides already-settled prose below a newly queued user message, and unwraps export PATH headlines", () => {
+    const foreman = makeActor({
+      id: "foreman",
+      title: "海外业务会议管理平台开发",
+      role: "foreman",
+      runtime: "antigravity",
+      runtime_mode: "acp",
+      effective_active_task_id: "standup-turn",
+    });
+    const settledReplyText =
+      "本机 ego-browser 已打开 Mail SSO 登录页：现在只需发我邮箱地址和收到的邮件验证码即可。";
+    const envCmd =
+      'export PATH="$HOME/.nvm/versions/node/v22.23.5/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin" && sso-skill status';
+    const liveSession = {
+      actorId: foreman.id,
+      pendingEventId: "standup-notice-1",
+      currentStreamId: "gen:standup-turn",
+      phase: "streaming",
+      streamPhase: "",
+      updatedAt: "2026-12-28T04:59:10Z",
+      latestText: `${settledReplyText}\n[NO_REPLY]\n[NO_REPLY]`,
+      transcriptBlocks: [
+        {
+          id: "b-1",
+          streamId: "gen:standup-turn",
+          streamPhase: "",
+          text: `${settledReplyText}\n[NO_REPLY]\n[NO_REPLY]`,
+          updatedAt: "2026-12-28T04:58:00Z",
+          completed: true,
+          transient: false,
+        },
+      ],
+      activities: [
+        {
+          id: "act-1",
+          kind: "command",
+          status: "started",
+          summary: `Run ${envCmd}`,
+          command: envCmd,
+          ts: "2026-12-28T04:59:00Z",
+        },
+      ],
+    };
+    const card: LiveWorkCard = {
+      ...liveSession,
+      actorLabel: foreman.title!,
+      runtime: "antigravity",
+      phase: "streaming",
+      text: liveSession.latestText,
+      streamId: liveSession.currentStreamId,
+      previewSessions: [liveSession],
+    };
+
+    const model = buildInlineLiveTurnModel({
+      actors: [foreman],
+      liveWorkCards: [card],
+      messages: [
+        {
+          id: "u-init",
+          kind: "chat.message",
+          by: "user",
+          ts: "2026-12-28T04:49:00Z",
+          data: { text: "帮我接通 Mail SSO" },
+        },
+        {
+          id: "a-settled",
+          kind: "chat.message",
+          by: "foreman",
+          ts: "2026-12-28T04:50:00Z",
+          data: { text: settledReplyText, to: ["user"], reply_to: "u-init" },
+        },
+        {
+          id: "u-queued",
+          kind: "chat.message",
+          by: "user",
+          ts: "2026-12-28T04:59:05Z",
+          data: { text: "266608 这个", to: ["@foreman"] },
+        },
+      ],
+    });
+
+    expect(model.turns).toHaveLength(1);
+    const turn = model.turns[0];
+    expect(turn.narrativeBlocks).toHaveLength(0);
+    expect(turn.completedTools.filter((step) => step.kind === "commentary")).toHaveLength(0);
+    expect(turn.activeTool?.summary).toBe("sso-skill status");
+  });
 });
